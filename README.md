@@ -308,6 +308,21 @@ same way the window does, so a short span is as sharp as the window length allow
 
 ---
 
+## 🎙️ Recording from a script
+
+`auriscope record script.toml` opens a window that takes a person through a script: the
+line to say, how to say it, how long it should last, a meter, and four keys. Each take is
+measured at once, and what is kept is trimmed to the voice. The results are WAV files and
+a JSON report. See [docs/RECORD.md](docs/RECORD.md).
+
+## 🎛️ Effects
+
+The **FX** button opens a chain of effects — equaliser, pitch, a second voice, drive,
+compressor, delay, reverb and more — with presets such as Orc, Guardian or Cave. The file
+is never changed: switch the effects off to hear the original, or export a new WAV.
+Presets are TOML files, and `auriscope-cli fx` uses the same ones on whole folders. See
+[docs/EFFECTS.md](docs/EFFECTS.md).
+
 ## 🗺️ Roadmap
 
 What is left to do.

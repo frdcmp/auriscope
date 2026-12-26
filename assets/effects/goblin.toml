@@ -1,0 +1,33 @@
+name = "Goblin"
+description = "Small, quick and spiteful"
+
+[[effect]]
+type = "pitch"
+semitones = 6.0
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_cut"
+hz = 220.0
+
+[[effect.band]]
+kind = "bell"
+hz = 2600.0
+db = 5.0
+q = 1.2
+
+[[effect]]
+type = "drive"
+amount = 1.8
+wet = 0.5
+
+[[effect]]
+type = "vibrato"
+hz = 7.0
+depth_ms = 0.5
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

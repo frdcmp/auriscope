@@ -22,6 +22,12 @@ pub fn bold() -> FontFamily {
     FontFamily::Name("bold".into())
 }
 
+/// Large, quiet text to be read from a distance: the recording window. egui's
+/// own Ubuntu Light, so nothing more is bundled.
+pub fn light() -> FontFamily {
+    FontFamily::Name("light".into())
+}
+
 /// Nerd Font icon glyphs (Font Awesome range, stable across Nerd Fonts v3).
 pub mod icon {
     pub const FILE_AUDIO: &str = "\u{f1c7}";
@@ -76,6 +82,9 @@ pub fn install(ctx: &egui::Context) {
     fonts
         .families
         .insert(bold(), vec!["jb-propo-bold".into(), "jb-propo".into()]);
+    fonts
+        .families
+        .insert(light(), vec!["Ubuntu-Light".into(), "jb-propo".into()]);
     ctx.set_fonts(fonts);
 
     ctx.all_styles_mut(|style| {

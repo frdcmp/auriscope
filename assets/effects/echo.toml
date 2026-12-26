@@ -1,0 +1,13 @@
+name = "Echo"
+description = "It comes back three or four times"
+
+[[effect]]
+type = "delay"
+time_ms = 350.0
+feedback = 0.45
+dark = 0.35
+wet = 0.45
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

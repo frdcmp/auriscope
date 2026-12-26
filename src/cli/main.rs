@@ -23,7 +23,9 @@ use auriscope::analysis::{
     ViewParams, WaveformPyramid, WindowKind, band_limit, clicks, compute_stats, floor_steps,
     high_pass, render_view, truncation, zero_runs,
 };
+use auriscope::audio::decoder::write_wav_i16;
 use auriscope::audio::{DecodedAudio, decode_file};
+use auriscope::effects::{self, Preset};
 use auriscope::plot::figure::{ColorBar, Overlay, WaveScale};
 use auriscope::plot::{Figure, Lane, Text, Theme, write_png};
 use auriscope::report;
@@ -35,6 +37,7 @@ Usage:
   auriscope-cli analyze PATH [options]
   auriscope-cli qc      PATH --spec SPEC.toml [options]
   auriscope-cli render  FILE [options]
+  auriscope-cli fx      PATH --preset NAME -o OUT.wav
 
 PATH is a file, or a folder: a folder is walked to any depth and every audio
 file under it is measured, one JSON object per line.
@@ -43,6 +46,13 @@ Commands:
   analyze   write what the sidebar knows about the file, as JSON
   qc        check files against a delivery spec; exit 1 if any fail
   render    write the waveform and spectrogram as an annotated PNG
+  fx        put effects on it, into new WAV files
+
+fx options:
+      --preset P       a preset's name, or a .toml file
+  -o, --output OUT     the new file; a folder, when PATH is a folder
+      --list           the presets there are, without a PATH
+      --effects        every effect, its values and their limits
 
 Common options:
   -o, --output PATH    where to write (defaults to stdout)
@@ -170,6 +180,7 @@ fn run() -> Result<()> {
         "analyze" | "analyse" => analyze(&args),
         "qc" => qc(&args),
         "render" => render(&args),
+        "fx" => fx(&args),
         other => bail!("unknown command {other:?}; try --help"),
     }
 }
@@ -753,6 +764,119 @@ fn render_failures(rows: &[Row], dir: &Path, note: &dyn Fn(&str)) -> Result<()> 
         if made == 1 { "" } else { "s" },
         dir.display()
     ));
+    Ok(())
+}
+
+/// Effects, always into new files: what was there stays as it was.
+fn fx(args: &Args) -> Result<()> {
+    if args.has("list") {
+        for (key, text) in effects::BUILT_IN {
+            let p = Preset::parse(text)?;
+            println!("{key:<14} {:<14} {}", p.name, p.description);
+        }
+        for (key, path) in effects::user_dir()
+            .map(|d| effects::in_folder(&d))
+            .unwrap_or_default()
+        {
+            match Preset::load(&path) {
+                Ok(p) => println!(
+                    "{key:<14} {:<14} {}  ({})",
+                    p.name,
+                    p.description,
+                    path.display()
+                ),
+                Err(e) => println!("{key:<14} does not work: {e:#}"),
+            }
+        }
+        return Ok(());
+    }
+    if args.has("effects") {
+        for kind in effects::TABLE {
+            println!("{:<12} {}", kind.key, kind.about);
+            for p in kind.params {
+                println!(
+                    "  {:<12} {} to {} {}  (default {})",
+                    p.key, p.min, p.max, p.unit, p.default
+                );
+            }
+        }
+        return Ok(());
+    }
+    let wanted = args
+        .str("preset")
+        .context("which effects? --preset NAME, or --list")?;
+    // Seen from where the command is run.
+    let preset = Preset::find(wanted, Path::new(""))?;
+    let from = source(args)?;
+    let to = PathBuf::from(args.str("output").context("where to? -o OUT")?);
+    let quiet = args.has("quiet");
+    let note = move |text: &str| {
+        if !quiet {
+            eprintln!("{text}");
+        }
+    };
+    let (files, folder) = targets(&from)?;
+    if folder {
+        std::fs::create_dir_all(&to).with_context(|| format!("create {}", to.display()))?;
+        // In there, the results would be read as sources the next time.
+        if to.canonicalize()?.starts_with(from.canonicalize()?) {
+            bail!(
+                "the output folder is inside {}: choose another",
+                from.display()
+            );
+        }
+    }
+    let each = |path: &Path| -> Result<Value> {
+        let out = match folder {
+            true => to.join(path.strip_prefix(&from)?).with_extension("wav"),
+            false => to.clone(),
+        };
+        if out
+            .extension()
+            .is_none_or(|e| !e.eq_ignore_ascii_case("wav"))
+        {
+            bail!("{}: the result is a .wav", out.display());
+        }
+        if out
+            .canonicalize()
+            .ok()
+            .is_some_and(|o| Some(o) == path.canonicalize().ok())
+        {
+            bail!("{} is the original: choose another name", out.display());
+        }
+        let audio = open(path, &|_| {})?;
+        let done = preset.apply(&audio.channels, audio.sample_rate())?;
+        if let Some(dir) = out.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        write_wav_i16(&out, audio.sample_rate(), &done)
+            .with_context(|| format!("write {}", out.display()))?;
+        let peak = done.iter().flatten().fold(0f32, |p, s| p.max(s.abs()));
+        Ok(json!({
+            "file": path.display().to_string(),
+            "output": out.display().to_string(),
+            "duration_secs": done[0].len() as f64 / f64::from(audio.sample_rate()),
+            // Over 0, the file is cut flat there: the preset needs a normalize.
+            "peak_dbfs": report::rounded(20.0 * peak.max(1e-6).log10(), 2),
+        }))
+    };
+    let rows = each_file(&files, jobs(args)?, &note, &each);
+    let mut failed = 0;
+    for row in rows {
+        match row.result {
+            Ok(v) => println!("{v}"),
+            Err(e) => {
+                failed += 1;
+                println!(
+                    "{}",
+                    json!({"file": row.path.display().to_string(), "error": format!("{e:#}")})
+                );
+            }
+        }
+    }
+    if failed > 0 {
+        bail!("{failed} of {} files did not work", files.len());
+    }
     Ok(())
 }
 

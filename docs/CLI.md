@@ -26,13 +26,16 @@ edit seam looks like — see [Working with it](#working-with-it) at the end.
 auriscope-cli analyze PATH [options]             # what it is and what it measures, as JSON
 auriscope-cli qc      PATH --spec SPEC.toml [..] # check it against a delivery spec
 auriscope-cli render  FILE [options]             # an annotated PNG of waveform and spectrogram
+auriscope-cli fx      PATH --preset P -o OUT      # the sound with effects on it, in new files
 auriscope-cli --help
 auriscope-cli --version
 ```
 
 `analyze` and `qc` take a file **or a folder**, walked to any depth — see
 [Folders](#folders). `render` draws one file. Anything Symphonia decodes works: WAV, AIFF,
-CAF, FLAC, ALAC, APE, MP3, AAC, OGG/Vorbis, Matroska. No command ever writes to the audio.
+CAF, FLAC, ALAC, APE, MP3, AAC, OGG/Vorbis, Matroska. No command ever writes to the audio it is
+given; `fx` makes new files, and refuses to put them where the originals are. See
+[EFFECTS.md](EFFECTS.md) for it, and [RECORD.md](RECORD.md) for recording from a script.
 
 ---
 

@@ -4,11 +4,20 @@
 mod ui;
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 
-fn main() -> eframe::Result {
+fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     let arg = std::env::args_os().nth(1);
+    // A file called `record` is still opened, as `./record`.
+    if arg.as_deref().is_some_and(|a| a == "record") {
+        let args: Vec<String> = std::env::args_os()
+            .skip(2)
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        return ui::record::main(&args);
+    }
     // `--version` is what the installer reads to decide whether an update is
     // due, so it prints the bare number and nothing else. On Windows the
     // release build has no console attached; these still work when run from
@@ -16,12 +25,13 @@ fn main() -> eframe::Result {
     match arg.as_deref().and_then(|a| a.to_str()) {
         Some("--version" | "-V") => {
             println!("{}", ui::update::version_line());
-            return Ok(());
+            return ExitCode::SUCCESS;
         }
         Some("--help" | "-h") => {
             println!(
                 "Auriscope {} — audio player and analyser\n\n\
-                 Usage: auriscope [FILE]\n\n\
+                 Usage: auriscope [FILE]\n       \
+                 auriscope record SCRIPT.toml   record a script, line by line\n\n\
                  Options:\n  \
                  -V, --version  print the version and exit\n  \
                  -h, --help     print this help and exit\n\n\
@@ -29,7 +39,7 @@ fn main() -> eframe::Result {
                  drop, or with Ctrl+O once the window is up.",
                 env!("CARGO_PKG_VERSION")
             );
-            return Ok(());
+            return ExitCode::SUCCESS;
         }
         _ => {}
     }
@@ -48,9 +58,16 @@ fn main() -> eframe::Result {
             .with_drag_and_drop(true),
         ..Default::default()
     };
-    eframe::run_native(
+    let ran = eframe::run_native(
         "Auriscope",
         options,
         Box::new(move |cc| Ok(Box::new(ui::App::new(cc, initial)))),
-    )
+    );
+    match ran {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }

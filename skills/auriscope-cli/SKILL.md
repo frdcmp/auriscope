@@ -1,6 +1,6 @@
 ---
 name: auriscope-cli
-description: Measure and look at audio files with auriscope-cli — loudness (LUFS), true peak, clipping, DC offset, WAV/Broadcast-Wave headers and cue markers as JSON, plus annotated spectrogram and waveform PNGs that you can actually read, with time, frequency and decibel axes drawn on. Use this whenever a question touches an audio file's levels, loudness, noise floor, silence, breaths, pauses, clicks, spikes, edits, gaps, hum, crosstalk or codec artefacts; whenever you need to *see* what is inside a .wav/.mp3/.flac/.aiff; and for batch QC of a whole folder tree against a delivery spec — including writing or editing that spec, which is a TOML file this skill documents. Reach for it even when the user only says "check these takes", "what's wrong with this recording", "is this clipped", "how loud is this", or points at a folder of audio.
+description: Measure and look at audio files with auriscope-cli — loudness (LUFS), true peak, clipping, DC offset, WAV/Broadcast-Wave headers and cue markers as JSON, plus annotated spectrogram and waveform PNGs that you can actually read, with time, frequency and decibel axes drawn on. Use this whenever a question touches an audio file's levels, loudness, noise floor, silence, breaths, pauses, clicks, spikes, edits, gaps, hum, crosstalk or codec artefacts; whenever you need to *see* what is inside a .wav/.mp3/.flac/.aiff; and for batch QC of a whole folder tree against a delivery spec — including writing or editing that spec, which is a TOML file this skill documents. Reach for it even when the user only says "check these takes", "what's wrong with this recording", "is this clipped", "how loud is this", or points at a folder of audio. Also use it to have a person record voice lines from a script you write (`auriscope record`: text to read, mood, target length, checks, retakes), and to put effects, an equaliser or a voice preset (orc, guardian, demon, ghost, robot, radio, cave…) on audio files.
 ---
 
 # Auriscope CLI
@@ -28,7 +28,7 @@ irm https://raw.githubusercontent.com/frdcmp/auriscope/main/install.ps1 | iex   
 or `cargo build --release` in a checkout, which leaves it at
 `target/release/auriscope-cli`.
 
-This file is the working guide, and **three references travel with it**, in the
+This file is the working guide, and **five references travel with it**, in the
 `reference/` directory beside this file. Read them when something below does not cover
 what you need:
 
@@ -37,6 +37,8 @@ what you need:
 | `reference/CLI.md` | every option, the full JSON shape, exit codes |
 | `reference/QC_SPECS.md` | **how to write a QC spec** — every key, and how to choose its number |
 | `reference/starter.toml` | a commented spec to copy |
+| `reference/RECORD.md` | **having a person record a script**, line by line: read it before asking anyone for a recording |
+| `reference/EFFECTS.md` | **effects, EQ and presets** (orc, guardian, cave…): `auriscope-cli fx`, and how to write a preset |
 
 `auriscope-cli --help` is the other source of truth, and it is always the installed
 version's, which a bundled document cannot promise.
@@ -295,7 +297,8 @@ Be straight with the user about these rather than guessing:
 - **Whether something sounds bad.** The tool measures and draws. Perceptual judgement is
   the user's.
 
-It also never writes to the audio: `analyze` and `render` only read.
+It also never writes to the audio it is given: `analyze`, `qc` and `render` only read, and
+`fx` writes new files.
 
 ## Installing this skill somewhere else
 

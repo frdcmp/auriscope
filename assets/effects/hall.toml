@@ -1,0 +1,14 @@
+name = "Hall"
+description = "A large hall"
+
+[[effect]]
+type = "reverb"
+size = 0.85
+tail_secs = 2.4
+dark = 0.35
+pre_ms = 20.0
+wet = 0.35
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

@@ -1,0 +1,45 @@
+name = "Demon"
+description = "Two voices out of the same throat"
+
+[[effect]]
+type = "double"
+semitones = -9.0
+delay_ms = 9.0
+db = -1.0
+
+[[effect]]
+type = "pitch"
+semitones = -3.0
+
+[[effect]]
+type = "drive"
+amount = 4.0
+wet = 0.6
+
+[[effect]]
+type = "ring"
+hz = 32.0
+wet = 0.18
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_shelf"
+hz = 140.0
+db = 4.0
+
+[[effect.band]]
+kind = "high_cut"
+hz = 7000.0
+
+[[effect]]
+type = "reverb"
+size = 0.6
+tail_secs = 1.2
+dark = 0.55
+wet = 0.2
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

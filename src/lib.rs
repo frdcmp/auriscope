@@ -5,5 +5,7 @@
 
 pub mod analysis;
 pub mod audio;
+pub mod effects;
 pub mod plot;
 pub mod report;
+pub mod session;

@@ -55,7 +55,7 @@ jobs:
           # in an archive is no use to whoever unpacks it.
           mkdir -p dist/auriscope/skills/auriscope-cli/reference
           cp skills/auriscope-cli/SKILL.md dist/auriscope/skills/auriscope-cli/
-          cp docs/CLI.md docs/QC_SPECS.md specs/starter.toml \
+          cp docs/CLI.md docs/QC_SPECS.md docs/RECORD.md docs/EFFECTS.md specs/starter.toml \
             dist/auriscope/skills/auriscope-cli/reference/
           tar -C dist -czf ${{ matrix.archive }} auriscope
           sha256sum ${{ matrix.archive }} > ${{ matrix.archive }}.sha256
@@ -72,7 +72,7 @@ jobs:
           # necessarily check the repository's symlinks out as symlinks.
           New-Item -ItemType Directory -Force dist/auriscope/skills/auriscope-cli/reference | Out-Null
           Copy-Item skills/auriscope-cli/SKILL.md dist/auriscope/skills/auriscope-cli/
-          Copy-Item docs/CLI.md, docs/QC_SPECS.md, specs/starter.toml `
+          Copy-Item docs/CLI.md, docs/QC_SPECS.md, docs/RECORD.md, docs/EFFECTS.md, specs/starter.toml `
             -Destination dist/auriscope/skills/auriscope-cli/reference/
           Compress-Archive -Path dist/auriscope -DestinationPath ${{ matrix.archive }}
           (Get-FileHash ${{ matrix.archive }} -Algorithm SHA256).Hash.ToLower() + "  ${{ matrix.archive }}" |

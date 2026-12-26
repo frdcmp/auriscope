@@ -1,0 +1,184 @@
+//! The microphone.
+//!
+//! The mirror image of the playback engine, and under the same first rule: the
+//! callback never blocks. It pushes what it is given into a lock-free ring and
+//! drops when the ring is full, which is counted and reported rather than
+//! hidden. Whoever owns the [`Input`] drains it, normally once per UI frame.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use anyhow::{Context, Result, anyhow, bail};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{BufferSize, FromSample, Sample, SampleFormat, SizedSample};
+use rtrb::{Consumer, Producer, RingBuffer};
+
+/// How much the ring holds. Long enough that a window which stops painting for
+/// a while — dragged, minimised, on a hidden workspace — loses nothing.
+const RING_SECS: usize = 20;
+
+pub struct Input {
+    _stream: cpal::Stream,
+    ring: Consumer<f32>,
+    dropped: Arc<AtomicU64>,
+    failed: Arc<AtomicBool>,
+    pub device_name: String,
+    pub sample_rate: u32,
+    pub channels: usize,
+}
+
+fn name_of(device: &cpal::Device) -> String {
+    device
+        .description()
+        .map(|d| d.name().to_string())
+        .unwrap_or_else(|_| "unknown device".into())
+}
+
+/// Every microphone the system offers, by the name `--mic` takes.
+pub fn devices() -> Result<Vec<String>> {
+    let mut names: Vec<String> = cpal::default_host()
+        .input_devices()
+        .context("list the microphones")?
+        .map(|d| name_of(&d))
+        .collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+impl Input {
+    /// Open a microphone: the system's default one, or the first whose name
+    /// contains `wanted`, whatever the case.
+    pub fn open(wanted: Option<&str>) -> Result<Self> {
+        let host = cpal::default_host();
+        let named = |part: &str| -> Result<Vec<cpal::Device>> {
+            let part = part.to_lowercase();
+            Ok(host
+                .input_devices()
+                .context("list the microphones")?
+                .filter(|d| name_of(d).to_lowercase().contains(&part))
+                .collect())
+        };
+        let candidates = match wanted {
+            Some(w) => {
+                let found = named(w)?;
+                if found.is_empty() {
+                    bail!("no microphone called “{w}”");
+                }
+                found
+            }
+            None => {
+                let mut found = super::servers(host.input_devices());
+                found.extend(host.default_input_device());
+                found
+            }
+        };
+        let mut failure = anyhow!("no microphone");
+        for device in candidates {
+            match Self::open_device(&device) {
+                Ok(input) => return Ok(input),
+                Err(e) => failure = e.context(name_of(&device)),
+            }
+        }
+        Err(failure)
+    }
+
+    fn open_device(device: &cpal::Device) -> Result<Self> {
+        let cfg = device
+            .default_input_config()
+            .context("the microphone's configuration")?;
+        let sample_rate = cfg.sample_rate();
+        let channels = cfg.channels() as usize;
+        if channels == 0 {
+            bail!("the microphone has no channels");
+        }
+        let mut stream_cfg = cfg.config();
+        stream_cfg.buffer_size = BufferSize::Default;
+
+        let (prod, ring) = RingBuffer::new(sample_rate as usize * channels * RING_SECS);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let failed = Arc::new(AtomicBool::new(false));
+        let tap = Tap {
+            prod,
+            channels,
+            dropped: dropped.clone(),
+            failed: failed.clone(),
+        };
+        let stream = match cfg.sample_format() {
+            SampleFormat::F32 => build::<f32>(device, &stream_cfg, tap)?,
+            SampleFormat::I16 => build::<i16>(device, &stream_cfg, tap)?,
+            SampleFormat::I24 => build::<cpal::I24>(device, &stream_cfg, tap)?,
+            SampleFormat::I32 => build::<i32>(device, &stream_cfg, tap)?,
+            SampleFormat::U16 => build::<u16>(device, &stream_cfg, tap)?,
+            SampleFormat::U8 => build::<u8>(device, &stream_cfg, tap)?,
+            other => bail!("unsupported microphone sample format {other:?}"),
+        };
+        stream.play().context("start the microphone")?;
+        Ok(Self {
+            _stream: stream,
+            ring,
+            dropped,
+            failed,
+            device_name: name_of(device),
+            sample_rate,
+            channels,
+        })
+    }
+
+    /// Append everything recorded since the last call, interleaved.
+    pub fn drain(&mut self, out: &mut Vec<f32>) {
+        while let Ok(v) = self.ring.pop() {
+            out.push(v);
+        }
+    }
+
+    /// Frames lost because nobody drained the ring in time.
+    pub fn dropped_frames(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// The device went away, or its stream broke.
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+}
+
+/// The realtime side.
+struct Tap {
+    prod: Producer<f32>,
+    channels: usize,
+    dropped: Arc<AtomicU64>,
+    failed: Arc<AtomicBool>,
+}
+
+fn build<T>(device: &cpal::Device, cfg: &cpal::StreamConfig, mut tap: Tap) -> Result<cpal::Stream>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let failed = tap.failed.clone();
+    device
+        .build_input_stream::<T, _, _>(
+            *cfg,
+            move |data: &[T], _info| {
+                // Whole frames only, or the channels would swap places.
+                let frames = (tap.prod.slots() / tap.channels).min(data.len() / tap.channels);
+                for s in &data[..frames * tap.channels] {
+                    tap.prod.push(f32::from_sample(*s)).ok();
+                }
+                let lost = data.len() / tap.channels - frames;
+                if lost > 0 {
+                    tap.dropped.fetch_add(lost as u64, Ordering::Relaxed);
+                }
+            },
+            move |e| {
+                log::error!("microphone: {e}");
+                // An xrun is a hiccup; anything else ends the stream.
+                if !matches!(e.kind(), cpal::ErrorKind::Xrun) {
+                    failed.store(true, Ordering::Relaxed);
+                }
+            },
+            None,
+        )
+        .context("open the microphone")
+}

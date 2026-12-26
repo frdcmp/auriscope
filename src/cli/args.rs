@@ -45,6 +45,7 @@ const VALUED: &[&str] = &[
     "jobs",
     "render-failures",
     "json",
+    "preset",
 ];
 
 /// Switches, spelled out so a typo in one is caught rather than ignored.
@@ -71,6 +72,8 @@ const SWITCHES: &[&str] = &[
     "quiet",
     "help",
     "version",
+    "list",
+    "effects",
 ];
 
 #[derive(Debug, Default)]

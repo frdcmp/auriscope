@@ -1,0 +1,43 @@
+name = "Ghost"
+description = "Far away, and all around"
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_cut"
+hz = 300.0
+
+[[effect.band]]
+kind = "high_cut"
+hz = 6000.0
+
+[[effect]]
+type = "chorus"
+depth_ms = 5.0
+hz = 0.35
+wet = 0.5
+
+[[effect]]
+type = "tremolo"
+hz = 4.0
+depth = 0.25
+
+[[effect]]
+type = "delay"
+time_ms = 260.0
+feedback = 0.35
+dark = 0.5
+wet = 0.25
+
+[[effect]]
+type = "reverb"
+size = 0.95
+tail_secs = 3.0
+dark = 0.35
+pre_ms = 40.0
+wet = 0.6
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

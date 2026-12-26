@@ -1,0 +1,9 @@
+name = "Room"
+description = "A small room"
+
+[[effect]]
+type = "reverb"
+size = 0.35
+tail_secs = 0.5
+dark = 0.3
+wet = 0.22

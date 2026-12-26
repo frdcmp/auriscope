@@ -1,0 +1,35 @@
+name = "Giant"
+description = "Slow and enormous"
+
+[[effect]]
+type = "speed"
+times = 0.62
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_shelf"
+hz = 150.0
+db = 5.0
+
+[[effect.band]]
+kind = "high_shelf"
+hz = 4500.0
+db = -4.0
+
+[[effect]]
+type = "compressor"
+over_db = -20.0
+ratio = 3.0
+
+[[effect]]
+type = "reverb"
+size = 0.9
+tail_secs = 2.0
+dark = 0.55
+wet = 0.25
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

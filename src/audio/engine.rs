@@ -194,9 +194,20 @@ impl Engine {
     /// Open the default output device for `audio` and start the feeder, paused.
     pub fn new(audio: Arc<DecodedAudio>) -> Result<Self> {
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| anyhow!("no default output device"))?;
+        // The sound server first, where there is one; see `super::servers`.
+        let mut devices = super::servers(host.output_devices());
+        devices.extend(host.default_output_device());
+        let mut failure = anyhow!("no default output device");
+        for device in devices {
+            match Self::on_device(&device, audio.clone()) {
+                Ok(engine) => return Ok(engine),
+                Err(e) => failure = e,
+            }
+        }
+        Err(failure)
+    }
+
+    fn on_device(device: &cpal::Device, audio: Arc<DecodedAudio>) -> Result<Self> {
         let device_name = device
             .description()
             .map(|d| d.name().to_string())
@@ -206,7 +217,7 @@ impl Engine {
         let default_cfg = device
             .default_output_config()
             .context("default output config")?;
-        let cfg = pick_config(&device, &default_cfg, file_rate);
+        let cfg = pick_config(device, &default_cfg, file_rate);
         let device_rate = cfg.sample_rate();
         let device_channels = cfg.channels() as usize;
         if device_channels == 0 || device_channels > MAX_OUT_CHANNELS {
@@ -234,11 +245,11 @@ impl Engine {
 
         let err_cb = |e: cpal::Error| log::error!("audio stream error: {e}");
         let stream = match sample_format {
-            SampleFormat::F32 => build::<f32>(&device, &stream_cfg, renderer, err_cb)?,
-            SampleFormat::I16 => build::<i16>(&device, &stream_cfg, renderer, err_cb)?,
-            SampleFormat::I32 => build::<i32>(&device, &stream_cfg, renderer, err_cb)?,
-            SampleFormat::U16 => build::<u16>(&device, &stream_cfg, renderer, err_cb)?,
-            SampleFormat::F64 => build::<f64>(&device, &stream_cfg, renderer, err_cb)?,
+            SampleFormat::F32 => build::<f32>(device, &stream_cfg, renderer, err_cb)?,
+            SampleFormat::I16 => build::<i16>(device, &stream_cfg, renderer, err_cb)?,
+            SampleFormat::I32 => build::<i32>(device, &stream_cfg, renderer, err_cb)?,
+            SampleFormat::U16 => build::<u16>(device, &stream_cfg, renderer, err_cb)?,
+            SampleFormat::F64 => build::<f64>(device, &stream_cfg, renderer, err_cb)?,
             other => bail!("unsupported device sample format {other:?}"),
         };
         stream.play().context("start stream")?;

@@ -8,6 +8,7 @@
 //! window decorations we draw ourselves.
 
 mod chrome;
+pub mod effects;
 mod file_cards;
 mod meter_cards;
 mod settings;

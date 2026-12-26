@@ -163,6 +163,7 @@ pub fn top_bar(app: &mut App, root: &mut egui::Ui) {
                 app.pick_file();
             }
             recent_menu(app, ui);
+            super::effects::button(app, ui);
             ui.separator();
 
             let has = app.engine.is_some();

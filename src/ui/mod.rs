@@ -6,6 +6,7 @@ pub mod fonts;
 pub mod help;
 pub mod icon;
 mod panels;
+pub mod record;
 mod spectrum;
 pub mod update;
 mod util;
@@ -270,6 +271,10 @@ struct Job {
 
 pub struct App {
     pub settings: Settings,
+    effects: panels::effects::Effects,
+    /// Another version of the same file is on its way in: the view, the
+    /// place and whether it was playing stay as they were.
+    instead: Option<(View, u64, bool)>,
     audio: Option<Arc<DecodedAudio>>,
     engine: Option<Engine>,
     pyramid: Option<Arc<WaveformPyramid>>,
@@ -400,6 +405,8 @@ impl App {
         }
         Self {
             settings,
+            effects: Default::default(),
+            instead: None,
             audio: None,
             engine: None,
             pyramid: None,
@@ -495,6 +502,7 @@ impl App {
     }
 
     fn open_inner(&mut self, path: &Path, restored: bool) {
+        self.instead = None;
         self.play_when_ready = self.settings.plays_on_open(restored);
         self.play_from = None;
         // Before the load, so the transport's sliders read 0 and centre while
@@ -539,6 +547,37 @@ impl App {
             rx,
             cancel,
             stage: "Opening".into(),
+            progress: 0.0,
+        });
+    }
+
+    /// Show and play these samples in place of the ones of the same file, from
+    /// the same place on.
+    fn show_instead(&mut self, audio: Arc<DecodedAudio>) {
+        let playing = self.engine.as_ref().map(|e| (e.playhead(), e.is_playing()));
+        // One change on top of another: the first one's place still counts.
+        let (at, on) = match (playing, self.instead) {
+            (Some(p), _) => p,
+            (None, Some((_, at, on))) => (at, on),
+            (None, None) => (0, false),
+        };
+        self.instead = Some((self.view, at, on));
+        if let Some(job) = &self.job {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+        self.engine = None;
+        self.pyramid = None;
+        self.stats = None;
+        self.cancel_detail();
+        self.spec_job += 1;
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (stft, job_id, c) = (self.settings.stft, self.spec_job, cancel.clone());
+        std::thread::spawn(move || analyse(audio, stft, job_id, tx, c));
+        self.job = Some(Job {
+            rx,
+            cancel,
+            stage: "Effects".into(),
             progress: 0.0,
         });
     }
@@ -690,6 +729,7 @@ impl App {
         let Some(job) = &mut self.job else {
             return;
         };
+        let mut swapped = false;
         let mut finished = false;
         while let Ok(msg) = job.rx.try_recv() {
             match msg {
@@ -699,20 +739,28 @@ impl App {
                 }
                 Msg::Progress(p) => job.progress = p,
                 Msg::Decoded(audio) => {
+                    let kept = self.instead.take();
+                    if kept.is_none() {
+                        self.effects.new_file(audio.clone());
+                    }
                     self.settings.remember_file(&audio.info.path);
                     self.title = format!("{} — Auriscope", audio.info.file_name());
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title.clone()));
-                    self.view = View {
+                    let whole = View {
                         start: 0.0,
                         end: audio.frames() as f64,
                     };
+                    self.view = kept.map_or(whole, |(view, _, _)| view);
+                    self.view.clamp_to(audio.frames() as f64);
                     self.spectrograms = vec![None; audio.channels.len()];
                     self.detail = (0..audio.channels.len()).map(|_| None).collect();
                     self.spec_textures = (0..audio.channels.len()).map(|_| None).collect();
                     self.spec_render = (0..audio.channels.len()).map(|_| None).collect();
-                    self.mutes = vec![false; audio.channels.len()];
-                    self.solo = None;
-                    self.isolated = None;
+                    if kept.is_none() {
+                        self.mutes = vec![false; audio.channels.len()];
+                        self.solo = None;
+                        self.isolated = None;
+                    }
                     match Engine::new(audio.clone()) {
                         Ok(engine) => {
                             engine
@@ -723,7 +771,12 @@ impl App {
                                 self.settings.spectrum_size,
                                 engine.device_rate,
                             ));
-                            if self.play_when_ready {
+                            if let Some((_, at, playing)) = kept {
+                                engine.seek(at.min(audio.frames() as u64));
+                                if playing {
+                                    engine.play();
+                                }
+                            } else if self.play_when_ready {
                                 self.play_from = Some(0);
                                 engine.play();
                             }
@@ -732,6 +785,7 @@ impl App {
                         Err(e) => self.error = Some(format!("audio output: {e:#}")),
                     }
                     self.audio = Some(audio);
+                    swapped |= kept.is_some();
                 }
                 Msg::Pyramid(p) => self.pyramid = Some(p),
                 Msg::Spectrogram {
@@ -750,6 +804,11 @@ impl App {
                 }
                 Msg::Done => finished = true,
             }
+        }
+        // The new engine knows nothing yet of the loop and the mutes.
+        if swapped {
+            self.apply_loop();
+            self.apply_channel_routing();
         }
         if finished {
             self.job = None;
@@ -970,6 +1029,10 @@ impl App {
         // While the dialog is up it owns the keyboard, so the transport and
         // view shortcuts below stay out of its way.
         if self.settings_open {
+            return;
+        }
+        // A name being typed, or a number: the letters are for it.
+        if ctx.egui_wants_keyboard_input() {
             return;
         }
         if space {
@@ -1203,6 +1266,13 @@ impl App {
                         let b = b.trim().parse::<f64>().ok()?;
                         (b > a).then_some((a, b))
                     });
+                // The effects panel, with this preset on.
+                if let Ok(name) = std::env::var("AURISCOPE_SCREENSHOT_EFFECTS")
+                    && let Ok(preset) = auriscope::effects::Preset::find(&name, Path::new(""))
+                {
+                    self.effects.open = true;
+                    self.effects.use_preset(preset);
+                }
                 if std::env::var_os("AURISCOPE_SCREENSHOT_SETTINGS").is_some() {
                     self.settings_open = true;
                     // `=end` scrolls the dialog to its last card.
@@ -1333,6 +1403,7 @@ impl eframe::App for App {
             }
         }
         self.poll_job(ctx);
+        panels::effects::poll(self, ctx);
         self.poll_detail();
         self.poll_playback_end();
         if self.updater.poll() {
@@ -1351,6 +1422,7 @@ impl eframe::App for App {
         panels::title_bar(self, ui);
         panels::top_bar(self, ui);
         panels::status_bar(self, ui);
+        panels::effects::panel(self, ui);
         if self.sidebar_shown(ctx) {
             panels::side_panel(self, ui);
         }
@@ -1454,6 +1526,17 @@ fn loader(
     if cancel.load(Ordering::Relaxed) {
         return;
     }
+    analyse(audio, stft, job_id, tx, cancel);
+}
+
+/// Everything the views need of samples already in memory.
+fn analyse(
+    audio: Arc<DecodedAudio>,
+    stft: StftParams,
+    job_id: u64,
+    tx: mpsc::Sender<Msg>,
+    cancel: Arc<AtomicBool>,
+) {
     tx.send(Msg::Decoded(audio.clone())).ok();
 
     tx.send(Msg::Stage("Waveform".into())).ok();

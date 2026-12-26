@@ -77,6 +77,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.3.0" date="2026-12-26">
+      <description>
+        <p>Record a person from a script, line by line, with checks on every take. Effects, a parametric equaliser and voice presets, in the window and on the command line.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-09-18">
       <description>
         <p>A second program, auriscope-cli, for the times you want the measurements without the window: loudness, true peak, clipping, DC offset, the WAVE header and any cue markers, printed as JSON — and annotated spectrogram and waveform images with time, frequency and decibel axes drawn on, written straight to a PNG.</p>

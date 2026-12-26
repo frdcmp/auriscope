@@ -1,0 +1,20 @@
+name = "Cave"
+description = "Stone, wet and dark"
+
+[[effect]]
+type = "delay"
+time_ms = 190.0
+feedback = 0.35
+dark = 0.6
+wet = 0.22
+
+[[effect]]
+type = "reverb"
+size = 0.95
+tail_secs = 3.0
+dark = 0.5
+wet = 0.45
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0
