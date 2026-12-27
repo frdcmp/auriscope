@@ -237,7 +237,7 @@ const PAGES: [(Page, IconName, &str); 5] = [
 fn setting(name: &str, hint: impl Into<SharedString>, by: impl IntoElement) -> Div {
     let hint = hint.into();
     h_flex()
-        .min_h(px(56.))
+        .min_h(px(48.))
         .flex_none()
         .py_2()
         .gap_4()
@@ -310,13 +310,11 @@ fn audio(suite: &Suite, cx: &App) -> AnyElement {
     let mic = press::select("settings-mic", mic_name(s), WIDE, move |menu, _, cx| {
         mics(&to, menu, cx)
     });
-    let (about, open) = match &s.mic {
-        Ok(m) => (text::mic_is(m.sample_rate, m.channels), true),
-        Err(e) => (e.clone(), false),
-    };
+    // Only what is wrong with it.
+    let wrong = s.mic.as_ref().err().cloned().unwrap_or_default();
     let mut rows = vec![
-        setting(text::OUTPUT_DEVICE, text::OUTPUT_DEVICE_HINT, out),
-        setting(text::MICROPHONE, about, mic),
+        setting(text::OUTPUT_DEVICE, "", out),
+        setting(text::MICROPHONE, wrong, mic),
     ];
     if s.mic.as_ref().is_ok_and(|m| m.channels > 1) {
         let to = suite.clone();
@@ -327,28 +325,21 @@ fn audio(suite: &Suite, cx: &App) -> AnyElement {
         let menu = press::select("settings-channel", now, WIDE, move |menu, _, cx| {
             mic_inputs(&to, menu, cx)
         });
-        rows.push(setting(text::MIC_CHANNEL, text::MIC_CHANNEL_HINT, menu));
+        rows.push(setting(text::MIC_CHANNEL, "", menu));
     }
-    rows.push(match open {
-        true => {
-            let testing = matches!(s.phase, Phase::Testing(_));
-            let hint = match testing {
-                true => text::TESTING,
-                false => text::MIC_LEVEL_HINT,
-            };
-            let level = div()
-                .w(WIDE)
-                .h(px(13.))
-                .child(views::meter([s.level, s.level]));
-            let test = act(suite, "settings-mic-test", text::TEST, "", Command::MicTest);
-            let by = h_flex()
-                .gap_2()
-                .child(lit(test.small(), testing))
-                .child(level);
-            setting(text::MIC_LEVEL, hint, by)
-        }
-        false => setting(text::MIC_LEVEL, text::MIC_CLOSED, div()),
-    });
+    if s.mic.is_ok() {
+        let testing = matches!(s.phase, Phase::Testing(_));
+        let hint = if testing { text::TESTING } else { "" };
+        let level = div()
+            .w(WIDE)
+            .h(px(13.))
+            .child(views::meter([s.level, s.level]));
+        let test = act(suite, "settings-mic-test", text::TEST, "", Command::MicTest)
+            .small()
+            .tooltip(text::MIC_LEVEL_HINT);
+        let by = h_flex().gap_2().child(lit(test, testing)).child(level);
+        rows.push(setting(text::MIC_LEVEL, hint, by));
+    }
     let open = s.project().filter(|_| suite.part(cx) == Part::Studio);
     if let Some(now) = open.map(|p| p.sample_rate) {
         let to = suite.clone();
@@ -356,11 +347,7 @@ fn audio(suite: &Suite, cx: &App) -> AnyElement {
         let rate = press::select("project-rate", rate, WIDE, move |menu, _, _| {
             rate_menu(&to, menu, now, |hz| Command::SampleRate { hz })
         });
-        rows.push(setting(
-            text::PROJECT_RATE_AUDIO,
-            text::PROJECT_RATE_HINT,
-            rate,
-        ));
+        rows.push(setting(text::PROJECT_RATE_AUDIO, "", rate));
     }
     all("settings-audio", rows)
 }
@@ -380,7 +367,7 @@ fn playback(suite: &Suite, cx: &App) -> AnyElement {
     });
     let rows = vec![
         setting(text::ON_STOP, "", stop),
-        setting(text::HEAR, text::HEAR_HINT, hear),
+        setting(text::HEAR, "", hear),
     ];
     all("settings-playback", rows)
 }
@@ -412,7 +399,7 @@ fn new_projects(suite: &Suite, cx: &mut Context<Shell>) -> AnyElement {
     });
     let rows = vec![
         setting(text::PROJECTS_FOLDER, place.display().to_string(), folder),
-        setting(text::PROJECT_RATE, text::NEW_RATE_HINT, rates),
+        setting(text::PROJECT_RATE, "", rates),
     ];
     all("settings-new", rows)
 }
@@ -431,11 +418,7 @@ fn version(suite: &Suite, cx: &App) -> AnyElement {
         let look = switch(suite, "look-for-newer", on, |on| Command::LookForNewer {
             on,
         });
-        rows.push(setting(
-            text::LOOK_FOR_NEWER,
-            text::LOOK_FOR_NEWER_HINT,
-            look,
-        ));
+        rows.push(setting(text::LOOK_FOR_NEWER, "", look));
     }
     if let Some(dir) = auriscope::effects::config_dir() {
         let place = dir.display().to_string();
@@ -473,25 +456,10 @@ fn project_page(suite: &Suite, cx: &App) -> AnyElement {
     let ripple = switch(suite, "project-ripple", p.ripple, |on| Command::Ripple {
         on,
     });
-    // Panels of their own: the settings make room for them.
-    let opens = |id: &'static str, command: Command| {
-        let suite = suite.clone();
-        press::button(id)
-            .small()
-            .label(text::SHOW)
-            .on_click(move |_, _, cx| {
-                suite.press(Command::Settings { page: None }, cx);
-                suite.press(command.clone(), cx);
-            })
-    };
-    let history = opens("project-history", Command::HistoryPanel { on: true });
-    let export = opens("project-export", Command::ExportPanel { on: true });
     let rows = vec![
         setting(text::PLACE, file.display().to_string(), show),
-        setting(text::PROJECT_OUT, text::PROJECT_OUT_HINT, out),
-        setting(text::PROJECT_RIPPLE, text::PROJECT_RIPPLE_HINT, ripple),
-        setting(text::PROJECT_HISTORY, "", history),
-        setting(text::PROJECT_EXPORT, "", export),
+        setting(text::PROJECT_OUT, "", out),
+        setting(text::PROJECT_RIPPLE, "", ripple),
     ];
     all("settings-project", rows)
 }

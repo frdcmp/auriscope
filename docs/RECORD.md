@@ -222,7 +222,7 @@ with Ctrl all of them go with it, and twice on it brings it back. The **+** over
 
 Which ones is its **Input**, at the left when the track is chosen (`ctl input 2`): *Input 2* of a
 mono track, *Inputs 1 + 2* of a stereo one. *Default* is what the settings say under **Audio**: at
-first the input the voice is in, and of a stereo track 1 and 2.
+first *Automatic*, the louder of the inputs, and of a stereo track 1 and 2.
 
 Press the rings to change it at any time (`ctl track_channels stereo`): no recording is
 touched. A sound dropped on an empty track makes it what the sound is.
@@ -317,8 +317,8 @@ is open:
 | **Playback and recording** | where the playhead goes on stop, whether the other tracks are heard while recording |
 | **New projects** | their folder and sample rate (`ctl projects_folder PATH`, `ctl new_rate HZ`) |
 | **Key commands** | the keys of every command |
-| **Version** | which one it is, whether a newer one is looked for, the folder of your settings and presets |
-| **This project** | where it is, stereo or mono out, Ripple; its versions, its export options |
+| **Version** | which one it is, whether it checks for updates, the folder of your settings and presets |
+| **This project** | where it is, stereo or mono out, Ripple |
 
 On Linux the *system output* and the *system microphone* are those chosen on the desktop. Another
 one is used directly, and may be busy while something else plays through it.
