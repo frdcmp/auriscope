@@ -152,6 +152,14 @@ fn act(
         .on_click(move |_, _, cx| suite.press(command.clone(), cx))
 }
 
+/// The round button, and its key.
+pub fn start_or_stop(recording: bool) -> Command {
+    match recording {
+        true => Command::Pause,
+        false => Command::Record { again: false },
+    }
+}
+
 fn lit(b: Button, on: bool) -> Button {
     if on {
         b.bg(theme::accent().opacity(0.16))
@@ -1465,7 +1473,7 @@ impl Shell {
                         .bg(theme::ink())
                         .rounded(px(if recording { 3. } else { 8. })),
                 )
-                .on_click(move |_, _, cx| suite.press(Command::Record { again: false }, cx))
+                .on_click(move |_, _, cx| suite.press(start_or_stop(recording), cx))
         };
         let other_take = |id, icon, tip, number: usize| {
             self.key(id, icon, tip, false, Command::Take { number })
@@ -1547,13 +1555,7 @@ impl Shell {
                     )
                 })
                 .map(|h| match busy {
-                    true => h.child(act(
-                        suite,
-                        "stop",
-                        text::STOP,
-                        "R",
-                        Command::Record { again: false },
-                    )),
+                    true => h.child(act(suite, "stop", text::STOP, "R", Command::Pause)),
                     false => h.when(has, |h| {
                         h.child(
                             act(

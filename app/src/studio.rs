@@ -1219,11 +1219,7 @@ impl Studio {
 
     fn record(&mut self, again: bool) -> Result<(), String> {
         match &self.phase {
-            Phase::Recording { .. } => {
-                self.listen();
-                self.finish();
-                return Ok(());
-            }
+            Phase::Recording { .. } => return Err(text::RECORDING_NOW.into()),
             Phase::Testing(_) => return Ok(()),
             Phase::Idle => {}
         }
@@ -1811,6 +1807,9 @@ impl Studio {
         }
         let cur = self.cur;
         match command {
+            Open { path } if !path.is_file() => {
+                return Err(format!("{} is not there", path.display()));
+            }
             Open { path } => self.open(path, cx),
             NewProject { name } => self.new_project(name, cx)?,
             Close => self.close(),
@@ -1912,7 +1911,10 @@ impl Studio {
             }
 
             Record { again } => self.record(again)?,
-            Toggle | Pause if self.recording() => self.record(false)?,
+            Toggle | Pause if self.recording() => {
+                self.listen();
+                self.finish();
+            }
             Toggle | PlayClip { which: None } | PlayDry if self.is_playing() => self.stop(),
             Pause => self.stop(),
             Toggle | Play => self.play_on(cx)?,

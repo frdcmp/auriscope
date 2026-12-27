@@ -205,8 +205,8 @@ An agent that leads a person through a recording does, for each line:
 auriscope ctl marker ORC/Fight_1               # its text is on the screen
 auriscope ctl play_clip Reference/ORC/Fight_1  # if there is a reference
 auriscope ctl wait                             # answers when it is over
-auriscope ctl record                           # the person speaks, and presses R;
-auriscope ctl wait                             # or `ctl record` again stops it
+auriscope ctl record                           # the person speaks, and presses R
+auriscope ctl wait                             # or you: `ctl stop`
 auriscope ctl trim
 ```
 

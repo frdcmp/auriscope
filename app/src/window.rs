@@ -1226,6 +1226,7 @@ impl Render for Shell {
         let by = if studio { 0.1 } else { 1.0 };
         let silent = !s.track_now().is_some_and(|t| t.mute);
         let export = !s.export_open;
+        let recording = s.recording();
         let line = |which: &str| Command::Marker {
             which: which.into(),
         };
@@ -1252,7 +1253,7 @@ impl Render for Shell {
         // The Player has none of these: there the keys do nothing.
         let root = if studio {
             on!(root,
-                RecordKey => Command::Record { again: false },
+                RecordKey => crate::stage::start_or_stop(recording),
                 DryKey => Command::PlayDry,
                 ClipKey => Command::PlayClip { which: None },
                 SilentKey => Command::MuteTrack { on: silent, track: None },

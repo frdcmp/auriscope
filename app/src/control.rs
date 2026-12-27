@@ -282,7 +282,7 @@ pub enum Command {
     KeepPreset {
         name: String,
     },
-    /// Starts, or stops. `again`: a new take of the same clip.
+    /// Starts; `Pause` ends it. `again`: a new take of the same clip.
     Record {
         #[serde(default)]
         again: bool,
@@ -544,7 +544,8 @@ Clips     clip NAME|N|next|previous                  move_clip SECONDS [TRACK]
           mute_clip on|off     arrange               ripple on|off
           split | join         cut | silence | crop  pauses | trim | whole
           volume DB            take N                undo | redo
-Recording record [again]       hear_others on|off    wait
+Recording record [again]       stop                  wait
+          hear_others on|off
           mic NAME|default     mic_channel N|auto    mic_test
 Listening play | pause         play_clip [NAME]      play_dry | escape
 Window    tool move|select|split                     snap on|off
@@ -560,8 +561,8 @@ TRACK is a name; left out, the selected one; `master` is the master. OPTIONS:
 
 {WORDS}
 
-`record` starts, at the chosen marker or at the playhead, and stops when it is
-recording. `wait` answers when nothing is recorded, played, opened or exported
+`record` starts, at the chosen marker or at the playhead; `stop`, or the person
+with R, ends it. `wait` answers when nothing is recorded, played, opened or exported
 any more.";
 
 pub fn help() -> String {
@@ -627,7 +628,7 @@ pub fn parse(words: &[String]) -> Result<Command> {
             path: std::path::absolute(word(1)?)?,
         },
         "play" => Command::Play,
-        "pause" => Command::Pause,
+        "pause" | "stop" => Command::Pause,
         "toggle" => Command::Toggle,
         "seek" => Command::Seek { at: num(1)? },
         "nudge" => Command::Nudge { by: num(1)? },
