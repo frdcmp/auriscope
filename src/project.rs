@@ -42,6 +42,8 @@ pub const MASTER: &str = "Master";
 pub const REFERENCE: &str = "Reference";
 
 pub const VOLUME: (f32, f32) = (-60.0, 12.0);
+/// Of a track on the screen.
+pub const HEIGHT: (f32, f32) = (34.0, 1000.0);
 
 const COLOURS: [&str; 8] = [
     "#62d08c", "#c792ea", "#6eaafa", "#f5be5a", "#7fd1d8", "#f08a8a", "#a8c46a", "#e79ac7",
@@ -135,6 +137,9 @@ pub struct Track {
     /// Off: none of its effects does anything.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub effects_on: bool,
+    /// How tall it is on the screen, in pixels, when somebody has said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f32>,
     /// The preset its effects came from. The effects are what counts.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preset: String,
@@ -152,6 +157,7 @@ impl Track {
             mute: false,
             solo: false,
             effects_on: true,
+            height: None,
             preset: String::new(),
             effects: Vec::new(),
         }
@@ -169,6 +175,10 @@ impl Track {
         }
         if !(-1.0..=1.0).contains(&self.pan) {
             bail!("pan goes from -1 to 1");
+        }
+        let (low, high) = HEIGHT;
+        if self.height.is_some_and(|h| !(low..=high).contains(&h)) {
+            bail!("height goes from {low} to {high}");
         }
         Ok(())
     }

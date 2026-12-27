@@ -7,6 +7,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -34,6 +35,14 @@ const NAMES: f32 = 168.0;
 
 /// What is being pulled about on the timeline.
 pub enum Pull {
+    /// The lower edge of a track, by its number: how tall it was, and where the
+    /// pointer took it. `all`: the others are made as tall.
+    Height {
+        lane: usize,
+        high: f32,
+        at: Pixels,
+        all: bool,
+    },
     /// Of a clip as it was, and the key its changes go by.
     Piece {
         was: Box<Clip>,
@@ -66,6 +75,11 @@ pub enum Pull {
     },
     Pan(Pixels),
 }
+
+/// A track lower than this has no room for its buttons.
+pub const LOW: f32 = 60.0;
+/// What there is of a track to take it by, to make it taller.
+const EDGE: f32 = 6.0;
 
 /// What is being called something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,6 +297,21 @@ impl Shell {
         };
         let near = if s.snap { secs(s.view, b, PULL) } else { 0.0 };
         match &mut self.pull {
+            Some(Pull::Height {
+                lane,
+                high,
+                at,
+                all,
+            }) => {
+                // With all of them, those over it get taller as well.
+                let of = if *all { *lane + 1 } else { 1 };
+                let to = *high + f32::from(e.position.y - *at) / of as f32;
+                let (lane, all) = (*lane, *all);
+                self.studio.update(cx, |s, cx| {
+                    s.set_heights(|i, _| (all || i == lane).then_some(Some(to)));
+                    cx.notify();
+                });
+            }
             Some(Pull::Piece {
                 was,
                 key,
@@ -405,12 +434,29 @@ impl Shell {
         }
     }
 
+    /// Twice, and it is as tall as it was at first.
+    fn hold_edge(&mut self, lane: usize, high: f32, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        let all = e.modifiers.control || e.modifiers.platform;
+        if e.click_count > 1 {
+            self.studio.update(cx, |s, cx| {
+                s.set_heights(|i, _| (all || i == lane).then_some(None));
+                cx.notify();
+            });
+            return;
+        }
+        self.pull = Some(Pull::Height {
+            lane,
+            high,
+            at: e.position.y,
+            all,
+        });
+    }
+
     /// Up and down the tracks.
     fn scroll_tracks(&mut self, by: f32, cx: &mut Context<Self>) {
         let space = f32::from(self.track.get().size.height);
         self.studio.update(cx, |s, cx| {
-            let of = s.project().map_or(1, |p| p.tracks.len());
-            s.scroll = (s.scroll - by).clamp(0.0, lanes(space, of).1);
+            s.scroll = (s.scroll - by).clamp(0.0, lanes(s, space).over());
             cx.notify();
         });
     }
@@ -439,6 +485,7 @@ impl Shell {
     fn pointer(&self, s: &Studio) -> CursorStyle {
         let held = match &self.pull {
             Some(Pull::Pan(_)) => return CursorStyle::ClosedHand,
+            Some(Pull::Height { .. }) => return CursorStyle::ResizeRow,
             Some(Pull::Marker { edge, .. }) => {
                 return match edge {
                     Edge::Body(_) => CursorStyle::ClosedHand,
@@ -837,7 +884,8 @@ impl Shell {
         let s = self.studio.read(cx);
         let tracks = s.project().map_or(Vec::new(), |p| p.tracks.clone());
         let space = f32::from(self.track.get().size.height);
-        let (high, _) = lanes(space, tracks.len());
+        s.space.set(space);
+        let lanes = lanes(s, space);
         let (scroll, now) = (s.scroll, s.track);
         let script = s.project().map_or(String::new(), |p| p.script_track());
         let shown = s.script_open;
@@ -845,7 +893,7 @@ impl Shell {
         let each: Vec<_> = tracks
             .iter()
             .enumerate()
-            .map(|(i, t)| self.name(i, t, i == now, high, cx))
+            .map(|(i, t)| self.name(i, t, i == now, lanes.high(i), cx))
             .collect();
         let add = |id, command| {
             let button = act(&self.suite, id, text::ADD, "", command);
@@ -1020,49 +1068,73 @@ impl Shell {
                         )
                     }),
             )
+            // A low one has only its name.
+            .when(high >= LOW, |v| {
+                v.child(
+                    h_flex()
+                        .gap_1()
+                        .child(small(
+                            "mute",
+                            "M",
+                            keys::tip(text::MUTE_TRACK, "mute_track"),
+                            t.mute,
+                            theme::warn(),
+                            Command::MuteTrack {
+                                on: !t.mute,
+                                track: who(),
+                            },
+                        ))
+                        .child(small(
+                            "solo",
+                            "S",
+                            keys::tip(text::SOLO, "solo_track"),
+                            t.solo,
+                            theme::good(),
+                            Command::Solo {
+                                on: !t.solo,
+                                track: who(),
+                            },
+                        ))
+                        .child(small(
+                            "fx",
+                            "FX",
+                            keys::tip(text::TRACK_EFFECTS, "track_effects"),
+                            t.effects_on && !t.effects.is_empty(),
+                            theme::accent(),
+                            Command::TrackEffects {
+                                on: !t.effects_on,
+                                track: who(),
+                            },
+                        ))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .font_family(theme::MONO)
+                                .text_size(px(11.))
+                                .text_color(theme::dim())
+                                .child(format!("{:+.1}", t.volume_db).replace('-', "−")),
+                        ),
+                )
+            })
+            .overflow_hidden()
             .child(
-                h_flex()
-                    .gap_1()
-                    .child(small(
-                        "mute",
-                        "M",
-                        keys::tip(text::MUTE_TRACK, "mute_track"),
-                        t.mute,
-                        theme::warn(),
-                        Command::MuteTrack {
-                            on: !t.mute,
-                            track: who(),
-                        },
-                    ))
-                    .child(small(
-                        "solo",
-                        "S",
-                        keys::tip(text::SOLO, "solo_track"),
-                        t.solo,
-                        theme::good(),
-                        Command::Solo {
-                            on: !t.solo,
-                            track: who(),
-                        },
-                    ))
-                    .child(small(
-                        "fx",
-                        "FX",
-                        keys::tip(text::TRACK_EFFECTS, "track_effects"),
-                        t.effects_on && !t.effects.is_empty(),
-                        theme::accent(),
-                        Command::TrackEffects {
-                            on: !t.effects_on,
-                            track: who(),
-                        },
-                    ))
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .font_family(theme::MONO)
-                            .text_size(px(11.))
-                            .text_color(theme::dim())
-                            .child(format!("{:+.1}", t.volume_db).replace('-', "−")),
+                div()
+                    .id(("track-edge", i))
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(EDGE))
+                    .occlude()
+                    .cursor_row_resize()
+                    .hover(|d| d.bg(theme::accent().opacity(0.6)))
+                    .tooltip(|window, cx| Tooltip::new(text::TRACK_EDGE).build(window, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.hold_edge(i, high, e, cx);
+                        }),
                     ),
             )
             .on_click(move |_, _, cx| {

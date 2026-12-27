@@ -173,7 +173,8 @@ drag one to another place, press it to open its window. Each is a window of its 
 anywhere, on another screen too, and open as many as you want. It stays for its track, clip or
 master, whatever is chosen in the Studio.
 
-In the middle the tracks. The first is the script's, and has the name of its file (**Markers**
+In the middle the tracks. Drag the lower edge of one, by its name, to make it taller or lower;
+with Ctrl all of them go with it, and twice on it brings it back. The first is the script's, and has the name of its file (**Markers**
 in a project without one): a block for each marker, with its name and its text. It stays in
 sight while the others scroll. Press its name to change it, and the button beside it to open
 **the script's window** (`ctl script_panel on`): the chosen line in large letters with how to
@@ -200,6 +201,7 @@ other tracks are heard meanwhile, and what is recorded lands where it was said.
 | **M**, **S**, **T** | mute, solo the track; add one |
 | **Insert**, **J** | a marker around the selection, or the clip; snap |
 | **G**, **H**, wheel | zoom out, in. **F**: everything. **Alt+S**, **Shift+E**: the selection, the clip |
+| **Shift+H**, **Shift+G**, **Z** | taller, lower tracks; the chosen one tall and the others low, and back |
 | Shift and the wheel, Alt and the wheel | along; up and down the tracks |
 | **Ctrl+Z**, **Ctrl+Shift+Z** | undo, redo |
 | **Ctrl+S**, **Ctrl+E**, **Ctrl+,** | save now, export, settings |

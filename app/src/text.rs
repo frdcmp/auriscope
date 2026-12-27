@@ -382,3 +382,4 @@ pub fn with_key(what: &str, key: &str) -> String {
 pub fn or_open(key: &str) -> String {
     format!("or open one with {key}")
 }
+pub const TRACK_EDGE: &str = "Drag: taller or lower. Ctrl: all of them. Twice: as at first";

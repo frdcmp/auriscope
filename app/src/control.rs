@@ -276,6 +276,18 @@ pub enum Command {
         on: bool,
         track: Option<String>,
     },
+    /// On the screen, in pixels; `None` as at first.
+    TrackHeight {
+        to: Option<f32>,
+        track: Option<String>,
+        all: bool,
+    },
+    /// All of them, by this much.
+    TracksTaller {
+        by: f32,
+    },
+    /// The chosen one tall and the others low, or all as at first.
+    TrackAlone,
     TrackColour {
         colour: Rgb,
         track: Option<String>,
@@ -602,6 +614,8 @@ Tracks    track NAME|N         add_track [NAME]      rename_track NAME
           remove_track         move_track N          fader DB [TRACK]
           pan -1..1 [TRACK]    solo on|off [TRACK]   mute_track on|off [TRACK]
           track_effects on|off [TRACK]               track_colour RRGGBB [TRACK]
+          track_height PIXELS|auto [TRACK|all]       tracks_taller FACTOR
+          track_alone          the chosen one tall, the others low; again: as before
 Effects   rack track|clip|master, then the commands for effects above
           keep_preset NAME     show_effect N|none    hide_effect N
 Markers   marker FILE|N|next|previous                add_marker [FILE]
@@ -846,6 +860,16 @@ pub fn parse(words: &[String]) -> Result<Command> {
             on: on(1)?,
             track: more(2),
         },
+        "track_height" => Command::TrackHeight {
+            to: match word(1)? {
+                "auto" => None,
+                _ => Some(num(1)? as f32),
+            },
+            all: words.get(2).is_some_and(|w| w == "all"),
+            track: more(2),
+        },
+        "tracks_taller" => Command::TracksTaller { by: num(1)? as f32 },
+        "track_alone" => Command::TrackAlone,
         "track_colour" => Command::TrackColour {
             colour: colour(1)?,
             track: more(2),

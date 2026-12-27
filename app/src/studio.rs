@@ -5,6 +5,7 @@
 //! Every change goes through [`Studio::change`]: it can be undone, it is heard
 //! at once, and it is on disk a moment later.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,8 +21,8 @@ use auriscope::edit::{Edit, MAX_GAIN, MIN_GAIN, SHORTEST, STRIP_STEP};
 use auriscope::export::{self, Made, Progress};
 use auriscope::mix::{Desk, Heard, Program, Ready, Recipe};
 use auriscope::project::{
-    self, Changed, Clip as Sheet, EXTENSION, GAP, MASTER, Marker, Project, Rack, Session, Start,
-    Take, Track, VOLUME, not_on_master,
+    self, Changed, Clip as Sheet, EXTENSION, GAP, HEIGHT, MASTER, Marker, Project, Rack, Session,
+    Start, Take, Track, VOLUME, not_on_master,
 };
 use auriscope::take::{Measure, voice_channel};
 use auriscope::{effects, sheet};
@@ -30,6 +31,8 @@ use gpui_kit::{AppContext as _, Bounds, Context, Pixels};
 use crate::control::{Command, ExportState, Shown, StudioState, Tool, Whose, hex};
 use crate::model::View;
 use crate::prefs::Prefs;
+use crate::stage::LOW;
+use crate::track::lanes;
 use crate::{rack, text};
 
 /// Frames of the timeline in a second, whatever the project has.
@@ -206,6 +209,8 @@ pub struct Studio {
     pub snap: bool,
     pub script_open: bool,
     pub export_open: bool,
+    /// How much room the timeline has, of its height: the window says it.
+    pub space: Cell<f32>,
     copied: Option<auriscope::project::Clip>,
     /// Files held over the tracks, before they are let go.
     pub landing: Option<Landing>,
@@ -388,6 +393,7 @@ impl Studio {
             snap: true,
             script_open: false,
             export_open: false,
+            space: Cell::new(0.0),
             copied: None,
             landing: None,
             gain_db: 0.0,
@@ -850,9 +856,15 @@ impl Studio {
         let then = from
             .pop()
             .ok_or(if back { text::NO_UNDO } else { text::NO_REDO })?;
-        let export = s.project.export.clone();
-        to.push(std::mem::replace(&mut s.project, then));
-        s.project.export = export;
+        let was = std::mem::replace(&mut s.project, then);
+        // How it is seen and exported is not a change of the sound.
+        s.project.export = was.export.clone();
+        for t in &mut s.project.tracks {
+            if let Some(i) = was.track(&t.name) {
+                t.height = was.tracks[i].height;
+            }
+        }
+        to.push(was);
         s.settle();
         self.last = None;
         self.need_sounds();
@@ -1896,6 +1908,41 @@ impl Studio {
         }
     }
 
+    // ---- how tall the tracks are -------------------------------------------------------
+
+    /// Asks for each track, with how tall it is now, what it is to be: `None`
+    /// leaves it, `Some(None)` is as at first. Not a change of the sound: Undo
+    /// leaves it as it is.
+    pub fn set_heights(&mut self, how: impl Fn(usize, f32) -> Option<Option<f32>>) {
+        let space = self.space.get();
+        let was = lanes(self, space);
+        let Some(s) = &mut self.session else { return };
+        for (i, t) in s.project.tracks.iter_mut().enumerate() {
+            if let Some(to) = how(i, was.high(i)) {
+                t.height = to.map(|h| h.round().clamp(HEIGHT.0, HEIGHT.1));
+            }
+        }
+        self.dirty = Some(Instant::now());
+        self.scroll = self.scroll.clamp(0.0, lanes(self, space).over());
+    }
+
+    /// The chosen track takes the room, and the others are low; once more, and
+    /// all are as at first.
+    fn track_alone(&mut self) {
+        let track = self.track;
+        let low = |s: &Self| {
+            let tracks = s.project().map_or(&[][..], |p| &p.tracks);
+            let others = tracks.iter().enumerate().filter(|(i, _)| *i != track);
+            others.map(|(_, t)| t.height).all(|h| h == Some(LOW))
+        };
+        if low(self) && self.track_now().is_some_and(|t| t.height.is_some()) {
+            return self.set_heights(|_, _| Some(None));
+        }
+        let lanes = lanes(self, self.space.get());
+        let tall = lanes.rest(LOW * lanes.len().saturating_sub(1) as f32);
+        self.set_heights(|i, _| Some(Some(if i == track { tall } else { LOW })));
+    }
+
     // ---- export ------------------------------------------------------------------------
 
     fn export_options(&mut self, words: &[String]) -> Result<(), String> {
@@ -2005,6 +2052,9 @@ impl Studio {
                 | self::Command::View { .. }
                 | Zoom { .. }
                 | Fit
+                | TrackHeight { .. }
+                | TracksTaller { .. }
+                | TrackAlone
         );
         if self.recording() && !calm {
             return Err(text::RECORDING_NOW.into());
@@ -2109,6 +2159,15 @@ impl Studio {
             TrackEffects { on, track } => {
                 self.on_track("effects", track.as_deref(), |t| t.effects_on = on)?;
             }
+            TrackHeight { to, track, all } => {
+                let which = match all {
+                    true => None,
+                    false => Some(self.whose(track.as_deref())?.ok_or(text::NOT_MASTER)?),
+                };
+                self.set_heights(|i, _| which.is_none_or(|w| w == i).then_some(to));
+            }
+            TracksTaller { by } => self.set_heights(|_, h| Some(Some(h * by.max(0.01)))),
+            TrackAlone => self.track_alone(),
             TrackColour { colour, track } => {
                 self.on_track("colour", track.as_deref(), |t| t.colour = hex(colour))?;
             }
@@ -2685,6 +2744,28 @@ mod tests {
         assert_eq!((s.track, s.mark), (1, None));
         s.seek(elf);
         assert_eq!((s.track, s.mark), (1, Some(1)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn undo_leaves_the_tracks_as_tall_as_they_are() {
+        let (dir, mut s) = studio("tall", "File,Text\nORC/a,One\nELF/b,Two\n");
+        s.space.set(700.0);
+        let tall = |s: &Studio| {
+            let tracks = &s.project().unwrap().tracks;
+            tracks.iter().map(|t| t.height).collect::<Vec<_>>()
+        };
+        s.on_track("pan", None, |t| t.pan = 1.0).unwrap();
+        s.track_alone();
+        assert_eq!(tall(&s)[1], Some(LOW));
+        assert!(tall(&s)[0] > Some(LOW));
+        s.step(true).unwrap();
+        assert_eq!(s.project().unwrap().tracks[0].pan, 0.0);
+        assert_eq!(tall(&s)[1], Some(LOW));
+        s.track_alone();
+        assert_eq!(tall(&s), [None, None]);
+        s.set_heights(|i, _| (i == 1).then_some(Some(5.0)));
+        assert_eq!(tall(&s), [None, Some(HEIGHT.0)]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

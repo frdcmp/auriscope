@@ -2,7 +2,7 @@
 //! with their names and their sound, and what is being recorded.
 
 use auriscope::analysis::pyramid::Bin;
-use auriscope::project::GAP;
+use auriscope::project::{GAP, Track};
 use gpui_kit::{
     App, Bounds, ContentMask, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled,
     Window, canvas, fill, point, px,
@@ -37,13 +37,58 @@ const LETTER: f32 = 6.8;
 /// How near to an edge is on it.
 const NEAR: f32 = 7.0;
 
-/// How tall each lane is in this much room, and how much of them there is to
-/// scroll.
-pub fn lanes(space: f32, of: usize) -> (f32, f32) {
-    let room = (space - TOP).max(1.0);
-    let of = of.max(1) as f32;
-    let high = (room / of).clamp(LANE.0, LANE.1);
-    (high, (high * of - room).max(0.0))
+/// Where each lane is, from the top of the first.
+pub struct Lanes {
+    /// One more than there are lanes: the last is where they end.
+    edges: Vec<f32>,
+    room: f32,
+}
+
+impl Lanes {
+    /// In this much room. Those nobody gave a height to share it, as if all of
+    /// them did: one that is pulled does not move the others' edges but down.
+    pub fn new(tracks: &[Track], space: f32) -> Self {
+        let room = (space - TOP).max(1.0);
+        let usual = (room / tracks.len().max(1) as f32).clamp(LANE.0, LANE.1);
+        let mut edges = vec![0.0];
+        let mut at = 0.0;
+        for t in tracks {
+            at += t.height.unwrap_or(usual);
+            edges.push(at);
+        }
+        Self { edges, room }
+    }
+
+    pub fn len(&self) -> usize {
+        self.edges.len() - 1
+    }
+
+    pub fn top(&self, lane: usize) -> f32 {
+        let last = self.edges.len() - 1;
+        self.edges[lane.min(last)]
+    }
+
+    pub fn high(&self, lane: usize) -> f32 {
+        self.top(lane + 1) - self.top(lane)
+    }
+
+    fn at(&self, down: f32) -> Option<usize> {
+        (0..self.len()).find(|i| (self.top(*i)..self.top(i + 1)).contains(&down))
+    }
+
+    /// How much of them there is to scroll.
+    pub fn over(&self) -> f32 {
+        (self.top(self.len()) - self.room).max(0.0)
+    }
+
+    /// For the tracks that are left when `but` are this tall together.
+    pub fn rest(&self, but: f32) -> f32 {
+        (self.room - but).max(LANE.1)
+    }
+}
+
+pub fn lanes(s: &Studio, space: f32) -> Lanes {
+    Lanes::new(s.project().map_or(&[], |p| &p.tracks), space)
 }
 
 /// From the top of the timeline to the names of the markers, and to a lane.
@@ -52,9 +97,7 @@ pub fn flag_top() -> f32 {
 }
 
 pub fn lane_top(s: &Studio, b: Bounds<Pixels>, lane: usize) -> f32 {
-    let of = s.project().map_or(1, |p| p.tracks.len());
-    let (high, _) = lanes(f32::from(b.size.height), of);
-    TOP + high * lane as f32 - s.scroll
+    TOP + lanes(s, f32::from(b.size.height)).top(lane) - s.scroll
 }
 
 /// From its left edge to a time, in pixels.
@@ -65,11 +108,9 @@ pub fn x_of(view: View, b: Bounds<Pixels>, t: f64) -> f32 {
 
 /// The track under the pointer.
 pub fn lane_at(s: &Studio, b: Bounds<Pixels>, y: Pixels) -> Option<usize> {
-    let of = s.project()?.tracks.len();
-    let (high, _) = lanes(f32::from(b.size.height), of);
     let down = f32::from(y - b.origin.y) - TOP;
-    let lane = ((down + s.scroll) / high) as usize;
-    (down >= 0.0 && lane < of).then_some(lane)
+    let lanes = lanes(s, f32::from(b.size.height));
+    (down >= 0.0).then(|| lanes.at(down + s.scroll))?
 }
 
 /// What the pointer would take hold of, of a marker.
@@ -164,8 +205,7 @@ struct Landed {
 
 struct Scene {
     view: View,
-    of: usize,
-    high: f32,
+    lanes: Lanes,
     scroll: f32,
     track: usize,
     flags: Vec<Flag>,
@@ -204,8 +244,7 @@ pub fn hold(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<(usize, 
     if px_x > x + w {
         return None;
     }
-    let (high, _) = lanes(h, s.project()?.tracks.len());
-    let down = px_y - (y + TOP + high * track as f32 - s.scroll) - AIR;
+    let down = px_y - (y + TOP + lanes(s, h).top(track) - s.scroll) - AIR;
     let t = time_at(s.view, b, at.x);
     let on = |c: &Clip| -> Option<Hold> {
         let place = |t: f64| frame_x(s.view, x, w, c.place(t) * RATE);
@@ -312,8 +351,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     let view = s.view;
     let place = |t: f64| frame_x(view, x, w, t * RATE);
     let seen = |from: f32, to: f32| to > x && from < x + w;
-    let of = project.tracks.len();
-    let (high, _) = lanes(h, of);
+    let lanes = lanes(s, h);
     let alone = project.tracks.iter().any(|t| t.solo);
     let mark = |c: &Clip| {
         let (from, to) = (place(c.start()), place(c.end()));
@@ -415,8 +453,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     Some(Scene {
         flags,
         view,
-        of,
-        high,
+        lanes,
         scroll: s.scroll,
         track: s.track,
         marks,
@@ -471,30 +508,32 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
             let area = of(y + TOP, (h - TOP).max(0.0));
             window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
                 times(scene.view, RATE, area, false, window, cx);
-                let top = |lane: usize| y + TOP + scene.high * lane as f32 - scene.scroll;
-                for lane in 0..scene.of {
+                let top = |lane: usize| y + TOP + scene.lanes.top(lane) - scene.scroll;
+                let high = |lane: usize| scene.lanes.high(lane);
+                let inner = |lane: usize| (top(lane) + AIR, high(lane) - AIR * 2.0);
+                for lane in 0..scene.lanes.len() {
                     if lane == scene.track {
-                        let all = of(top(lane), scene.high);
+                        let all = of(top(lane), high(lane));
                         window.paint_quad(fill(all, theme::ink().opacity(0.025)));
                     }
-                    let line = of(top(lane) + scene.high - 1.0, 1.0);
+                    let line = of(top(lane + 1) - 1.0, 1.0);
                     window.paint_quad(fill(line, theme::line()));
                 }
                 // On its own track: where it is to be recorded.
                 let now = scene.flags.iter().find(|f| f.current);
                 if let Some((f, lane)) = now.and_then(|f| Some((f, f.lane?))) {
-                    let all = bar(f.from, f.to, (x, w), top(lane), scene.high);
+                    let all = bar(f.from, f.to, (x, w), top(lane), high(lane));
                     window.paint_quad(fill(all, f.colour.opacity(0.10)));
                 }
-                let high = scene.high - AIR * 2.0;
+
                 for m in &scene.marks {
-                    clip(m, (x, w), (top(m.lane) + AIR, high), window, cx);
+                    clip(m, (x, w), inner(m.lane), window, cx);
                 }
                 for l in &scene.landing {
-                    landed(l, (x, w), (top(l.lane) + AIR, high), window, cx);
+                    landed(l, (x, w), inner(l.lane), window, cx);
                 }
                 if let Some(l) = &scene.live {
-                    live(l, (x, w), (top(l.lane) + AIR, high), window, cx);
+                    live(l, (x, w), inner(l.lane), window, cx);
                 }
             });
             if let Some((a, b)) = scene.selection {
@@ -546,7 +585,7 @@ fn clip(m: &Mark, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx:
     let faint = if m.quiet { 0.35 } else { 1.0 };
     let colour = m.colour.opacity(faint);
     let (top, tall) = (y + NAME, h - NAME);
-    let (mid, half) = (top + tall / 2.0, (tall / 2.0 - 4.0).max(4.0));
+    let (mid, half) = (top + tall / 2.0, (tall / 2.0 - 4.0).max(tall / 3.0));
     let all = bar(m.from, m.to, lane, y, h);
     window.paint_quad(fill(all, theme::card()).corner_radii(px(5.0)));
     let head = bar(m.from, m.to, lane, y, NAME);
@@ -647,7 +686,7 @@ fn landed(l: &Landed, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window,
 fn live(l: &Live, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
     let (x, _) = lane;
     let (top, tall) = (y + NAME, h - NAME);
-    let (mid, half) = (top + tall / 2.0, (tall / 2.0 - 4.0).max(4.0));
+    let (mid, half) = (top + tall / 2.0, (tall / 2.0 - 4.0).max(tall / 3.0));
     let head = bar(l.from, l.to, lane, y, NAME);
     if l.recording {
         window.paint_quad(fill(head, theme::red()).corner_radii(px(5.0)));
@@ -670,5 +709,29 @@ fn live(l: &Live, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx:
         let edge = gpui_kit::outline(all, theme::dim(), gpui_kit::BorderStyle::Dashed);
         window.paint_quad(edge.corner_radii(px(5.0)));
         name_tag(&l.name, theme::soft(), head, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_lane_is_as_tall_as_it_was_made() {
+        let mut p = auriscope::project::Project::default();
+        for name in ["a", "b", "c"] {
+            p.add_track(name).unwrap();
+        }
+        let usual = Lanes::new(&p.tracks, TOP + 450.0);
+        assert_eq!((usual.len(), usual.high(1), usual.over()), (3, 150.0, 0.0));
+        p.tracks[1].height = Some(400.0);
+        let l = Lanes::new(&p.tracks, TOP + 450.0);
+        // The one above stays, the one under goes down.
+        assert_eq!([l.top(0), l.top(1), l.top(2)], [0.0, 150.0, 550.0]);
+        assert_eq!([l.high(0), l.high(1), l.high(2)], [150.0, 400.0, 150.0]);
+        assert_eq!(l.over(), 250.0);
+        let at = [0.0, 149.0, 150.0, 549.0, 550.0, 700.0];
+        let at = at.map(|y| l.at(y));
+        assert_eq!(at, [Some(0), Some(0), Some(1), Some(1), Some(2), None]);
     }
 }
