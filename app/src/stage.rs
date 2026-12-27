@@ -8,6 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Selectable as _, Side, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -67,6 +68,62 @@ fn channels(suite: &Suite, i: usize, t: &Track) -> impl IntoElement + use<> {
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             suite.press(command.clone(), cx);
+        })
+}
+
+/// Takes the track out, but asks first.
+fn remove_track(suite: &Suite, name: &str, inside: (usize, usize)) -> impl IntoElement + use<> {
+    let (suite, name) = (suite.clone(), name.to_owned());
+    // Of this track: of another it is not open any more.
+    Popover::new(SharedString::from(format!("remove-track {name}")))
+        .trigger(
+            press::button("remove-track")
+                .ghost()
+                .xsmall()
+                .icon(IconName::Trash)
+                .tooltip(text::REMOVE_TRACK),
+        )
+        .content(move |_, _, cx| {
+            let suite = suite.clone();
+            v_flex()
+                .w(px(250.))
+                .gap_2()
+                .text_size(px(13.))
+                .font_weight(FontWeight::NORMAL)
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(text::remove_track(&name)),
+                )
+                .child(
+                    div()
+                        .text_color(theme::soft())
+                        .child(text::goes_with_it(inside)),
+                )
+                .child(
+                    h_flex()
+                        .mt_1()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            press::button("keep-track")
+                                .small()
+                                .label(text::CANCEL)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.dismiss(window, cx);
+                                })),
+                        )
+                        .child(
+                            press::button("remove-track-yes")
+                                .small()
+                                .danger()
+                                .label(text::REMOVE)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.dismiss(window, cx);
+                                    suite.press(Command::RemoveTrack, cx);
+                                })),
+                        ),
+                )
         })
 }
 
@@ -1433,6 +1490,11 @@ impl Shell {
         let only = s.project().is_none_or(|p| p.tracks.len() < 2);
         let has = s.references.iter().any(|r| r.1.lane == i);
         let track = Some(t.name.clone());
+        let inside = s.project().map_or((0, 0), |p| {
+            let clips = p.clips.iter().filter(|c| p.track(&c.track) == Some(i));
+            let markers = p.markers.iter().filter(|m| p.track(&m.track) == Some(i));
+            (clips.count(), markers.count())
+        });
         v_flex()
             .id(("track-name", i))
             .h(px(high))
@@ -1463,16 +1525,7 @@ impl Shell {
                     .child(name)
                     .child(div().flex_1())
                     .when(now && !only, |h| {
-                        h.child(
-                            self.key(
-                                "remove-track",
-                                IconName::Trash,
-                                text::REMOVE_TRACK,
-                                false,
-                                Command::RemoveTrack,
-                            )
-                            .xsmall(),
-                        )
+                        h.child(remove_track(&self.suite, &t.name, inside))
                     })
                     .when(has, |h| {
                         let shown = !t.references_folded;

@@ -262,7 +262,25 @@ pub fn effects_there(of: usize) -> String {
 pub const TRACK: &str = "Track";
 pub const TRACKS: &str = "Tracks";
 pub const CLIP: &str = "Clip";
-pub const REMOVE_TRACK: &str = "Remove the track, with its clips and markers";
+pub const REMOVE_TRACK: &str = "Remove the track";
+pub fn remove_track(name: &str) -> String {
+    format!("Remove “{name}”?")
+}
+/// What is on a track, that goes when it does.
+pub fn goes_with_it((clips, markers): (usize, usize)) -> String {
+    let some = |n: usize, one: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {one}s"),
+    };
+    match (clips, markers) {
+        (0, 0) => "It is empty.".into(),
+        _ => format!(
+            "Its {} and {} go too. Undo brings them back.",
+            some(clips, "clip"),
+            some(markers, "marker")
+        ),
+    }
+}
 pub const PAN: &str = "Pan";
 pub const PEAK: &str = "Peak";
 pub const INSERTS: &str = "Inserts";
