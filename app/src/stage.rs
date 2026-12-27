@@ -1,6 +1,7 @@
 //! The Studio in the window: the effects at the left, the tracks and their
 //! clips under the pointer, and the deck at the bottom.
 
+use auriscope::analysis::amp_to_db;
 use auriscope::audio::input;
 use auriscope::project::{MASTER, Marker, Rack, Track, VOLUME, bare};
 use gpui_kit::assets::IconName;
@@ -30,9 +31,19 @@ use crate::window::{CLICK, Held, Shell};
 use crate::{keys, press, text, theme, views};
 
 /// One ring or two: how many channels a track has.
-fn channels(suite: &Suite, i: usize, stereo: bool, command: Command) -> impl IntoElement + use<> {
+fn channels(suite: &Suite, i: usize, t: &Track) -> impl IntoElement + use<> {
     let suite = suite.clone();
-    let tip = if stereo { text::STEREO } else { text::MONO };
+    let stereo = t.stereo;
+    let tip = match (i == OUT, stereo) {
+        (false, true) => text::STEREO,
+        (false, false) => text::MONO,
+        (true, true) => text::MASTER_STEREO,
+        (true, false) => text::MASTER_MONO,
+    };
+    let command = Command::TrackStereo {
+        on: !stereo,
+        track: Some(t.name.clone()),
+    };
     let ring = || {
         div()
             .size(px(9.))
@@ -42,7 +53,8 @@ fn channels(suite: &Suite, i: usize, stereo: bool, command: Command) -> impl Int
             .border_color(theme::soft())
     };
     h_flex()
-        .id(("track-channels", i))
+        // Another one when it changes: what it said before goes away.
+        .id((if stereo { "stereo" } else { "mono" }, i))
         .h(px(20.))
         .px_1()
         .flex_none()
@@ -111,6 +123,9 @@ pub enum Pull {
 
 /// A track lower than this has no room for its buttons.
 pub const LOW: f32 = 60.0;
+/// The master among the tracks: after all of them, and always there.
+const OUT: usize = usize::MAX - 1;
+const MASTER_HIGH: f32 = 58.0;
 /// So many places for effects are shown at least.
 const SLOTS: usize = 6;
 /// How tall the channel is, at the bottom of the panel.
@@ -808,26 +823,36 @@ impl Shell {
             .items_stretch()
             .child(self.inspector(cx))
             .child(
-                v_flex().flex_1().min_w_0().child(self.tools(cx)).child(
-                    h_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .items_stretch()
-                        .child(self.names(cx))
-                        .child(
-                            div()
-                                .id("track")
-                                .flex_1()
-                                .min_w_0()
-                                .cursor(pointer)
-                                .on_mouse_down(MouseButton::Left, cx.listener(Self::track_down))
-                                .on_mouse_down(MouseButton::Middle, cx.listener(Self::track_down))
-                                .on_scroll(cx.listener(|this, e, _, cx| this.track_wheel(e, cx)))
-                                .relative()
-                                .child(track::track(&self.studio, self.track.clone()))
-                                .children(self.naming(cx)),
-                        ),
-                ),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.tools(cx))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .items_stretch()
+                            .child(self.names(cx))
+                            .child(
+                                div()
+                                    .id("track")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .cursor(pointer)
+                                    .on_mouse_down(MouseButton::Left, cx.listener(Self::track_down))
+                                    .on_mouse_down(
+                                        MouseButton::Middle,
+                                        cx.listener(Self::track_down),
+                                    )
+                                    .on_scroll(
+                                        cx.listener(|this, e, _, cx| this.track_wheel(e, cx)),
+                                    )
+                                    .relative()
+                                    .child(track::track(&self.studio, self.track.clone()))
+                                    .children(self.naming(cx)),
+                            ),
+                    )
+                    .children(self.master(cx)),
             )
             .into_any_element()
     }
@@ -902,16 +927,11 @@ impl Shell {
             _ => channel.as_ref().map(|t| t.name.clone()),
         };
         let colour = match rack {
-            Rack::Master => theme::accent(),
+            Rack::Master => theme::ink(),
             _ => track::colour(s.track_now()),
         };
         let clip = (rack == Rack::Clip).then(|| self.clip_card(s));
-        let racks = [
-            (Rack::Track, text::TRACK),
-            (Rack::Clip, text::CLIP),
-            (Rack::Master, MASTER),
-        ]
-        .map(|(of, name)| {
+        let racks = [(Rack::Track, text::TRACK), (Rack::Clip, text::CLIP)].map(|(of, name)| {
             let is = of == rack;
             choice(
                 suite,
@@ -1022,7 +1042,7 @@ impl Shell {
                 .text_color(ink)
                 .child(s)
         };
-        let top = auriscope::analysis::amp_to_db(level.top);
+        let top = amp_to_db(level.top);
         let over = if top > 0.0 {
             theme::red()
         } else {
@@ -1172,11 +1192,13 @@ impl Shell {
         let space = f32::from(self.track.get().size.height);
         s.space.set(space);
         let lanes = lanes(s, space);
-        let (scroll, now) = (s.scroll, s.track);
+        // The master is chosen instead of it.
+        let now = (s.rack != Rack::Master).then_some(s.track);
+        let scroll = s.scroll;
         let each: Vec<_> = tracks
             .iter()
             .enumerate()
-            .map(|(i, t)| self.name(i, t, i == now, lanes.high(i), cx))
+            .map(|(i, t)| self.name(i, t, now == Some(i), lanes.high(i), cx))
             .collect();
         let suite = self.suite.clone();
         let shell = cx.entity().downgrade();
@@ -1230,6 +1252,99 @@ impl Shell {
                     .overflow_hidden()
                     .child(v_flex().mt(px(-scroll)).children(each)),
             )
+    }
+
+    /// Where all the tracks go: under them, and it does not scroll away.
+    fn master(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let s = self.studio.read(cx);
+        let t = &s.project()?.master;
+        let (now, level) = (s.rack == Rack::Master, s.level_of(None));
+        let top = amp_to_db(level.top);
+        let suite = self.suite.clone();
+        let [_, _, effects] = self.switches(OUT, t);
+        let number = |ink| {
+            div()
+                .font_family(theme::MONO)
+                .text_size(px(11.))
+                .text_color(ink)
+        };
+        let name = v_flex()
+            .id("master-name")
+            .w(px(NAMES))
+            .h_full()
+            .flex_none()
+            .relative()
+            .border_r_1()
+            .border_color(theme::line())
+            .cursor_pointer()
+            .when(now, |d| d.bg(theme::raised()))
+            .when(!now, |d| d.hover(|d| d.bg(theme::card())))
+            .pl_3()
+            .pr_2()
+            .justify_center()
+            .gap_1()
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(3.))
+                    .bg(theme::ink()),
+            )
+            .child(
+                h_flex()
+                    .justify_between()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(div().px_1p5().child(MASTER))
+                    .child(channels(&self.suite, OUT, t)),
+            )
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(effects)
+                    .child(number(theme::dim()).child(text::signed(t.volume_db))),
+            )
+            .on_click(move |_, _, cx| {
+                let of = Rack::Master;
+                suite.press(Command::Rack { of }, cx);
+            });
+        let over = if top > 0.0 {
+            theme::red()
+        } else {
+            theme::dim()
+        };
+        let meter = h_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .px_3()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(36.))
+                    .child(views::out(level, t.stereo)),
+            )
+            .child(
+                number(over)
+                    .w(px(48.))
+                    .text_right()
+                    .child(text::decibels(top)),
+            );
+        Some(
+            h_flex()
+                .h(px(MASTER_HIGH))
+                .flex_none()
+                .items_stretch()
+                .bg(theme::panel())
+                .border_t_1()
+                .border_color(theme::line())
+                .child(name)
+                .child(meter),
+        )
     }
 
     /// The lower edge of a track, to pull.
@@ -1318,10 +1433,6 @@ impl Shell {
         let only = s.project().is_none_or(|p| p.tracks.len() < 2);
         let has = s.references.iter().any(|r| r.1.lane == i);
         let track = Some(t.name.clone());
-        let two = Command::TrackStereo {
-            on: !t.stereo,
-            track: track.clone(),
-        };
         v_flex()
             .id(("track-name", i))
             .h(px(high))
@@ -1380,7 +1491,7 @@ impl Shell {
                             shown,
                         ))
                     })
-                    .child(channels(&self.suite, i, t.stereo, two)),
+                    .child(channels(&self.suite, i, t)),
             )
             // A low one has only its name.
             .when(high >= LOW, |v| {
@@ -1393,7 +1504,7 @@ impl Shell {
                                 .font_family(theme::MONO)
                                 .text_size(px(11.))
                                 .text_color(theme::dim())
-                                .child(format!("{:+.1}", t.volume_db).replace('-', "−")),
+                                .child(text::signed(t.volume_db)),
                         ),
                 )
             })

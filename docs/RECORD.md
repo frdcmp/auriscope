@@ -124,6 +124,7 @@ scripts = ["data/imported/scripts/Orc voices.xlsx"]   # that came in
 ripple = true                   # what gets longer moves what comes after
 
 [master]                        # volume_db, pan, [[master.effect]]
+stereo = true                   # what comes out; false: left and right together
 volume_db = 0.0
 
 [[track]]
@@ -177,7 +178,7 @@ pitch, speed, stretch, drive, double, reverse) go on tracks and clips.
 **Export…** (Ctrl+E) opens a window with every choice; `ctl export` and `project export` take
 the same ones as words, and the project remembers them.
 
-It is a grid. On one side the channels: the **Master**, which is what is heard when it plays,
+It is a grid. On one side the channels: the **Master**, which is the full mix, as it plays,
 and each track by itself, muted or not. On the other the markers. Every channel that is ticked
 with every marker that is ticked is a file, where there is something to hear. A marker is of its
 track: its file has what is on that track, and not what the others have at the same time, but
@@ -194,7 +195,7 @@ names.
 | `range=` | `markers`; `project`, from the start to the last sound; `1.5-12`, these seconds |
 | `folder=`, `name=` | where; and the name of each file, with `{marker}`, `{track}` and `{project}` in it. Left out, `{marker}`; with the master and tracks as well, `{track}/{marker}` |
 | `format=`, `bits=`, `quality=` | `wav`, `mp3`, `flac`, `ogg`, or `name`: as each marker's name says; `16`, `24`, `32f`; `best`, `good`, `small` |
-| `rate=`, `channels=` | in Hz, or `project`; `same`, `mono`, `stereo` |
+| `rate=`, `channels=` | in Hz, or `project`; `same` (*Automatic*: mono when left and right are the same, else stereo), `mono`, `stereo` |
 | `effects=`, `faders=`, `master=`, `tail=` | `on` or `off`: the effects; volume and pan; the master, which a track by itself never has; what echoes after the end |
 | `lufs=-16`, `peak=-1` | brings each file to a loudness, with no true peak over the second. `peak` alone: brings the loudest peak there. `off` |
 
@@ -203,7 +204,7 @@ asked: too short to have a loudness, or held lower by its peaks.
 
 ## The window
 
-On the left the effects of the track, of the clip or of the master, each with its switch;
+On the left the effects of the track, of the clip, or of the master when it is chosen, each with its switch;
 drag one to another place, press it to open its window. Each is a window of its own: put it
 anywhere, on another screen too, and open as many as you want. It stays for its track, clip or
 master, whatever is chosen in the Studio.
@@ -217,6 +218,12 @@ with Ctrl all of them go with it, and twice on it brings it back. The **+** over
 
 Press the rings to change it at any time (`ctl track_channels stereo`): no recording is
 touched. A sound dropped on an empty track makes it what the sound is.
+
+Under the tracks, always in sight, is the **Master**, where all of them go: press it for its
+effects, its fader and its pan. Its meter is what comes out, with the highest peak beside it. It has rings too: two at
+first, and with one (`ctl track_channels mono master`) left and right are put together after everything
+else, and so are the files exported through it. The tracks stay as they are: a mono voice with
+a stereo reverb on it is stereo until there.
 
 On top of each track are its markers, with the name and the text. What is not recorded yet has
 a dashed block under it: press it, and **R** records it. Drag a marker to another track and

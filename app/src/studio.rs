@@ -2087,18 +2087,19 @@ impl Studio {
             || self.levels.iter().any(Level::moves)
     }
 
+    /// How loud a track is; none, the master, the last of them.
+    pub fn level_of(&self, track: Option<usize>) -> Level {
+        let of = track.or_else(|| Some(self.project()?.tracks.len()));
+        let level = of.and_then(|i| self.levels.get(i));
+        level.copied().unwrap_or_default()
+    }
+
     /// How loud what is in the rack is; what goes in while it is recorded.
     pub fn loud(&self) -> Level {
-        let i = match self.rack {
-            Rack::Master => self.project().map(|p| p.tracks.len()),
-            _ => self
-                .track_now()
-                .and_then(|t| self.project()?.track(&t.name)),
-        };
-        let mut l = i
-            .and_then(|i| self.levels.get(i))
-            .copied()
-            .unwrap_or_default();
+        let mut l = self.level_of(match self.rack {
+            Rack::Master => None,
+            _ => Some(self.track),
+        });
         if !self.idle() && self.rack == Rack::Track {
             l.raise([self.level; 2]);
         }
@@ -2428,7 +2429,6 @@ impl Studio {
                 }
             }
             TrackStereo { on, track } => {
-                self.not_master(track.as_deref())?;
                 self.on_track("stereo", track.as_deref(), |t| t.stereo = on)?;
             }
             ShowReferences { on, track } => {

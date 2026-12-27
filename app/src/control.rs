@@ -695,6 +695,7 @@ Tracks    track NAME|N         add_track [NAME] [mono|stereo]
           show_references on|off [TRACK]
           remove_track         move_track N          fader DB [TRACK]
           pan -1..1 [TRACK]    solo on|off [TRACK]   mute_track on|off [TRACK]
+          (track_channels mono master: what comes out is one channel)
           track_effects on|off [TRACK]               track_colour RRGGBB [TRACK]
           track_height PIXELS|auto [TRACK|all]       tracks_taller FACTOR
           track_alone          the chosen one tall, the others low; again: as before

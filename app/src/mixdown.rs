@@ -495,7 +495,7 @@ fn options(shell: &Shell, files: &[Planned], cx: &mut Context<Shell>) -> impl In
         .filter(|r| *r != project.sample_rate || e.rate == Some(*r))
         .map(|r| pick(suite, r.to_string(), e.rate == Some(r), format!("rate={r}")));
     let channels = [
-        (Channels::Same, text::AS_IS, "same"),
+        (Channels::Same, text::BY_ITSELF, "same"),
         (Channels::Mono, "Mono", "mono"),
         (Channels::Stereo, "Stereo", "stereo"),
     ]
@@ -551,13 +551,7 @@ fn options(shell: &Shell, files: &[Planned], cx: &mut Context<Shell>) -> impl In
     v_flex()
         .gap_2p5()
         .child(row(text::NAME, [name]))
-        .child(
-            div()
-                .pl(px(108.))
-                .text_size(px(12.))
-                .text_color(theme::dim())
-                .child(text::NAME_HINT),
-        )
+        .child(hint(text::NAME_HINT))
         .child(folder)
         .children((!files.is_empty()).then(|| row(text::FILES, [ahead.into_any_element()])))
         .child(line())
@@ -566,6 +560,7 @@ fn options(shell: &Shell, files: &[Planned], cx: &mut Context<Shell>) -> impl In
         .when(lossy, |v| v.child(row(text::QUALITY, quality)))
         .child(row(text::SAMPLE_RATE, std::iter::once(own).chain(rates)))
         .child(row(text::CHANNELS, channels))
+        .child(hint(text::CHANNELS_HINT))
         .child(line())
         .child(row(text::LEVEL, loudness))
         .children((!bars.is_empty()).then(|| {
@@ -580,6 +575,15 @@ fn options(shell: &Shell, files: &[Planned], cx: &mut Context<Shell>) -> impl In
             v.child(row(MASTER, on_off("master", e.master)))
         })
         .child(row(text::TAILS, on_off("tail", e.tail)))
+}
+
+/// A word more about the row over it.
+fn hint(says: &'static str) -> impl IntoElement {
+    div()
+        .pl(px(108.))
+        .text_size(px(12.))
+        .text_color(theme::dim())
+        .child(says)
 }
 
 fn line() -> impl IntoElement {

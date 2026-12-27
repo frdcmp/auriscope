@@ -102,6 +102,8 @@ pub struct Program {
     lanes: Vec<Lane>,
     master: (f32, f32),
     chain: Vec<Effect>,
+    /// What comes out is one channel: left and right together.
+    mono: bool,
     /// Where the last clip ends, and the last echo.
     end: usize,
     rung: usize,
@@ -207,6 +209,7 @@ impl Program {
             lanes,
             master,
             chain,
+            mono: how.master && !m.stereo,
             end,
             rung: rung.max(end) + more,
         }
@@ -361,6 +364,8 @@ pub struct Mixer {
     program: Arc<Program>,
     lanes: Vec<Strip>,
     master: Strip,
+    /// How far left and right are from each other: 0, they are one.
+    wide: f32,
     /// Where it is; another place is a jump, and what rings stops.
     at: Option<u64>,
     buf: Vec<Vec<f32>>,
@@ -374,6 +379,7 @@ impl Mixer {
         Self {
             lanes: program.lanes.iter().map(strip).collect(),
             master: Strip::new("", &program.chain, program.master, rate),
+            wide: width(&program),
             program,
             desk,
             at: None,
@@ -399,6 +405,28 @@ impl Mixer {
         }
         self.master.follow(&now.chain, rate);
         self.program = now;
+    }
+}
+
+fn width(program: &Program) -> f32 {
+    if program.mono { 0.0 } else { 1.0 }
+}
+
+impl Mixer {
+    /// Left and right are made one, or two again, along a block: or it would click.
+    fn narrow(&mut self, out: &mut [Vec<f32>], n: usize) {
+        let (from, to) = (self.wide, width(&self.program));
+        self.wide = to;
+        if (from, to) == (1.0, 1.0) {
+            return;
+        }
+        let (left, right) = out.split_at_mut(1);
+        let both = left[0][..n].iter_mut().zip(&mut right[0][..n]);
+        for (i, (l, r)) in both.enumerate() {
+            let wide = from + (to - from) * (i + 1) as f32 / n as f32;
+            let (mid, side) = ((*l + *r) * 0.5, (*l - *r) * 0.5 * wide);
+            (*l, *r) = (mid + side, mid - side);
+        }
     }
 }
 
@@ -455,6 +483,7 @@ impl Source for Mixer {
             }
         }
         self.master.run(out, n, self.program.master);
+        self.narrow(out, n);
         loud.peaks.push(peaks(out, n));
         self.desk.note(loud);
     }
@@ -518,6 +547,27 @@ mod tests {
         assert!(right[0][i].abs() < 1e-5 && right[1][i].abs() > 0.0);
         p.clips[1].mute = true;
         assert!(heard(&p)[1][i].abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_mono_master_makes_one_of_left_and_right() {
+        let mut p = project();
+        p.tracks[0].pan = -1.0;
+        let two = heard(&p);
+        p.master.stereo = false;
+        let one = heard(&p);
+        let i = RATE / 4;
+        assert!((two[0][i] - two[1][i]).abs() > 0.01);
+        assert_eq!(one[0], one[1]);
+        assert!((one[0][i] - (two[0][i] + two[1][i]) * 0.5).abs() < 1e-6);
+        // Without the master, it is not the master's.
+        let x = tone(1.0);
+        let how = Heard {
+            master: false,
+            ..Heard::all(false)
+        };
+        let out = Program::new(&p, |_| Some(x.clone()), &how).render(0.0, 1.0);
+        assert!((out[0][i] - two[0][i]).abs() < 1e-5);
     }
 
     #[test]

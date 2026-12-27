@@ -170,7 +170,7 @@ pub struct Track {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub colour: String,
     /// Two channels: it records both, and its clips keep theirs. Otherwise it
-    /// records one, and what it plays is one.
+    /// records one, and what it plays is one. Of the master: what comes out.
     #[serde(default)]
     pub stereo: bool,
     #[serde(default)]

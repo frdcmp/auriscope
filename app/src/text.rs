@@ -285,6 +285,9 @@ pub fn decibels(db: f32) -> String {
         db => format!("{db:.1}").replace('-', "−"),
     }
 }
+pub fn signed(db: f32) -> String {
+    format!("{db:+.1}").replace('-', "−")
+}
 pub const ON: &str = "On";
 pub const OFF: &str = "Off";
 pub const EARLIER: &str = "Earlier in the list";
@@ -307,13 +310,15 @@ pub const EXPORT_GO: &str = "Export";
 pub const EXPORTING_NOW: &str = "an export is still going";
 pub const SHOW_FOLDER: &str = "Show folder";
 pub const CHANNELS_OF: &str = "Channels";
-pub const MASTER_IS: &str = "what is heard";
+pub const MASTER_IS: &str = "the full mix";
 pub const IS_MUTED: &str = "muted";
 pub const APART: &str = "A file each";
 pub const TOGETHER: &str = "Mixed in one";
 pub const EXPORT_RANGE: &str = "Range";
 pub const WHOLE_PROJECT: &str = "Whole project";
 pub const FILES: &str = "Files";
+pub const BY_ITSELF: &str = "Automatic";
+pub const CHANNELS_HINT: &str = "Automatic: mono when left and right are the same, else stereo";
 pub const NAME_HINT: &str = "With {marker}, {track} and {project} in it. Empty: by itself";
 pub const ALL: &str = "All";
 pub const BY_NAME: &str = "As each name says";
@@ -416,6 +421,8 @@ pub fn refers(secs: f64) -> String {
 pub const SHOW_REFERENCES: &str = "Show what its lines are to sound like, or fold it away";
 pub const MONO: &str = "Mono: it records one channel. Press for stereo";
 pub const STEREO: &str = "Stereo: it records two channels. Press for mono";
+pub const MASTER_MONO: &str = "What comes out is mono: left and right together. Press for stereo";
+pub const MASTER_STEREO: &str = "What comes out is stereo. Press for mono";
 pub const ADD_MONO: &str = "Audio track, mono";
 pub const ADD_STEREO: &str = "Audio track, stereo";
 pub const ADD_SCRIPT: &str = "Lines from a script…";

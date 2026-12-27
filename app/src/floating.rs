@@ -304,7 +304,7 @@ fn inside(
             let of = project.track_of(project.clip(name)?);
             (name.as_str(), track::colour(of))
         }
-        Whose::Master => (auriscope::project::MASTER, theme::accent()),
+        Whose::Master => (auriscope::project::MASTER, theme::ink()),
     };
     window.set_window_title(&format!("{} — {name}", e.kind.label));
     let name = SharedString::from(name.to_owned());
