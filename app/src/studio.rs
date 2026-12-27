@@ -1696,7 +1696,8 @@ impl Studio {
     fn export_options(&mut self, words: &[String]) -> Result<(), String> {
         // Not a change of the sound: Undo leaves it as it is.
         let s = self.session.as_mut().ok_or(text::NOTHING_OPEN)?;
-        s.project.export = s.project.export.clone().with(words).map_err(said)?;
+        let with = s.project.export.clone().with(words, &s.project);
+        s.project.export = with.map_err(said)?;
         self.dirty = Some(Instant::now());
         Ok(())
     }

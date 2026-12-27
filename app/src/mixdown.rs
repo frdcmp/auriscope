@@ -1,28 +1,40 @@
-//! The window over the Studio that says what to export, and how. Every choice
-//! is a word of [`Export`], the same an agent writes.
+//! The window over the Studio that says what to export, and how. On the left the
+//! grid: the channels, and the markers or the stretch; on the right the files.
+//! Every choice is a word of [`auriscope::export::Export`], the same an agent writes.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::rc::Rc;
 
 use auriscope::audio::{Bits, Format, Quality};
-use auriscope::export::{Channels, Export, What};
+use auriscope::export::{Channels, Planned, Range, twice};
 use auriscope::project::MASTER;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement as _, Styled, div, px, relative,
+    AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement as _, Styled, div, px, relative, uniform_list,
 };
 
 use crate::control::{Command, ExportState};
 use crate::rack::Knob;
-use crate::side::{choice, mono, slid};
+use crate::side::{choice, heading, mono, slid};
 use crate::stage::What as Typed;
 use crate::studio::Studio;
 use crate::suite::Suite;
 use crate::window::{Held, Shell};
-use crate::{text, theme, views};
+use crate::{text, theme, track, views};
 
 const LUFS: (f64, f64) = (-36.0, -6.0);
 const PEAK: (f64, f64) = (-12.0, 0.0);
+/// A marker's row, and how many are seen at once.
+const ROW: f32 = 25.0;
+const ROWS: usize = 9;
+/// With more channels than these the grid is told in numbers.
+const COLUMNS: usize = 8;
+/// The files whose names are shown ahead.
+const AHEAD: usize = 4;
 
 /// The word for a bar that was slid to a place from 0 to 1.
 pub fn slid_to(word: &'static str, place: f64) -> String {
@@ -79,8 +91,13 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     }
     let state = s.export_state();
     let running = state.as_ref().is_some_and(|e| e.running);
-    let count = s.project().map_or(0, |p| p.export.count(p));
+    let name = s.name().unwrap_or_default();
+    let files = s.project().map(|p| p.export.files(p, &name));
+    let files = files.unwrap_or_default();
+    let again = twice(&files).map(text::twice);
+    let ready = !files.is_empty() && again.is_none();
     let folder = s.export_folder().unwrap_or_default();
+    let to = folder.clone();
     let shut = Command::ExportPanel { on: false };
     let suite = shell.suite.clone();
     let press = |command: Command| {
@@ -104,8 +121,11 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
             div()
                 .flex_1()
                 .text_size(px(13.))
-                .text_color(theme::soft())
-                .child(text::files(count)),
+                .text_color(match again {
+                    Some(_) => theme::warn(),
+                    None => theme::soft(),
+                })
+                .child(again.unwrap_or_else(|| text::files(files.len()))),
         )
         .when(folder.is_dir(), |h| {
             let folder = folder.clone();
@@ -123,16 +143,18 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
             false => Button::new("export-go")
                 .primary()
                 .label(text::EXPORT_GO)
-                .when(count == 0, |b| b.opacity(0.4))
+                .when(!ready, |b| b.opacity(0.4))
                 .on_click(press(Command::Export { words: Vec::new() })),
         });
-    let options = options(shell, cx);
+    let left = grid(shell.studio.read(cx), &suite, &files);
+    let options = options(shell, &files, cx);
     let card = v_flex()
         .id("export")
         // Pressing on it is not pressing beside it.
         .occlude()
-        .w(px(680.))
-        .max_h(relative(0.92))
+        .w(px(1000.))
+        .max_w(relative(0.96))
+        .max_h(relative(0.94))
         .p_5()
         .gap_4()
         .rounded(px(12.))
@@ -142,13 +164,30 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         .shadow_lg()
         .child(head)
         .child(
-            div()
-                .id("export-options")
+            h_flex()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .child(options)
-                .children(state.map(result)),
+                .items_start()
+                .gap_5()
+                .child(
+                    div()
+                        .id("export-grid")
+                        .w(px(330.))
+                        .max_h_full()
+                        .flex_none()
+                        .overflow_y_scroll()
+                        .child(left),
+                )
+                .child(
+                    div()
+                        .id("export-options")
+                        .flex_1()
+                        .min_w_0()
+                        .max_h_full()
+                        .overflow_y_scroll()
+                        .child(options)
+                        .children(state.map(|e| result(e, &to))),
+                ),
         )
         .child(foot);
     let over = div()
@@ -165,58 +204,244 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     Some(over.into_any_element())
 }
 
-/// Which tracks: each is pressed in or out.
-fn tracks(s: &Studio, e: &Export, suite: &Suite) -> Option<AnyElement> {
-    let project = s.project()?;
-    let all = pick(
-        suite,
-        text::NOT_MUTED,
-        e.tracks.is_empty(),
-        "tracks=all".into(),
-    );
-    let there = e.tracks(project);
-    let each = project.tracks.iter().enumerate().map(|(i, t)| {
-        let on = there.contains(&i);
-        let others = there.iter().copied().filter(|o| *o != i);
-        let mut names: Vec<usize> = others.chain((!on).then_some(i)).collect();
-        names.sort_unstable();
-        let names: Vec<_> = names.iter().map(|i| &*project.tracks[*i].name).collect();
-        let command = set(format!("tracks={}", names.join(",")));
-        let id = format!("export-track-{i}");
-        choice(suite, id, t.name.clone(), on, command)
-            // None at all is no choice.
-            .disabled(names.is_empty())
-            .into_any_element()
-    });
-    Some(row(text::TRACKS, std::iter::once(all).chain(each)).into_any_element())
+/// A box to tick.
+fn tick(on: bool) -> gpui_kit::Div {
+    let edge = if on { theme::accent() } else { theme::dim() };
+    div()
+        .size(px(15.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(edge)
+        .text_size(px(11.))
+        .text_color(theme::on_accent())
+        .when(on, |d| d.bg(theme::accent()).child("✓"))
 }
 
-fn markers(s: &Studio, e: &Export, suite: &Suite) -> Option<AnyElement> {
-    let project = s.project()?;
-    let all = pick(suite, text::ALL, e.markers.is_empty(), "markers=all".into());
-    let some = |label: String, names: Vec<String>| {
-        let word = format!("markers={}", names.join(","));
-        pick(suite, label, e.markers == names, word)
+/// A row that is ticked by pressing it anywhere.
+fn ticked(id: impl Into<SharedString>, on: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
+    h_flex()
+        .id(id.into())
+        .h(px(ROW))
+        .w_full()
+        .flex_none()
+        .px_2()
+        .gap_2()
+        .cursor_pointer()
+        .hover(|d| d.bg(theme::raised()))
+        .child(tick(on))
+}
+
+/// The names that are chosen when one is pressed.
+fn turned(all: &[(String, bool)], at: usize) -> String {
+    let on = |(i, (_, on)): &(usize, &(String, bool))| *on != (*i == at);
+    let names = all.iter().enumerate().filter(on).map(|(_, (n, _))| &**n);
+    names.collect::<Vec<_>>().join(",")
+}
+
+fn boxed() -> gpui_kit::Div {
+    v_flex()
+        .py_1()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(theme::line())
+        .bg(theme::back())
+}
+
+/// The channels over the markers, or the stretch.
+fn grid(s: &Studio, suite: &Suite, files: &[Planned]) -> gpui_kit::Div {
+    let Some(project) = s.project() else {
+        return v_flex();
     };
-    let one = s
-        .marker()
-        .map(|m| (text::only(m.id()), vec![m.file.clone()]));
+    let e = &project.export;
+    let title = |name, all: bool, word: &'static str, every: &str| {
+        let label = if all { text::NONE } else { text::ALL };
+        let to = format!("{word}={}", if all { "" } else { every });
+        h_flex()
+            .justify_between()
+            .h(px(26.))
+            .child(heading(name))
+            .child(choice(suite, format!("export-every-{word}"), label, false, set(to)).ghost())
+    };
+
+    // The channels.
+    let named = std::iter::once(MASTER).chain(project.tracks.iter().map(|t| &*t.name));
+    let channels: Rc<Vec<_>> = Rc::new(named.map(|n| (n.to_owned(), e.has(n))).collect());
+    let colour = |name: &str| match project.track(name) {
+        Some(t) => track::colour(project.tracks.get(t)),
+        None if name == MASTER => theme::ink(),
+        // The tracks that go in one file.
+        None => theme::warn(),
+    };
+    let rows = channels.iter().enumerate().map(|(i, (name, on))| {
+        let (suite, all) = (suite.clone(), channels.clone());
+        let t = project.track(name).map(|t| &project.tracks[t]);
+        let note = match t {
+            None => Some(text::MASTER_IS),
+            Some(t) => t.mute.then_some(text::IS_MUTED),
+        };
+        ticked(format!("export-channel-{i}"), *on)
+            .child(div().w(px(4.)).h(px(14.)).rounded(px(2.)).bg(colour(name)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .child(name.clone()),
+            )
+            .children(note.map(|n| {
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(theme::dim())
+                    .child(n)
+            }))
+            .on_click(move |_, _, cx| {
+                suite.press(set(format!("tracks={}", turned(&all, i))), cx);
+            })
+    });
+    let every = channels.iter().all(|c| c.1);
+    let names: Vec<_> = channels.iter().map(|c| &*c.0).collect();
+    let many = channels[1..].iter().filter(|c| c.1).count() > 1;
+    let list = boxed()
+        .id("export-channels")
+        .max_h(px(ROW * 7.5))
+        .overflow_y_scroll()
+        .children(rows);
+    let apart = [(false, text::APART, "off"), (true, text::TOGETHER, "on")]
+        .map(|(is, label, word)| pick(suite, label, e.together == is, format!("together={word}")));
+
+    // What of them.
+    let near =
+        |(x, y): (f64, f64), (a, b): (f64, f64)| (x - a).abs() < 1e-3 && (y - b).abs() < 1e-3;
+    let span = match e.range {
+        Range::Span(a, b) => Some((a, b)),
+        _ => None,
+    };
+    let clock = |(a, b)| format!("{} – {}", views::clock(a), views::clock(b));
+    let stretch = s.selection.or(span).map(|(a, b)| {
+        let on = span.is_some_and(|is| near(is, (a, b)));
+        pick(suite, clock((a, b)), on, format!("range={a:.3}-{b:.3}"))
+    });
+    let ranges = [
+        (Range::Markers, text::MARKERS, "markers"),
+        (Range::Project, text::WHOLE_PROJECT, "project"),
+    ]
+    .map(|(is, label, word)| pick(suite, label, e.range == is, format!("range={word}")));
+    let ranges = ranges.into_iter().chain(stretch);
+
+    v_flex()
+        .gap_2()
+        .child(title(text::CHANNELS_OF, every, "tracks", &names.join(",")))
+        .child(list)
+        .when(many, |v| v.child(h_flex().gap_1p5().children(apart)))
+        .child(div().pt_2().child(heading(text::EXPORT_RANGE)))
+        .child(h_flex().flex_wrap().gap_1p5().children(ranges))
+        .when(e.range == Range::Markers, |v| {
+            let all = (0..project.markers.len()).all(|m| e.has_marker(project, m));
+            v.child(title(
+                text::MARKERS,
+                all && !project.markers.is_empty(),
+                "markers",
+                "all",
+            ))
+            .children(markers(s, suite, files, &colour))
+            .children(quick(s, suite))
+        })
+}
+
+/// Each marker, and of which channels it will be a file.
+fn markers(
+    s: &Studio,
+    suite: &Suite,
+    files: &[Planned],
+    colour: &impl Fn(&str) -> Hsla,
+) -> Option<AnyElement> {
+    let project = s.project()?;
+    let e = &project.export;
+    let all = project.markers.iter().enumerate();
+    let all: Rc<Vec<_>> = Rc::new(
+        all.map(|(i, m)| (m.file.clone(), e.has_marker(project, i)))
+            .collect(),
+    );
+    let channels = e.channels(project);
+    let colours: Vec<_> = channels.iter().map(|c| colour(&c.name)).collect();
+    let column = |f: &Planned| channels.iter().position(|c| c.name == f.channel.name);
+    let made: HashSet<_> = files
+        .iter()
+        .filter_map(|f| Some((f.marker?, column(f)?)))
+        .collect();
+    let (suite, of) = (suite.clone(), all.len());
+    if of == 0 {
+        return None;
+    }
+    let list = uniform_list("export-markers", of, move |range, _, _| {
+        range
+            .map(|i| {
+                let (name, on) = &all[i];
+                let (suite, all) = (suite.clone(), all.clone());
+                let there = |k: &usize| made.contains(&(i, *k));
+                let cells = match colours.len() {
+                    n if n > COLUMNS => {
+                        let some = (0..n).filter(there).count();
+                        mono(format!("{some}/{n}")).text_color(theme::soft())
+                    }
+                    _ => h_flex()
+                        .gap_1()
+                        .children(colours.iter().enumerate().map(|(k, c)| {
+                            div().size(px(11.)).rounded(px(2.)).border_1().map(|d| {
+                                match there(&k) {
+                                    true => d.bg(*c).border_color(*c),
+                                    false => d.border_color(theme::hover()),
+                                }
+                            })
+                        })),
+                };
+                ticked(format!("export-marker-{i}"), *on)
+                    .child(mono(name.clone()).flex_1().min_w_0().truncate())
+                    .child(cells.flex_none())
+                    .on_click(move |_, _, cx| {
+                        suite.press(set(format!("markers={}", turned(&all, i))), cx);
+                    })
+            })
+            .collect::<Vec<_>>()
+    });
+    let high = ROW * of.min(ROWS) as f32 + if of > ROWS { ROW / 2. } else { 0. };
+    Some(boxed().child(list.h(px(high))).into_any_element())
+}
+
+/// The marker that is chosen in the Studio, or those in the selection.
+fn quick(s: &Studio, suite: &Suite) -> Option<AnyElement> {
+    let project = s.project()?;
+    let one = s.marker().map(|m| (text::only(m.id()), m.file.clone()));
     let selected = s.selection.map(|(a, b)| {
         let on = project.markers.iter().filter(|m| m.start < b && m.end > a);
-        on.map(|m| m.file.clone()).collect::<Vec<_>>()
+        on.map(|m| &*m.file).collect::<Vec<_>>().join(",")
     });
     let selected = selected.filter(|n| !n.is_empty());
     let selected = selected.map(|n| (text::IN_SELECTION.to_owned(), n));
-    let mut choices: Vec<_> = one.into_iter().chain(selected).collect();
-    // Others were asked for by their names.
-    if !e.markers.is_empty() && choices.iter().all(|c| c.1 != e.markers) {
-        choices.push((e.markers.join(", "), e.markers.clone()));
+    let each: Vec<_> = one.into_iter().chain(selected).collect();
+    if each.is_empty() {
+        return None;
     }
-    let choices = choices.into_iter().map(|(label, names)| some(label, names));
-    Some(row(text::MARKERS, std::iter::once(all).chain(choices)).into_any_element())
+    let each = each.into_iter().enumerate().map(|(i, (label, names))| {
+        let command = set(format!("markers={names}"));
+        choice(suite, format!("export-quick-{i}"), label, false, command)
+    });
+    Some(
+        h_flex()
+            .flex_wrap()
+            .gap_1p5()
+            .children(each)
+            .into_any_element(),
+    )
 }
 
-fn options(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+fn options(shell: &Shell, files: &[Planned], cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     let suite = &shell.suite;
     let (lufs, peak) = {
         let s = shell.studio.read(cx);
@@ -237,14 +462,7 @@ fn options(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
         [(true, text::ON, "on"), (false, text::OFF, "off")]
             .map(|(on, label, value)| pick(suite, label, is == on, format!("{word}={value}")))
     };
-    let clips = e.what == What::Markers;
-    let what = [
-        (What::Markers, text::EACH_MARKER, "markers"),
-        (What::Tracks, text::EACH_TRACK, "tracks"),
-        (What::Mix, text::MIX, "mix"),
-    ]
-    .map(|(is, label, word)| pick(suite, label, e.what == is, word.into()));
-
+    let clips = e.range == Range::Markers;
     let by_name = pick(
         suite,
         text::BY_NAME,
@@ -265,11 +483,10 @@ fn options(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     let will: Vec<Format> = match (e.format, clips) {
         (Some(f), _) => vec![f],
         (None, false) => vec![Format::Wav],
-        (None, true) => e
-            .markers(project)
-            .iter()
-            .map(|i| project.markers[*i].format())
-            .collect(),
+        (None, true) => {
+            let of = files.iter().filter_map(|f| f.marker);
+            of.map(|m| project.markers[m].format()).collect()
+        }
     };
     let exact = will.iter().any(|f| matches!(f, Format::Wav | Format::Flac));
     let lossy = will.iter().any(|f| matches!(f, Format::Mp3 | Format::Ogg));
@@ -323,23 +540,16 @@ fn options(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
         ),
     ];
 
-    let range = (!clips).then(|| {
-        let all = pick(suite, text::ALL, e.range.is_none(), "range=all".into());
-        let chosen = s.selection.or(e.range).map(|(a, b)| {
-            let label = format!("{} – {}", views::clock(a), views::clock(b));
-            let near = |(x, y): (f64, f64)| (x - a).abs() < 1e-3 && (y - b).abs() < 1e-3;
-            let on = e.range.is_some_and(near);
-            pick(suite, label, on, format!("range={a:.3}-{b:.3}"))
-        });
-        row(text::STRETCH, std::iter::once(all).chain(chosen))
-    });
-    let named = (!clips).then(|| {
-        let name = match e.name.as_str() {
-            "" => s.name().unwrap_or_default(),
-            own => own.to_owned(),
-        };
-        row(text::NAME, [shell.typed(Typed::ExportName, name, cx)])
-    });
+    let name = shell.typed(Typed::ExportName, e.pattern(project), cx);
+    let mut ahead: Vec<_> = files.iter().take(AHEAD).map(|f| f.name.clone()).collect();
+    if files.len() > AHEAD {
+        ahead.push(text::and_more(files.len() - AHEAD));
+    }
+    let ahead = v_flex().w_full().pt(px(4.)).children(
+        ahead
+            .into_iter()
+            .map(|n| mono(n).truncate().text_color(theme::soft())),
+    );
     let folder = s.export_folder().unwrap_or_default();
     let folder = row(
         text::FOLDER,
@@ -358,10 +568,16 @@ fn options(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     );
     v_flex()
         .gap_2p5()
-        .child(row(text::WHAT, what))
-        .children(tracks(s, e, suite))
-        .children(clips.then(|| markers(s, e, suite)).flatten())
-        .children(range)
+        .child(row(text::NAME, [name]))
+        .child(
+            div()
+                .pl(px(108.))
+                .text_size(px(12.))
+                .text_color(theme::dim())
+                .child(text::NAME_HINT),
+        )
+        .child(folder)
+        .children((!files.is_empty()).then(|| row(text::FILES, [ahead.into_any_element()])))
         .child(line())
         .child(row(text::FORMAT, formats))
         .when(exact, |v| v.child(row(text::BIT_DEPTH, bits)))
@@ -378,13 +594,10 @@ fn options(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
         }))
         .child(row(text::EFFECTS, on_off("effects", e.effects)))
         .child(row(text::FADERS, on_off("faders", e.faders)))
-        .when(e.what != What::Tracks, |v| {
+        .when(e.channels(project).iter().any(|c| c.mixed), |v| {
             v.child(row(MASTER, on_off("master", e.master)))
         })
         .child(row(text::TAILS, on_off("tail", e.tail)))
-        .child(line())
-        .children(named)
-        .child(folder)
 }
 
 fn line() -> impl IntoElement {
@@ -392,10 +605,11 @@ fn line() -> impl IntoElement {
 }
 
 /// How far it is, and what was made.
-fn result(e: ExportState) -> impl IntoElement {
+fn result(e: ExportState, folder: &Path) -> impl IntoElement + use<> {
     let part = e.done as f32 / e.of.max(1) as f32;
     let files = e.files.into_iter().map(|f| {
-        let name = f.file.file_name().unwrap_or_default().to_string_lossy();
+        let name = f.file.strip_prefix(folder).unwrap_or(&f.file);
+        let name = name.display().to_string();
         let lufs = f.lufs.map_or("—".into(), |l| format!("{l:.1} LUFS"));
         let numbers = format!("{:.1} s   {lufs}   {:.1} dBTP", f.secs, f.true_peak_dbtp);
         v_flex()
@@ -403,7 +617,7 @@ fn result(e: ExportState) -> impl IntoElement {
                 h_flex()
                     .justify_between()
                     .gap_3()
-                    .child(mono(name.into_owned()).min_w_0().truncate())
+                    .child(mono(name).min_w_0().truncate())
                     .child(
                         mono(numbers.replace('-', "−"))
                             .flex_none()

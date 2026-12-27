@@ -338,8 +338,9 @@ work in it while you look: everything in the window is a command too.
 - **References have a track** like any other, to compare with what is recorded.
 - **Edit on the tracks:** drag the edges, the fades and the pieces; select, cut, split;
   shorten every pause in one go; undo.
-- **Export what you choose:** which tracks, which markers, one file each or the mix; format,
-  rate, bit depth, loudness in LUFS, true peak.
+- **Export as a grid:** tick the channels, the master or any track, and the markers; each
+  pair is a file. Or the whole project, or the selection. In any format, rate and bit
+  depth, at the loudness in LUFS and the true peak you ask.
 - **Nothing is lost:** a project is one folder with the recordings as they were made in
   `audio/`, and everything else in a text file, `NAME.auri`, that a program can write too.
 - **For programs:** `auriscope ctl` drives the open window and answers in JSON;

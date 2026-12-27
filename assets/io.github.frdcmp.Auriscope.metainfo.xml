@@ -81,7 +81,7 @@
       <description>
         <p>The Studio is a multitrack editor: as many tracks as needed, each with its fader, mute, solo and its own effects, saved in the project. Effects can be reordered, and loudness normalisation is one of them.</p>
         <p>A script in Excel or CSV makes the session: tracks, a marker for every line, and the references on a track of their own. A recording stays as it was made; trimming silence and removing pauses are tools to use when wanted.</p>
-        <p>Export makes a file for each marker, for each track, or a mix, with format, bits, sample rate, channels, loudness and true peak to choose.</p>
+        <p>Export is a grid: tick the channels, the master and any track, and the markers, and each pair is a file. Or the whole project, or the selection. With format, bits, sample rate, channels, loudness and true peak to choose.</p>
         <p>Everything the window does can be driven by an assistant with auriscope ctl, and auriscope-cli makes, checks and exports projects without a window.</p>
         <p>Projects of the Studio made with earlier versions do not open in this one: finish them there first. The auriscope record command is gone.</p>
       </description>

@@ -470,6 +470,10 @@ impl Project {
         for t in clips.chain(markers).filter(|t| same(t, &from)) {
             *t = to.to_owned();
         }
+        let chosen = self.export.tracks.iter_mut();
+        for t in chosen.filter(|t| same(t, &from)) {
+            *t = to.to_owned();
+        }
         Ok(())
     }
 
@@ -645,7 +649,12 @@ impl Project {
             bail!("another one is called “{id}”");
         }
         let ending = format.unwrap_or(self.markers[marker].format()).ending();
-        self.markers[marker].file = format!("{id}.{ending}");
+        let file = format!("{id}.{ending}");
+        let was = std::mem::replace(&mut self.markers[marker].file, file.clone());
+        let chosen = self.export.markers.iter_mut().flatten();
+        for m in chosen.filter(|m| same(m, &was) || same(m, self::id(&was))) {
+            m.clone_from(&file);
+        }
         Ok(())
     }
 

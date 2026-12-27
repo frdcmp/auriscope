@@ -109,6 +109,16 @@ pub fn faders(volume_db: f32, pan: f32) -> (f32, f32) {
     (a.cos() * by, a.sin() * by)
 }
 
+/// The tracks that are heard when it plays: those that are not muted, or alone.
+pub fn audible(project: &Project) -> Vec<usize> {
+    let solo = project.tracks.iter().any(|t| t.solo);
+    let on = |i: &usize| match &project.tracks[*i] {
+        t if solo => t.solo,
+        t => !t.mute,
+    };
+    (0..project.tracks.len()).filter(on).collect()
+}
+
 /// What of a project is heard.
 #[derive(Debug, Clone)]
 pub struct Heard {
@@ -137,7 +147,7 @@ impl Program {
     /// there yet is not heard.
     pub fn new(project: &Project, ready: impl Fn(usize) -> Option<Ready>, how: &Heard) -> Self {
         let rate = project.sample_rate;
-        let solo = project.tracks.iter().any(|t| t.solo);
+        let tracks = how.tracks.clone().unwrap_or_else(|| audible(project));
         let frame = |secs: f64| (secs * f64::from(rate)).round() as usize;
         let live = |chain: &[Effect]| -> Vec<Effect> {
             let on = chain.iter().filter(|e| e.on && !how.dry);
@@ -146,11 +156,7 @@ impl Program {
         let mut lanes = Vec::new();
         let (mut end, mut rung) = (0, 0);
         for (i, t) in project.tracks.iter().enumerate() {
-            let heard = match &how.tracks {
-                Some(these) => these.contains(&i),
-                None if solo => t.solo,
-                None => !t.mute,
-            };
+            let heard = tracks.contains(&i);
             let chain = live(rest_of(t));
             let tail = frame(effects::tail_secs(&chain));
             let mut clips = Vec::new();

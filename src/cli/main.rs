@@ -903,7 +903,7 @@ fn projects(args: &Args) -> Result<()> {
         "export" => {
             let session = Session::open(path)?;
             let project = &session.project;
-            let with = project.export.clone().with(words)?;
+            let with = project.export.clone().with(words, project)?;
             let progress = Default::default();
             let made = export::run(session.folder(), &session.name(), project, &with, &progress)?;
             println!("{}", serde_json::to_string_pretty(&made)?);

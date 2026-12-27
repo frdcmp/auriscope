@@ -260,12 +260,16 @@ pub const EXPORT_TITLE: &str = "Export";
 pub const EXPORT_GO: &str = "Export";
 pub const EXPORTING_NOW: &str = "an export is still going";
 pub const SHOW_FOLDER: &str = "Show folder";
-pub const WHAT: &str = "Make";
-pub const EACH_MARKER: &str = "A file for each marker";
-pub const EACH_TRACK: &str = "A file for each track";
-pub const MIX: &str = "The mix";
+pub const CHANNELS_OF: &str = "Channels";
+pub const MASTER_IS: &str = "what is heard";
+pub const IS_MUTED: &str = "muted";
+pub const APART: &str = "A file each";
+pub const TOGETHER: &str = "Mixed in one";
+pub const EXPORT_RANGE: &str = "Range";
+pub const WHOLE_PROJECT: &str = "Whole project";
+pub const FILES: &str = "Files";
+pub const NAME_HINT: &str = "With {marker}, {track} and {project} in it. Empty: by itself";
 pub const ALL: &str = "All";
-pub const STRETCH: &str = "Stretch";
 pub const BY_NAME: &str = "As each name says";
 pub const QUALITY: &str = "Quality";
 pub const BEST: &str = "Best";
@@ -291,6 +295,14 @@ pub fn only(name: &str) -> String {
     format!("Only {name}")
 }
 
+pub fn and_more(n: usize) -> String {
+    format!("and {n} more")
+}
+
+pub fn twice(name: &str) -> String {
+    format!("Two files would be called {name}: put {{marker}} or {{track}} in the name")
+}
+
 pub fn files(n: usize) -> String {
     match n {
         0 => "Nothing to export yet".into(),
@@ -309,5 +321,4 @@ pub const ADD_MARKER_HINT: &str =
     "Marks the selection, or the clip, with the name of a file: it is what gets exported (M)";
 pub const NO_MARKER: &str = "no marker is chosen";
 pub const LINE_STAYS: &str = "it is a line of the script: take it out there";
-pub const NOT_MUTED: &str = "All not muted";
 pub const IN_SELECTION: &str = "In the selection";

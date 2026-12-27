@@ -1,8 +1,8 @@
-//! Out of a project: the tracks that are chosen, a file for each marker, a
-//! file for each track, or one of them all; with the format, the level and the
-//! stretch that are asked for.
+//! Out of a project: a grid of files. On one side the channels that are chosen,
+//! the master and tracks; on the other the markers, or one stretch. Each pair
+//! with a sound in it is a file, with the format and the level that are asked for.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,20 +13,20 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::db_to_amp;
 use crate::analysis::stats::compute_stats;
 use crate::audio::{Bits, DecodedAudio, Format, Quality, at_rate, decode_file, encode};
-use crate::mix::{Heard, Program, Ready, Recipe};
-use crate::project::{Clip, Project, Track};
+use crate::mix::{Heard, Program, Ready, Recipe, audible};
+use crate::project::{MASTER, Marker, Project};
 use crate::take::check_id;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum What {
-    /// A file for each marker, with its name.
+pub enum Range {
+    /// A file for each marker.
     #[default]
     Markers,
-    /// A file for each track, all as long as the project.
-    Tracks,
-    /// All together, through the master.
-    Mix,
+    /// From the start to the last sound.
+    Project,
+    /// From one second to another.
+    Span(f64, f64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -43,20 +43,22 @@ pub enum Channels {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Export {
-    pub what: What,
-    /// The tracks that are heard in it. Empty: all that are not muted.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// The channels, each with its own files: `Master` is what is heard when it
+    /// plays; a track is alone, muted or not.
     pub tracks: Vec<String>,
-    /// Only these. Empty: all.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub markers: Vec<String>,
+    /// The tracks in one file, through the master, and not each in its own.
+    pub together: bool,
+    pub range: Range,
+    /// Only these; left out, all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub markers: Option<Vec<String>>,
     /// From the project's folder.
     pub folder: PathBuf,
-    /// Of the mix's file, and before the name of each track. Empty: the
-    /// project's.
+    /// Of each file, with `{marker}`, `{track}` and `{project}` in it. Empty:
+    /// see [`Export::pattern`].
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
-    /// Left out: as each marker's name says; WAV for tracks and mix.
+    /// Left out: as each marker's name says; WAV without markers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<Format>,
     pub bits: Bits,
@@ -68,13 +70,10 @@ pub struct Export {
     pub effects: bool,
     /// The volume and pan of the tracks.
     pub faders: bool,
-    /// Its volume and its effects. The file of a single track never has them.
+    /// Its volume and its effects. The file of a track alone never has them.
     pub master: bool,
     /// What echoes after the end.
     pub tail: bool,
-    /// Of tracks and mix, in seconds.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub range: Option<(f64, f64)>,
     /// Brings each file to this loudness…
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lufs: Option<f32>,
@@ -86,9 +85,10 @@ pub struct Export {
 impl Default for Export {
     fn default() -> Self {
         Self {
-            what: What::Markers,
-            tracks: Vec::new(),
-            markers: Vec::new(),
+            tracks: vec![MASTER.into()],
+            together: false,
+            range: Range::Markers,
+            markers: None,
             folder: "export".into(),
             name: String::new(),
             format: None,
@@ -100,7 +100,6 @@ impl Default for Export {
             faders: true,
             master: true,
             tail: true,
-            range: None,
             lufs: None,
             peak: None,
         }
@@ -112,34 +111,30 @@ pub const RATES: [u32; 6] = [16_000, 22_050, 24_000, 44_100, 48_000, 96_000];
 const CEILING: f32 = -1.0;
 
 pub const WORDS: &str = "\
-markers | tracks | mix   what to make: a file for each marker, for each
-                         track, or one of them all
-tracks=A,B               the tracks in it; tracks=all: those not muted
+tracks=Master,A,B        the channels, each with its own files: Master is what is
+                         heard, a track is alone; tracks=all: those not muted
+together=on|off          the tracks in one file, not each in its own
+range=markers            a file for each marker, of each channel
+range=project            all of it; range=FROM-TO: only these seconds
 markers=A,B              only these; markers=all
 folder=PATH              from the project's folder; left out, export
-name=NAME                of the mix, and before each track's name
+name=PATTERN             of each file, with {marker}, {track} and {project} in it;
+                         left out, {marker}; of many channels {track}/{marker}
 format=wav|mp3|flac|ogg  format=name: as each marker's name says
 bits=16|24|32f           of WAV and FLAC
 quality=best|good|small  of MP3 and OGG
 rate=HZ                  rate=project
 channels=same|mono|stereo
 effects=on|off  faders=on|off  master=on|off  tail=on|off
-range=FROM-TO            seconds, of tracks and mix; range=all
 lufs=-16                 loudness of each file; lufs=off
 peak=-1                  the highest true peak; alone, brings it there; peak=off";
 
 impl Export {
     /// These options with some changed, as they are written on a command line.
-    pub fn with(mut self, words: &[String]) -> Result<Self> {
+    pub fn with(mut self, words: &[String], project: &Project) -> Result<Self> {
         for w in words {
             let Some((key, value)) = w.split_once('=') else {
-                self.what = match w.as_str() {
-                    "markers" => What::Markers,
-                    "tracks" => What::Tracks,
-                    "mix" => What::Mix,
-                    _ => bail!("{w}: no such option\n\n{WORDS}"),
-                };
-                continue;
+                bail!("{w}: no such option\n\n{WORDS}");
             };
             let on = || match value {
                 "on" => Ok(true),
@@ -155,10 +150,28 @@ impl Export {
                     .with_context(|| format!("{key}: a number, or {none}"))
             };
             match key {
-                "tracks" => self.tracks = names(value),
-                "markers" => self.markers = names(value),
+                "tracks" if value == "all" => {
+                    let on = project.tracks.iter().filter(|t| !t.mute);
+                    self.tracks = on.map(|t| t.name.clone()).collect();
+                }
+                "tracks" => {
+                    self.tracks = names(value);
+                    let known = |n: &&String| same(n, MASTER) || project.track(n).is_some();
+                    if let Some(n) = self.tracks.iter().find(|n| !known(n)) {
+                        bail!("no track is called “{n}”");
+                    }
+                }
+                "together" => self.together = on()?,
+                "markers" => {
+                    self.range = Range::Markers;
+                    self.markers = (value != "all").then(|| names(value));
+                    let mut all = self.markers.iter().flatten();
+                    if let Some(n) = all.find(|n| project.marker(n).is_none()) {
+                        bail!("no marker is called “{n}”");
+                    }
+                }
                 "folder" => self.folder = value.into(),
-                "name" => self.name = value.into(),
+                "name" => self.name = value.trim().into(),
                 "format" if value == "name" => self.format = None,
                 "format" => self.format = Some(chosen(key, value)?),
                 "bits" => self.bits = chosen(key, value)?,
@@ -170,11 +183,13 @@ impl Export {
                 "faders" => self.faders = on()?,
                 "master" => self.master = on()?,
                 "tail" => self.tail = on()?,
-                "range" if value == "all" => self.range = None,
+                "range" if value == "markers" => self.range = Range::Markers,
+                "range" if value == "project" => self.range = Range::Project,
                 "range" => {
                     let ends = value.split_once('-');
                     let ends = ends.and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
-                    self.range = Some(ends.context("range: like 1.5-12")?);
+                    let (a, b) = ends.context("range: markers, project, or like 1.5-12")?;
+                    self.range = Range::Span(a, b);
                 }
                 "lufs" => self.lufs = number("off")?,
                 "peak" => self.peak = number("off")?,
@@ -186,9 +201,9 @@ impl Export {
     }
 
     fn check(&self) -> Result<()> {
-        let name = self.name.trim().replace(' ', "_");
-        if !name.is_empty() {
-            check_id(&name)?;
+        if !self.name.is_empty() {
+            let name = filled(&self.name, "x", "x", "x").replace(' ', "_");
+            check_id(&name).context("the name can have {marker}, {track} and {project} in it")?;
         }
         if self.rate.is_some_and(|r| !(8_000..=192_000).contains(&r)) {
             bail!("rate goes from 8000 to 192000");
@@ -199,84 +214,185 @@ impl Export {
         if self.peak.is_some_and(|p| !(-40.0..=0.0).contains(&p)) {
             bail!("peak goes from -40 to 0");
         }
-        if self.range.is_some_and(|(a, b)| !(a >= 0.0 && b > a)) {
+        if let Range::Span(a, b) = self.range
+            && !(a >= 0.0 && b > a && b.is_finite())
+        {
             bail!("the end of the range is before its start");
         }
         Ok(())
     }
 
-    /// The tracks in it.
-    pub fn tracks(&self, project: &Project) -> Vec<usize> {
-        let named = |t: &Track| self.tracks.iter().any(|n| same(n, &t.name));
-        let wanted = |i: &usize| {
-            let t = &project.tracks[*i];
-            if self.tracks.is_empty() {
-                !t.mute
-            } else {
-                named(t)
-            }
-        };
-        (0..project.tracks.len()).filter(wanted).collect()
+    /// If a channel is chosen, by its name.
+    pub fn has(&self, name: &str) -> bool {
+        self.tracks.iter().any(|n| same(n, name))
     }
 
-    /// The tracks in it with a sound on them.
-    fn sounding(&self, project: &Project) -> Vec<usize> {
-        let mut all = self.tracks(project);
-        let on = |t: usize| {
-            let clip = |c: &Clip| project.track(&c.track) == Some(t);
-            project.clips.iter().any(|c| clip(c) && heard(c))
-        };
-        all.retain(|t| on(*t));
+    pub fn has_marker(&self, project: &Project, marker: usize) -> bool {
+        let m = &project.markers[marker];
+        let named = |all: &Vec<String>| all.iter().any(|n| m.is(n));
+        self.markers.as_ref().is_none_or(named)
+    }
+
+    /// The channels that are chosen: each has a name, and the tracks heard in it.
+    pub fn channels(&self, project: &Project) -> Vec<Channel> {
+        let mut all = Vec::new();
+        if self.has(MASTER) {
+            all.push(Channel {
+                name: MASTER.into(),
+                tracks: audible(project),
+                mixed: true,
+            });
+        }
+        let each = project.tracks.iter().enumerate();
+        let chosen: Vec<_> = each.filter(|(_, t)| self.has(&t.name)).collect();
+        if self.together && chosen.len() > 1 {
+            all.push(Channel {
+                name: MIX.into(),
+                tracks: chosen.iter().map(|(i, _)| *i).collect(),
+                mixed: true,
+            });
+        } else {
+            all.extend(chosen.into_iter().map(|(i, t)| Channel {
+                name: t.name.clone(),
+                tracks: vec![i],
+                mixed: false,
+            }));
+        }
         all
     }
 
-    /// The clips of those tracks that are in a marker.
-    fn within(&self, project: &Project, marker: usize) -> Vec<usize> {
-        let (m, tracks) = (&project.markers[marker], self.tracks(project));
-        let on = |i: &usize| {
-            let c = &project.clips[*i];
-            let there = project.span(*i);
-            heard(c)
-                && there.is_some_and(|(a, b)| a < m.end - 1e-6 && b > m.start + 1e-6)
-                && project.track(&c.track).is_some_and(|t| tracks.contains(&t))
-        };
-        (0..project.clips.len()).filter(on).collect()
-    }
-
-    /// The markers that would become files.
-    pub fn markers(&self, project: &Project) -> Vec<usize> {
-        let wanted = |i: &usize| {
-            let m = &project.markers[*i];
-            (self.markers.is_empty() || self.markers.iter().any(|n| m.is(n)))
-                && !self.within(project, *i).is_empty()
-        };
-        (0..project.markers.len()).filter(wanted).collect()
-    }
-
-    /// How many files it makes.
-    pub fn count(&self, project: &Project) -> usize {
-        match self.what {
-            What::Markers => self.markers(project).len(),
-            What::Tracks => self.sounding(project).len(),
-            What::Mix => usize::from(!self.sounding(project).is_empty()),
+    /// The name of the files, as it was asked for or as it is by itself: with
+    /// no more in it than what tells one from the other.
+    pub fn pattern(&self, project: &Project) -> String {
+        let of = self.channels(project);
+        match (self.range, &*of) {
+            _ if !self.name.is_empty() => self.name.clone(),
+            (Range::Markers, [] | [_]) => "{marker}".into(),
+            (Range::Markers, _) => "{track}/{marker}".into(),
+            (_, []) => "{project}".into(),
+            (_, [one]) if one.mixed => "{project}".into(),
+            _ => "{project} {track}".into(),
         }
     }
+
+    /// The files it would make: every channel with every marker, where there is
+    /// something to hear. `name` is the project's.
+    pub fn files(&self, project: &Project, name: &str) -> Vec<Planned> {
+        let there = |i: usize| {
+            let c = &project.clips[i];
+            let (a, b) = project.span(i).filter(|_| !c.mute)?;
+            Some((i, project.track(&c.track)?, a, b))
+        };
+        let clips: Vec<_> = (0..project.clips.len()).filter_map(there).collect();
+        let channels = self.channels(project);
+        let stretches: Vec<_> = match self.range {
+            Range::Markers => {
+                let all = (0..project.markers.len()).filter(|m| self.has_marker(project, *m));
+                let at = |m: usize| (Some(m), project.markers[m].start, project.markers[m].end);
+                all.map(at).collect()
+            }
+            Range::Span(a, b) => vec![(None, a, b)],
+            // All as long as the longest of them.
+            Range::Project => {
+                let on = |t: &usize| channels.iter().any(|c| c.tracks.contains(t));
+                let ends = clips.iter().filter(|c| on(&c.1)).map(|c| c.3);
+                vec![(None, 0.0, ends.fold(0.0, f64::max))]
+            }
+        };
+        let pattern = self.pattern(project);
+        let mut files = Vec::new();
+        for channel in &channels {
+            for (marker, from, to) in &stretches {
+                let heard = |(_, t, a, b): &&(usize, usize, f64, f64)| {
+                    *a < to - 1e-6 && *b > from + 1e-6 && channel.tracks.contains(t)
+                };
+                let heard: Vec<usize> = clips.iter().filter(heard).map(|c| c.0).collect();
+                if heard.is_empty() {
+                    continue;
+                }
+                let m = marker.map(|m| &project.markers[m]);
+                let format = self.format.or(m.map(Marker::format)).unwrap_or_default();
+                let id = m.map_or("", |m| m.id());
+                let named = filled(&pattern, id, &fit(&channel.name), name);
+                files.push(Planned {
+                    name: format!("{}.{}", named.trim_matches(['/', ' ']), format.ending()),
+                    channel: channel.clone(),
+                    marker: *marker,
+                    span: (*from, *to),
+                    clips: heard,
+                });
+            }
+        }
+        files
+    }
+}
+
+/// The name of the tracks that go together in one file.
+const MIX: &str = "Mix";
+
+/// One side of the grid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Channel {
+    pub name: String,
+    pub tracks: Vec<usize>,
+    /// Through the master.
+    pub mixed: bool,
+}
+
+/// A file that would be made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Planned {
+    /// From the folder of the export.
+    pub name: String,
+    pub channel: Channel,
+    pub marker: Option<usize>,
+    span: (f64, f64),
+    /// What is heard in it, in order.
+    clips: Vec<usize>,
+}
+
+/// The first name that two files would have.
+pub fn twice(files: &[Planned]) -> Option<&str> {
+    let mut seen = HashSet::new();
+    let again = files.iter().find(|f| !seen.insert(f.name.to_lowercase()));
+    again.map(|f| &*f.name)
+}
+
+fn filled(pattern: &str, marker: &str, track: &str, project: &str) -> String {
+    // One pass: what is put in is not looked into.
+    let mut out = String::new();
+    let mut rest = pattern;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let words = [
+            ("{marker}", marker),
+            ("{track}", track),
+            ("{project}", project),
+        ];
+        let (long, with) = match words.iter().find(|w| rest.starts_with(w.0)) {
+            Some((word, with)) => (word.len(), *with),
+            None => (1, "{"),
+        };
+        out.push_str(with);
+        rest = &rest[long..];
+    }
+    out + rest
+}
+
+/// The name of a track, as a file can have it.
+fn fit(name: &str) -> String {
+    let bad = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
+    name.trim_matches('.').replace(bad, "_")
 }
 
 fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-fn heard(c: &Clip) -> bool {
-    !c.mute && c.chosen().is_some()
-}
-
-/// `all` is no name in particular.
 fn names(value: &str) -> Vec<String> {
-    match value {
-        "all" => Vec::new(),
-        some => some.split(',').map(|s| s.trim().to_owned()).collect(),
-    }
+    let each = value.split(',').map(str::trim);
+    each.filter(|s| !s.is_empty()).map(Into::into).collect()
 }
 
 /// A word of an enum, as it is in a file.
@@ -309,7 +425,6 @@ pub struct Progress {
 struct Job<'a> {
     folder: &'a Path,
     project: &'a Project,
-    name: String,
     with: &'a Export,
 }
 
@@ -322,46 +437,30 @@ pub fn run(
     progress: &Progress,
 ) -> Result<Vec<Made>> {
     with.check()?;
-    if let Some(n) = with.tracks.iter().find(|n| project.track(n).is_none()) {
-        bail!("no track is called “{n}”");
+    let files = with.files(project, name);
+    if files.is_empty() {
+        bail!("there is nothing to export: no sound on the channels and markers that are chosen");
     }
-    if let Some(n) = with.markers.iter().find(|n| project.marker(n).is_none()) {
-        bail!("no marker is called “{n}”");
+    if let Some(name) = twice(&files) {
+        bail!("two files would be called “{name}”: put {{marker}} or {{track}} in the name");
     }
-    let of = with.count(project);
-    if of == 0 {
-        bail!("there is nothing to export: no marker has a sound on the tracks that are chosen");
-    }
-    progress.of.store(of, Ordering::Relaxed);
+    progress.of.store(files.len(), Ordering::Relaxed);
     let job = Job {
         folder,
         project,
-        name: match with.name.trim() {
-            "" => name.to_owned(),
-            own => own.to_owned(),
-        },
         with,
     };
-    let one = |made: Result<Made>| {
+    let mut clips: Vec<usize> = files.iter().flat_map(|f| f.clips.clone()).collect();
+    clips.sort_unstable();
+    clips.dedup();
+    let ready = many(&clips, progress, |i| job.ready(i))?;
+    let ready: HashMap<usize, Option<Ready>> = clips.into_iter().zip(ready).collect();
+    let every: Vec<usize> = (0..files.len()).collect();
+    many(&every, progress, |i| {
+        let made = job.file(&files[i], &ready);
         progress.done.fetch_add(1, Ordering::Relaxed);
         made
-    };
-    if with.what == What::Markers {
-        return many(&with.markers(project), progress, |m| one(job.marker(m)));
-    }
-    let every: Vec<usize> = (0..project.clips.len()).collect();
-    let ready = many(&every, progress, |i| job.ready(i))?;
-    let tracks = with.sounding(project);
-    let whole = |tracks: Vec<usize>, name: Option<&str>| {
-        let how = job.heard(tracks, name.is_none());
-        one(job.whole(&Program::new(project, |i| ready[i].clone(), &how), name))
-    };
-    match with.what {
-        What::Tracks => many(&tracks, progress, |t| {
-            whole(vec![t], Some(&project.tracks[t].name))
-        }),
-        _ => Ok(vec![whole(tracks, None)?]),
-    }
+    })
 }
 
 /// The same for each, on all the processor's cores, in order.
@@ -415,49 +514,26 @@ impl Job<'_> {
         Ok(made.transpose()?.map(Arc::new))
     }
 
-    fn heard(&self, tracks: Vec<usize>, master: bool) -> Heard {
-        Heard {
-            tracks: Some(tracks),
-            dry: !self.with.effects,
-            faders: self.with.faders,
-            master: master && self.with.master,
-        }
-    }
-
-    fn marker(&self, marker: usize) -> Result<Made> {
-        let (project, with) = (self.project, self.with);
-        let m = &project.markers[marker];
+    fn file(&self, file: &Planned, ready: &HashMap<usize, Option<Ready>>) -> Result<Made> {
+        let with = self.with;
+        let how = Heard {
+            tracks: Some(file.channel.tracks.clone()),
+            dry: !with.effects,
+            faders: with.faders,
+            master: file.channel.mixed && with.master,
+        };
         // Nothing else is there: what comes after is not heard in the echo.
-        let mut ready = HashMap::new();
-        for i in with.within(project, marker) {
-            ready.insert(i, self.ready(i)?);
-        }
-        let how = self.heard(with.tracks(project), true);
-        let program = Program::new(project, |i| ready.get(&i).cloned().flatten(), &how);
-        let to = match with.tail && program.end_secs() <= m.end + 1e-3 {
-            true => program.rung_secs().max(m.end),
-            false => m.end,
+        let sound = |i: usize| match file.clips.binary_search(&i) {
+            Ok(_) => ready.get(&i).cloned().flatten(),
+            Err(_) => None,
         };
-        let ending = with.format.unwrap_or(m.format()).ending();
-        self.write(&format!("{}.{ending}", m.id()), program.render(m.start, to))
-    }
-
-    fn whole(&self, program: &Program, track: Option<&str>) -> Result<Made> {
-        let end = match self.with.tail {
-            true => program.rung_secs(),
-            false => program.end_secs(),
+        let program = Program::new(self.project, sound, &how);
+        let (from, end) = file.span;
+        let to = match with.tail && program.end_secs() <= end + 1e-3 {
+            true => program.rung_secs().max(end),
+            false => end,
         };
-        let (from, to) = self.with.range.unwrap_or((0.0, end));
-        if from >= end {
-            bail!("the range begins after the end, {end:.1} s");
-        }
-        let sound = program.render(from, to.min(program.rung_secs()));
-        let ending = self.with.format.unwrap_or_default().ending();
-        let name = match track {
-            Some(t) => format!("{} {t}.{ending}", self.name),
-            None => format!("{}.{ending}", self.name),
-        };
-        self.write(&name, sound)
+        self.write(&file.name, program.render(from, to))
     }
 
     fn write(&self, name: &str, mut sound: Vec<Vec<f32>>) -> Result<Made> {
@@ -552,16 +628,17 @@ mod tests {
         write_wav_i16(&wav, 48_000, &[(0..96_000).map(wave).collect()]).unwrap();
         let file = create(&dir, "P", Start::Audio(&wav)).unwrap();
         let mut s = Session::open(&file).unwrap();
+        s.project.rename_track(0, "One").unwrap();
         s.project.add_track("Two").unwrap();
         s.import(&wav, "Two", 1.0).unwrap();
         s.project.add_marker("b", "Two", (1.0, 3.0)).unwrap();
         let export = |words: &str| {
             let words: Vec<String> = words.split_whitespace().map(Into::into).collect();
-            let with = Export::default().with(&words)?;
+            let with = Export::default().with(&words, &s.project)?;
             run(s.folder(), "P", &s.project, &with, &Progress::default())
         };
 
-        let clips = export("markers lufs=-16 format=flac rate=44100").unwrap();
+        let clips = export("lufs=-16 format=flac rate=44100").unwrap();
         assert_eq!(clips.len(), 2);
         let back = decode_file(&clips[0].file, &|_| {}).unwrap();
         assert_eq!((back.sample_rate(), back.channels.len()), (44_100, 1));
@@ -578,18 +655,41 @@ mod tests {
 
         assert!(held[0].file.ends_with("export/a.wav") && (held[0].secs - 2.0).abs() < 0.001);
 
-        let mix = export("mix bits=24 name=All").unwrap();
+        let mix = export("range=project bits=24 name=All").unwrap();
         assert!(mix[0].file.ends_with("export/All.wav") && (mix[0].secs - 3.0).abs() < 0.001);
-        let part = export("mix range=1-2.5").unwrap();
-        assert!((part[0].secs - 1.5).abs() < 0.001);
-        let tracks = export("tracks tracks=Two channels=mono").unwrap();
+        let part = export("range=1-2.5").unwrap();
+        assert!((part[0].secs - 1.5).abs() < 0.001 && part[0].file.ends_with("export/P.wav"));
+        let tracks = export("range=project tracks=Two channels=mono").unwrap();
         assert!(tracks[0].file.ends_with("export/P Two.wav"));
+
+        // The grid: `b` is from 1 to 3, where both tracks sound; `a` from 0 to 2.
+        let names = |words: &str| {
+            let words: Vec<String> = words.split_whitespace().map(Into::into).collect();
+            let with = Export::default().with(&words, &s.project).unwrap();
+            // As it is kept in a project.
+            let with: Export = toml::from_str(&toml::to_string(&with).unwrap()).unwrap();
+            let files = with.files(&s.project, "P");
+            let two = twice(&files).is_some();
+            (files.into_iter().map(|f| f.name).collect::<Vec<_>>(), two)
+        };
+        assert_eq!(
+            names("tracks=master,One,Two markers=b").0,
+            ["Master/b.wav", "One/b.wav", "Two/b.wav"]
+        );
+        assert_eq!(names("tracks=all together=on").0, ["a.wav", "b.wav"]);
+        assert_eq!(names("tracks=all range=0-0.5").0, ["P One.wav"]);
+        assert!(names("tracks=all name={marker}").1);
+        assert_eq!(names("name={project}_{marker}").0, ["P_a.wav", "P_b.wav"]);
+        assert!(names("tracks=").0.is_empty() && names("markers=").0.is_empty());
 
         for bad in [
             "markers=nope",
             "tracks=nope",
             "bits=12",
             "range=3-1",
+            "name={what}",
+            "name=../a",
+            "tracks=all name=x",
             "loud=1",
             "lufs=9",
         ] {

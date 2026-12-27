@@ -137,17 +137,24 @@ pitch, speed, stretch, drive, double, reverse) go on tracks and clips.
 **Export…** (Ctrl+E) opens a window with every choice; `ctl export` and `project export` take
 the same ones as words, and the project remembers them.
 
+It is a grid. On one side the channels: the **Master**, which is what is heard when it plays,
+and each track by itself, muted or not. On the other the markers. Every channel that is ticked
+with every marker that is ticked is a file, where there is something to hear: the squares
+beside a marker say of which channels. Instead of the markers it can be the whole project, or the
+selection. As it comes, it is the Master with every marker: the files of the script, with their
+names.
+
 | | |
 | :--- | :--- |
-| `markers`, `tracks`, `mix` | a file for each marker, for each track, or one of them all |
-| `tracks=A,B` | the tracks that are in it; `tracks=all`: those that are not muted |
+| `tracks=Master,A,B` | the channels, each with its own files; `tracks=all`: every track that is not muted |
+| `together=on` | the tracks mixed in one file, through the master, and not one each |
 | `markers=A,B` | only these; `markers=all` |
+| `range=` | `markers`; `project`, from the start to the last sound; `1.5-12`, these seconds |
+| `folder=`, `name=` | where; and the name of each file, with `{marker}`, `{track}` and `{project}` in it. Left out, `{marker}` when there is one channel and `{track}/{marker}` when there are more |
 | `format=`, `bits=`, `quality=` | `wav`, `mp3`, `flac`, `ogg`, or `name`: as each marker's name says; `16`, `24`, `32f`; `best`, `good`, `small` |
 | `rate=`, `channels=` | in Hz, or `project`; `same`, `mono`, `stereo` |
-| `effects=`, `faders=`, `master=`, `tail=` | `on` or `off`: the effects; volume and pan; the master; what echoes after the end |
+| `effects=`, `faders=`, `master=`, `tail=` | `on` or `off`: the effects; volume and pan; the master, which a track by itself never has; what echoes after the end |
 | `lufs=-16`, `peak=-1` | brings each file to a loudness, with no true peak over the second. `peak` alone: brings the loudest peak there. `off` |
-| `range=1.5-12` | a stretch, of tracks and mix; `range=all` |
-| `folder=`, `name=` | where; and the name of the mix, which also comes before each track's |
 
 Every file comes back with its length, loudness and true peak, and a note when it is not as
 asked: too short to have a loudness, or held lower by its peaks.
