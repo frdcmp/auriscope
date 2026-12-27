@@ -739,21 +739,24 @@ impl Shell {
         )
     }
 
+    /// Up and down the tracks, as in Cubase; with Ctrl closer and further, with
+    /// Shift, or sideways, along.
     fn track_wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
         let b = self.track.get();
         let d = e.delta.pixel_delta(px(40.0));
         let (dx, dy) = (f32::from(d.x), f32::from(d.y));
-        if e.modifiers.alt {
+        let sideways = dx.abs() > dy.abs();
+        let closer = e.modifiers.secondary(cx);
+        if !closer && !sideways && !e.modifiers.shift {
             return self.scroll_tracks(dy, cx);
         }
         self.studio.update(cx, |s, cx| {
-            // Sideways, it goes along by itself.
-            if !e.modifiers.secondary(cx) && dy.abs() >= dx.abs() {
+            if closer {
                 let t = time_at(s.view, b, e.position.x) * RATE;
                 let at = ((t - s.view.start) / s.view.len()).clamp(0.0, 1.0);
                 s.zoom(f64::from(-dy * 0.005).exp(), at);
             } else {
-                let by = if dx.abs() > dy.abs() { dx } else { dy };
+                let by = if sideways { dx } else { dy };
                 s.along(secs(s.view, b, -by) * RATE);
             }
             cx.notify();
