@@ -1,0 +1,73 @@
+<!doctype html><meta charset="utf-8"><title>Auriscope Studio, many tracks (mock)</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{width:1600px;height:940px;background:#0f1014;color:#f3f4f7;font:13px Inter,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+.mono{font-family:"JetBrains Mono",monospace}.dim{color:#808694}.soft{color:#b2b7c3}
+.top{height:36px;display:flex;align-items:center;gap:14px;padding:0 14px;border-bottom:1px solid #262932;background:#14151a}
+.b{background:#191b21;border:1px solid #262932;border-radius:5px;padding:3px 9px;white-space:nowrap}.b.on{background:#6eaafa;color:#0b1220;border-color:#6eaafa}
+.main{flex:1;display:flex;min-height:0}
+.insp{width:262px;background:#14151a;border-right:1px solid #262932;padding:10px;display:flex;flex-direction:column;gap:9px}
+.card{background:#191b21;border-radius:7px;padding:10px;display:flex;flex-direction:column;gap:6px}
+h4{font-size:12px;color:#b2b7c3;font-weight:600}
+.row{display:flex;align-items:center;gap:7px}.sp{flex:1}
+.ins{display:flex;align-items:center;gap:8px;background:#282b34;border-radius:5px;padding:5px 8px}
+.ins.sel{outline:1px solid #6eaafa}.ins.off{color:#808694;background:#1e2027}
+.pw{width:11px;height:11px;border-radius:50%;background:#6eaafa;flex:none}.off .pw{background:none;border:1.5px solid #808694}
+.grip{color:#5a6070}
+.tracks{flex:1;display:flex;flex-direction:column;min-width:0}
+.ruler{height:28px;border-bottom:1px solid #262932;display:flex}
+.th{width:216px;flex:none;border-right:1px solid #262932;background:#14151a;padding:8px 10px 8px 14px;position:relative}
+.th:before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--c)}
+.t{height:96px;display:flex;border-bottom:1px solid #262932}.t.sel .th{background:#1f2430}
+.lane{flex:1;position:relative;overflow:hidden}
+.k{width:21px;height:20px;border-radius:4px;background:#282b34;display:grid;place-items:center;font-size:11px;color:#b2b7c3}
+.k.m{background:#f5be5a;color:#0b1220}.k.r{background:#f05252;color:#fff}.k.fx{width:28px;background:#6eaafa;color:#0b1220}.k.fx.no{background:#282b34;color:#808694}
+.clip{position:absolute;top:6px;bottom:6px;border-radius:5px;background:color-mix(in srgb,var(--c) 20%,#0f1014);border:1px solid var(--c);overflow:hidden}
+.clip span{position:absolute;left:6px;top:3px;font-size:11px}.clip canvas{position:absolute;left:0;bottom:0;width:100%;height:62px}
+.head{position:absolute;top:0;bottom:0;width:1px;background:#f05252}
+.bot{height:236px;border-top:1px solid #262932;background:#14151a;display:flex;gap:10px;padding:10px}
+.script{width:270px;border-left:1px solid #262932;background:#14151a;padding:10px;display:flex;flex-direction:column;gap:6px}
+.ln{padding:6px 8px;border-radius:5px;background:#191b21}.ln.sel{background:#22304a}
+.sl{height:4px;border-radius:2px;background:linear-gradient(90deg,#6eaafa var(--v),#282b34 var(--v))}
+.tr{height:54px;border-top:1px solid #262932;display:flex;align-items:center;gap:14px;padding:0 16px}
+</style><body>
+<div class="top"><b>Auriscope</b><span class="dim">Player</span><span class="b">Studio</span><span class="soft">bridge.auri</span><span class="sp"></span><span class="b">Open</span><span class="b">Script</span><span class="b on">Export</span></div>
+<div class="main">
+<div class="insp">
+ <div class="row"><b style="font-size:15px">Orc</b><span class="sp"></span><span class="dim">Track 1</span></div>
+ <div class="card"><div class="row"><h4>Inserts</h4><span class="sp"></span><span class="b on">On</span></div>
+  <div class="row"><span class="b" style="flex:1">Orc *</span><span class="b">Save</span></div>
+  <div class="ins"><span class="pw"></span>Pitch<span class="sp"></span><span class="mono dim">-5 st</span><span class="grip">⋮⋮</span></div>
+  <div class="ins"><span class="pw"></span>Drive<span class="sp"></span><span class="mono dim">3.0</span><span class="grip">⋮⋮</span></div>
+  <div class="ins sel"><span class="pw"></span>Equaliser<span class="sp"></span><span class="mono dim">3 bands</span><span class="grip">⋮⋮</span></div>
+  <div class="ins"><span class="pw"></span>Compressor<span class="sp"></span><span class="mono dim">4:1</span><span class="grip">⋮⋮</span></div>
+  <div class="ins off"><span class="pw"></span>Reverb<span class="sp"></span><span class="mono dim">off</span><span class="grip">⋮⋮</span></div>
+  <div class="ins off" style="justify-content:center">+ Add a plugin</div></div>
+ <div class="card"><h4>Channel</h4><div class="row"><span class="dim">Volume</span><span class="sp"></span><span class="mono">-1.5 dB</span></div><div class="sl" style="--v:74%"></div>
+  <div class="row"><span class="dim">Pan</span><span class="sp"></span><span class="mono">C</span></div><div class="sl" style="--v:50%"></div>
+  <div class="row"><span class="dim">Input</span><span class="sp"></span><span>Microphone 1</span></div></div>
+ <div class="card"><h4>Clip: ORC/Halt.wav</h4><div class="row"><span class="dim">Gain</span><span class="sp"></span><span class="mono">+0.0 dB</span></div><div class="row"><span class="dim">Plugins</span><span class="sp"></span><span>from the track</span></div></div>
+</div>
+<div class="tracks"><div class="ruler"><div class="th" style="--c:transparent;padding:5px 14px"><span class="soft">+ Track</span></div><canvas id="r" style="flex:1;height:28px"></canvas></div><div id="T"></div></div>
+<div class="script"><div class="row"><h4>Script</h4><span class="sp"></span><span class="mono dim">bridge.xlsx</span></div>
+<div class="ln"><div class="mono">ORC/Greet.wav</div><div class="dim">Who goes there?</div></div>
+<div class="ln sel"><div class="mono">ORC/Halt.wav</div><div>Halt! Nobody crosses the bridge at night.</div><div class="dim">Slow, close to the face · 2.0–4.0 s</div></div>
+<div class="ln"><div class="mono">ORC/Laugh.wav</div><div class="dim">*a short, dirty laugh*</div></div>
+<div class="ln"><div class="mono">WITCH/Hello.wav</div><div class="dim">You smell of rain and bad decisions.</div></div>
+<div class="ln"><div class="mono">WITCH/Curse.wav</div><div class="dim">May your boots never dry.</div></div></div>
+</div>
+<div class="bot"><div class="card" style="width:560px"><div class="row"><span class="pw"></span><b>Equaliser</b><span class="dim">on Orc, 3 of 5</span><span class="sp"></span><span class="b">Bypass</span></div><canvas id="eq" style="flex:1;width:100%"></canvas></div>
+<div class="card" style="width:270px"><div class="row"><span class="b">1</span><span class="b on">2</span><span class="b">3</span><span class="b">+</span><span class="sp"></span><span class="b">Bell</span></div>
+<div class="row"><span class="dim">frequency</span><span class="sp"></span><span class="mono">900 Hz</span></div><div class="sl" style="--v:56%"></div><div class="row"><span class="dim">up or down</span><span class="sp"></span><span class="mono">+3.0 dB</span></div><div class="sl" style="--v:60%"></div><div class="row"><span class="dim">narrowness</span><span class="sp"></span><span class="mono">1.00</span></div><div class="sl" style="--v:42%"></div></div>
+<div class="card" style="flex:1"><h4>Spectrogram of the clip</h4><canvas id="sp" style="flex:1;width:100%;border-radius:4px"></canvas></div></div>
+<div class="tr"><span class="b">⏮</span><span class="b on">▶</span><span class="b" style="color:#f05252">●</span><span class="mono" style="font-size:22px">0:03.420</span><span class="sp"></span><span class="dim">Master</span><span class="k fx">FX</span><div class="sl" style="--v:80%;width:140px"></div><span class="mono">-16.2 LUFS</span></div>
+<script>
+const D=[["Orc","#62d08c",[[1,13,"Greet"],[17,26,"Halt"],[49,16,"Laugh"]],1,"r"],["Witch","#c792ea",[[30,14,"Hello"],[68,22,"Curse"]],1,""],["Guard","#6eaafa",[[8,10,"Pass"],[58,12,"Move along"]],1,""],["Steps","#f5be5a",[[3,34,"gravel.wav"],[44,40,"gravel.wav"]],0,"m"],["Rain","#7fd1d8",[[0,98,"rain_night.flac"]],0,""]];
+let s=7;const R=()=>(s=s*16807%2147483647)/2147483647;
+T.innerHTML=D.map((d,i)=>`<div class="t ${i?"":"sel"}" style="--c:${d[1]}"><div class="th"><div class="row"><b>${d[0]}</b><span class="sp"></span><span class="k fx ${d[3]?"":"no"}">FX</span></div><div class="row" style="margin-top:9px"><span class="k ${d[4]=="m"?"m":""}">M</span><span class="k">S</span><span class="k ${d[4]=="r"?"r":""}">R</span><div class="sl" style="--v:${60+i*6}%;flex:1"></div></div><div class="dim" style="margin-top:7px;font-size:11px">${["Orc *, 4 of 5 on","Witch, 3 on","Guardian, 4 on","no plugins","no plugins"][i]}</div></div><div class="lane">${d[2].map(c=>`<div class="clip" style="left:${c[0]}%;width:${c[1]}%"><span>${c[2]}</span><canvas data-c="${d[1]}" data-n="${i}"></canvas></div>`).join("")}<div class="head" style="left:34%"></div></div></div>`).join("");
+const fit=c=>{c.width=c.clientWidth;c.height=c.clientHeight;return c.getContext("2d")};
+document.querySelectorAll(".clip canvas").forEach(c=>{const g=fit(c),h=c.height/2,n=+c.dataset.n;g.fillStyle=c.dataset.c;let e=.3;for(let x=0;x<c.width;x++){const w=n>3?.25:n>2?Math.exp(-(x%46)/9):Math.abs(Math.sin(x/19)*Math.sin(x/53+1))*Math.min(1,x/8,(c.width-x)/14);e=w*(.55+.45*R());g.fillRect(x,h-e*h*.92,1,e*h*1.84+1)}});
+{const g=fit(r);g.fillStyle="#808694";g.font="11px JetBrains Mono";for(let i=0;i<11;i++){const x=i*r.width/10.2;g.fillRect(x,20,1,8);g.fillText("0:"+String(i).padStart(2,"0"),x+4,15)}}
+{const g=fit(eq),w=eq.width,h=eq.height,X=f=>Math.log(f/20)/Math.log(1000)*w,Y=d=>h/2-d*h/40;g.strokeStyle="#262932";[100,1e3,1e4].forEach(f=>{g.strokeRect(X(f),0,0,h)});[12,0,-12].forEach(d=>g.strokeRect(0,Y(d),w,0));const F=f=>5/(1+(f/160)**2)+3*Math.exp(-((Math.log2(f/900))**2)/.9)-10*Math.log10(1+(f/5500)**4);g.beginPath();for(let x=0;x<w;x++)g.lineTo(x,Y(F(20*1000**(x/w))));g.strokeStyle="#6eaafa";g.lineWidth=2;g.stroke();[[160,1],[900,2],[5500,3]].forEach(([f,n])=>{g.beginPath();g.arc(X(f),Y(F(f)),9,0,7);g.fillStyle=n==2?"#fff":"#6eaafa";g.fill();g.fillStyle="#0b1220";g.font="11px Inter";g.fillText(n,X(f)-3,Y(F(f))+4)})}
+{const g=fit(sp),w=sp.width,h=sp.height;for(let x=0;x<w;x++){const a=Math.abs(Math.sin(x/38)*Math.sin(x/101+1));for(let y=0;y<h;y+=2){const f=1-y/h,k=.5+.5*Math.cos(f*70+Math.sin(x/50)*2),v=Math.max(0,a*(1.1-f*1.25)*(.35+.65*k)+R()*.06);g.fillStyle=`rgb(${Math.min(255,v*430)},${Math.max(0,v*330-90)},${v<.4?v*300:Math.max(0,160-v*200)})`;g.fillRect(x,y,1,2)}}}
+</script>
