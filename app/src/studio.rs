@@ -30,6 +30,7 @@ use auriscope::{effects, sheet};
 use gpui_kit::{AppContext as _, Bounds, Context, Pixels};
 
 use crate::control::{Command, ExportState, Said, Shown, StudioState, Tool, Whose, hex};
+use crate::flow::{self, Flow, Run, Step};
 use crate::model::View;
 use crate::prefs::Prefs;
 use crate::stage::LOW;
@@ -248,6 +249,8 @@ pub struct Studio {
     pub looping: bool,
     pub snap: bool,
     pub script_open: bool,
+    /// The script is recorded, line after line.
+    pub run: Option<Run>,
     /// The track whose lines alone are in the script's window.
     script_of: Option<String>,
     pub export_open: bool,
@@ -309,7 +312,6 @@ pub struct Studio {
     pub trouble: Option<String>,
 }
 
-/// A sound that is in no file.
 /// The input that was chosen for all, from 0, or the pair it is in; both from 1.
 fn usual(chosen: Option<usize>, stereo: bool, channels: usize) -> Option<Vec<usize>> {
     let chosen = chosen.map(|c| c + 1).filter(|n| *n <= channels);
@@ -323,13 +325,7 @@ fn usual(chosen: Option<usize>, stereo: bool, channels: usize) -> Option<Vec<usi
 /// A short tone at the left, then one at the right.
 fn beeps() -> Vec<Vec<f32>> {
     const LONG: usize = 19_200;
-    let tone = |hz: f32| {
-        (0..LONG).map(move |i| {
-            // Soft at both ends, or it clicks.
-            let edge = i.min(LONG - 1 - i) as f32 / 960.0;
-            (std::f32::consts::TAU * hz * i as f32 / 48_000.0).sin() * 0.1 * edge.min(1.0)
-        })
-    };
+    let tone = |hz| flow::tone(hz, LONG);
     let still = || std::iter::repeat_n(0.0, LONG);
     vec![
         tone(440.0).chain(still()).collect(),
@@ -337,6 +333,7 @@ fn beeps() -> Vec<Vec<f32>> {
     ]
 }
 
+/// A sound that is in no file.
 fn sound(channels: Vec<Vec<f32>>, rate: u32) -> Arc<DecodedAudio> {
     let info = FileInfo {
         path: PathBuf::new(),
@@ -476,6 +473,7 @@ impl Studio {
             looping: false,
             snap: true,
             script_open: false,
+            run: None,
             script_of: None,
             export_open: false,
             incoming: None,
@@ -639,7 +637,10 @@ impl Studio {
 
     pub fn shut_window(&mut self, which: Beside) {
         match which {
-            Beside::Script => self.script_open = false,
+            Beside::Script => {
+                self.script_open = false;
+                self.leave_run();
+            }
             Beside::Effect(id) => {
                 if let Some(f) = self.windows.iter_mut().find(|f| f.id == id) {
                     f.shown = false;
@@ -775,6 +776,7 @@ impl Studio {
         let Some(s) = &self.session else { return };
         self.prefs.opened(&s.file);
         (self.script_open, self.script_of) = (false, None);
+        self.run = None;
         let markers = 0..s.project.markers.len();
         let first = markers.clone().find(|i| s.project.clip_of(*i).is_none());
         let first = first.or(markers.clone().next());
@@ -838,6 +840,7 @@ impl Studio {
 
     /// Before the project goes: nothing said or changed is lost.
     pub fn leave(&mut self) {
+        self.run = None;
         if self.recording() {
             self.listen();
             self.finish();
@@ -1587,6 +1590,7 @@ impl Studio {
     /// goes off.
     pub fn rest(&mut self) {
         self.resting = true;
+        self.run = None;
         self.stop();
         self.mic = Err(String::new());
     }
@@ -1746,6 +1750,9 @@ impl Studio {
     /// Plays the other clips while one is recorded, when there is something to
     /// hear. Not with a script: there the next line would be heard.
     fn others_play(&mut self) -> bool {
+        if self.run.is_some() {
+            return false;
+        }
         let (Some(room), Some(project)) = (self.room, self.project()) else {
             return false;
         };
@@ -2052,7 +2059,7 @@ impl Studio {
         let frame = |t: f64| (t * rate).max(0.0) as u64;
         let end = self.project().map_or(0.0, Project::end);
         let around = (p.back, p.until.unwrap_or(end));
-        let looped = self.looping && around.1 > around.0;
+        let looped = self.loops() && around.1 > around.0;
         if let Some(e) = &self.engine {
             let range = looped.then(|| (frame(around.0), frame(around.1)));
             e.shared.set_loop(range);
@@ -2066,6 +2073,125 @@ impl Studio {
         self.head = p.back;
         self.levels.clear();
         self.playing = Some(p);
+    }
+
+    /// A reference of the script recorder is heard once.
+    fn loops(&self) -> bool {
+        self.looping && self.run.is_none()
+    }
+
+    // ---- the script recorder ----------------------------------------------------------
+
+    /// From the chosen line, or from the first that waits.
+    fn start_run(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.recording() || self.run.is_some() {
+            return Err(text::RECORDING_NOW.into());
+        }
+        let lines = self.lines();
+        if self.mark.is_none_or(|m| !lines.contains(&m)) {
+            let project = self.project().ok_or(text::NOTHING_OPEN)?;
+            let waits = |i: &&usize| project.clip_of(**i).is_none();
+            let first = lines.iter().find(waits).or(lines.first());
+            let first = *first.ok_or(text::NO_LINE)?;
+            self.go(first);
+        }
+        self.stop();
+        self.error = None;
+        self.hear_reference(cx);
+        Ok(())
+    }
+
+    /// Ends it. What is being said is kept.
+    fn leave_run(&mut self) {
+        if self.run.take().is_none() {
+            return;
+        }
+        if self.recording() {
+            self.listen();
+            self.finish();
+            self.trim_line();
+        }
+        self.stop();
+    }
+
+    /// Without what comes before and after the voice. The file has it all.
+    fn trim_line(&mut self) {
+        if self.error.is_none() {
+            self.edit(|e, c| *e = c.sound.measure.cut()).ok();
+        }
+    }
+
+    fn hear_reference(&mut self, cx: &mut Context<Self>) {
+        self.run = Some(Run::at(Step::Reference));
+        let of = self.project().zip(self.mark);
+        let of = of.and_then(|(p, m)| p.reference(m));
+        let of = of.filter(|_| self.prefs.script.reference);
+        // One that is not there is not waited for.
+        let heard = of.is_some_and(|of| self.play_clip(Some(&of), false, cx).is_ok());
+        if !heard {
+            self.count_in();
+        }
+    }
+
+    fn count_in(&mut self) {
+        let Flow { count, beep, .. } = self.prefs.script;
+        if count == 0 {
+            return self.record_line();
+        }
+        let beeps = beep.then(|| -> Result<Engine> {
+            let to = self.prefs.speakers.as_deref();
+            let e = Engine::new(sound(vec![flow::count(count)], flow::HZ), to)?;
+            e.shared.set_gain(self.gain());
+            e.play();
+            Ok(e)
+        });
+        match beeps.transpose() {
+            Ok(beeps) => self.run = Some(Run::counting(count, beeps)),
+            Err(e) => self.fail_run(said(e)),
+        }
+    }
+
+    fn record_line(&mut self) {
+        self.run = Some(Run::at(Step::Record));
+        if let Err(e) = self.record(true) {
+            self.fail_run(e);
+        }
+    }
+
+    fn fail_run(&mut self, e: String) {
+        self.error = Some(e);
+        self.run = None;
+    }
+
+    /// The line is said: the next, or it is over.
+    fn line_said(&mut self) {
+        self.trim_line();
+        let next = self.project().zip(self.mark).and_then(|(p, now)| {
+            let has = |l| p.clip_of(l).is_some();
+            flow::next(&self.lines(), now, has)
+        });
+        let on = self.error.is_none() && self.mic.is_ok() && self.prefs.script.next;
+        self.run = None;
+        if let Some(next) = next.filter(|_| on) {
+            self.go(next);
+            self.run = Some(Run::at(Step::Rest));
+        }
+    }
+
+    /// What comes next, when it is time.
+    fn run_on(&mut self, cx: &mut Context<Self>) {
+        let Some(run) = &self.run else { return };
+        match run.step {
+            Step::Rest if run.since.elapsed() >= flow::REST => self.hear_reference(cx),
+            Step::Reference if !self.is_playing() => self.count_in(),
+            Step::Count if run.counted_down() => self.record_line(),
+            Step::Record if !self.recording() => self.line_said(),
+            Step::Record if self.prefs.script.silence && flow::has_said(&self.live, BIN_SECS) => {
+                self.finish();
+                self.line_said();
+            }
+            _ => {}
+        }
     }
 
     /// The selection, or everything from the playhead on.
@@ -2142,7 +2268,8 @@ impl Studio {
             e.play();
         }
         let t = e.playhead() as f64 / rate(s);
-        let over = p.until.is_some_and(|b| t >= b) && !self.looping;
+        let looping = self.looping && self.run.is_none();
+        let over = p.until.is_some_and(|b| t >= b) && !looping;
         if !e.is_playing() || over {
             self.stop();
         } else {
@@ -2159,6 +2286,7 @@ impl Studio {
     /// Something is heard or recorded: every frame counts.
     pub fn moving(&self) -> bool {
         !self.idle()
+            || self.run.is_some()
             || self.is_playing()
             || self.meter.iter().any(|m| *m > 0.001)
             || self.levels.iter().any(Level::moves)
@@ -2225,6 +2353,7 @@ impl Studio {
             _ => {}
         }
         self.follow();
+        self.run_on(cx);
         if self.stir {
             self.refresh(cx);
         }
@@ -2433,6 +2562,7 @@ impl Studio {
                 | ProjectsFolder { .. }
                 | NewRate { .. }
                 | LookForNewer { .. }
+                | ScriptOption { .. }
         );
         if self.session.is_none() && !free {
             return Err(text::NOTHING_OPEN.into());
@@ -2453,8 +2583,20 @@ impl Studio {
                 | TracksTaller { .. }
                 | TrackAlone
         );
-        if self.recording() && !calm {
+        if matches!(command, ScriptPanel { on: false }) {
+            self.leave_run();
+        }
+        let flows = matches!(command, ScriptRecord { .. } | ScriptOption { .. });
+        if self.recording() && !calm && !flows {
             return Err(text::RECORDING_NOW.into());
+        }
+        // Whoever does something else has stopped it.
+        let ends = matches!(command, Toggle | Pause | Record { .. } | Escape);
+        if self.run.is_some() && !self.recording() && !flows && (ends || !calm) {
+            self.leave_run();
+            if ends {
+                return Ok(());
+            }
         }
         let (command, at) = match command {
             Of { whose, command } => {
@@ -2493,7 +2635,7 @@ impl Studio {
             SpeakersTest => {
                 self.stop();
                 let to = self.prefs.speakers.as_deref();
-                let e = Engine::new(sound(beeps(), 48_000), to).map_err(said)?;
+                let e = Engine::new(sound(beeps(), flow::HZ), to).map_err(said)?;
                 e.play();
                 self.test = Some(e);
             }
@@ -2663,6 +2805,24 @@ impl Studio {
                 self.say(text::preset_saved(&name, again));
             }
 
+            ScriptRecord { on: true } => {
+                self.start_run(cx)?;
+                self.script_open = true;
+            }
+            ScriptRecord { on: false } => self.leave_run(),
+            ScriptOption { what } => {
+                use crate::control::ScriptOption::*;
+                let f = &mut self.prefs.script;
+                match what {
+                    Reference(on) => f.reference = on,
+                    Count(n) => f.count = n.min(flow::COUNTS[flow::COUNTS.len() - 1]),
+                    Beep(on) => f.beep = on,
+                    Silence(on) => f.silence = on,
+                    Next(on) => f.next = on,
+                }
+                self.prefs.save();
+            }
+            Escape if self.run.is_some() => self.leave_run(),
             Record { again } => self.record(again)?,
             Toggle | Pause if self.recording() => {
                 self.listen();
@@ -3012,6 +3172,8 @@ impl Studio {
             track: self.track_now().map_or(String::new(), |t| t.name.clone()),
             rack: self.rack.clone(),
             script_window: self.script_open,
+            script_step: self.run.as_ref().map(|r| r.step.name()),
+            script_options: self.prefs.script,
             script_of: self.whose_lines().map(str::to_owned),
             effect_windows: self
                 .floating()

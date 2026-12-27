@@ -29,8 +29,8 @@ const EQ: (f32, f32) = (700.0, 310.0);
 const ONE: f32 = 290.0;
 const TWO: f32 = 500.0;
 /// The script's, and the least it can be.
-const SCRIPT: (f32, f32) = (460.0, 700.0);
-const SCRIPT_LEAST: (f32, f32) = (400.0, 420.0);
+const SCRIPT: (f32, f32) = (580.0, 440.0);
+const SCRIPT_LEAST: (f32, f32) = (440.0, 340.0);
 /// What is around the knobs, and a row of them.
 const AROUND: f32 = 86.0;
 const ROW: f32 = 48.0;
@@ -227,6 +227,10 @@ impl Float {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        if which == Beside::Script {
+            let focus = focus.clone();
+            shell.update(cx, |s, _| s.lines.focus = Some(focus));
+        }
         let studio = shell.read(cx).studio.clone();
         // Shut by the system, the Studio is told.
         let told = studio.clone();
@@ -276,7 +280,16 @@ impl Render for Float {
             None => Command::ScriptPanel { on: false },
         };
         let shell = self.shell.clone();
+        let script = self.which == Beside::Script;
         let root = root.on_action(move |p: &Press, _, cx| match p.id {
+            "play" | "record" if script => shell.update(cx, |s, cx| s.record_script(cx)),
+            "escape" if script && shell.read(cx).lines.settings => shell.update(cx, |s, cx| {
+                s.lines.settings = false;
+                cx.notify();
+            }),
+            "escape" if script && suite.studio.read(cx).run.is_some() => {
+                suite.press(Command::ScriptRecord { on: false }, cx);
+            }
             "escape" => suite.press(shut.clone(), cx),
             id if keys::beside(id) => shell.update(cx, |s, cx| s.pressed(id, cx)),
             _ => {}

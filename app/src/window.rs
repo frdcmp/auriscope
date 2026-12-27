@@ -21,8 +21,8 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, DragMoveEvent, Entity,
     ExternalPaths, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions,
-    Pixels, Point, Render, ScrollEvent, ScrollStrategy, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, UniformListScrollHandle, WeakEntity, Window, canvas, div, px,
+    Pixels, Point, Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, canvas, div, px,
 };
 
 use crate::adding::{self, Adding};
@@ -32,7 +32,7 @@ use crate::keys::{self, Does, Press};
 use crate::model::{Player, Slide};
 use crate::prefs::Prefs;
 use crate::rack::{is_cut, knobs};
-use crate::script::Wording;
+use crate::script::{Lines, Wording};
 use crate::settings::{self, Settings};
 use crate::side::{self, TABS};
 use crate::stage::{Pull, Typing};
@@ -108,9 +108,8 @@ pub struct Shell {
     pub pull: Option<Pull>,
     /// How many there were: each is one change.
     pub pulls: usize,
-    pub list: UniformListScrollHandle,
-    /// The line the list was last scrolled to.
-    pub listed: usize,
+    /// Of the script recorder.
+    pub lines: Lines,
     pub typing: Option<Typing>,
     /// An effect is being chosen.
     pub adding: Option<Adding>,
@@ -205,15 +204,7 @@ impl Shell {
                 this.retitle(window, cx);
                 cx.notify();
             }),
-            cx.observe_in(&studio, window, |this, studio, window, cx| {
-                let cur = studio.read(cx).mark;
-                if let Some(cur) = cur.filter(|c| *c != this.listed) {
-                    this.listed = cur;
-                    let lines = studio.read(cx).lines();
-                    if let Some(at) = lines.iter().position(|l| *l == cur) {
-                        this.list.scroll_to_item(at, ScrollStrategy::Center);
-                    }
-                }
+            cx.observe_in(&studio, window, |this, _, window, cx| {
                 this.retitle(window, cx);
                 floating::follow(cx);
                 cx.notify();
@@ -260,8 +251,7 @@ impl Shell {
             track: Default::default(),
             pull: None,
             pulls: 0,
-            list: Default::default(),
-            listed: 0,
+            lines: Default::default(),
             typing: None,
             adding: None,
             menu: None,

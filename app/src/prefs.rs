@@ -8,6 +8,7 @@ use auriscope::analysis::stft::StftParams;
 use serde::{Deserialize, Serialize};
 
 use crate::control::{OVERLAPS, Rgb};
+use crate::flow::Flow;
 
 const RECENT: usize = 12;
 const RECORD: &str = "record.json";
@@ -32,6 +33,8 @@ pub struct Prefs {
     /// When a newer version was last looked for, in seconds.
     pub update_checked: u64,
     pub look_for_newer: bool,
+    /// Of the script recorder.
+    pub script: Flow,
 }
 
 impl Default for Prefs {
@@ -47,6 +50,7 @@ impl Default for Prefs {
             rate: auriscope::project::usual_rate(),
             update_checked: 0,
             look_for_newer: true,
+            script: Flow::default(),
         }
     }
 }

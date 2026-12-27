@@ -1057,7 +1057,7 @@ impl Shell {
                 };
                 this.run(command, cx);
             }
-            this.focus.focus(window, cx);
+            this.done_typing(window, cx);
             cx.notify();
         });
         self.typing = Some(Typing {
@@ -2184,11 +2184,11 @@ impl Shell {
                 self.key(
                     "script",
                     IconName::ScrollText,
-                    keys::tip(text::SCRIPT_HINT, "script_window"),
+                    keys::tip(text::RECORDER, "script_window"),
                     false,
                     Command::ScriptPanel { on: !s.script_open },
                 )
-                .label(text::SCRIPT)
+                .label(text::RECORDER)
                 .small(),
                 s.script_open,
             ))

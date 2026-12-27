@@ -154,7 +154,7 @@ pub const ALL: &[Shortcut] = {
             "The marker or line after",
             &["down", "shift-n"],
         ),
-        key(Markers, "script_window", "The script's window", &[]),
+        key(Markers, "script_window", "Script Recorder", &[]),
         key(Edit, "undo", "Undo", &["secondary-z"]),
         key(Edit, "redo", "Redo", &["secondary-shift-z", "secondary-y"]),
         key(Edit, "cut", "Cut", &["secondary-x"]),

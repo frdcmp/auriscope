@@ -12,6 +12,8 @@ use auriscope::export::Made;
 use auriscope::project::{ClipReport, MarkerReport, Rack, Track};
 use serde::{Deserialize, Serialize};
 
+use crate::flow::Flow;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Part {
@@ -460,7 +462,15 @@ pub enum Command {
     ScriptPanel {
         on: bool,
     },
-    /// Only the lines of a track in the script's window; none: all of them.
+    /// The lines are recorded one after the other, from the chosen one; or it stops,
+    /// keeping what was said.
+    ScriptRecord {
+        on: bool,
+    },
+    ScriptOption {
+        what: ScriptOption,
+    },
+    /// Only the lines of a track in the script recorder; none: all of them.
     ScriptOf {
         track: Option<String>,
     },
@@ -601,6 +611,20 @@ impl Said {
     }
 }
 
+/// How the script recorder goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptOption {
+    Reference(bool),
+    /// Seconds; 0: no count.
+    Count(u32),
+    Beep(bool),
+    /// It ends by itself after the voice, or with a key.
+    Silence(bool),
+    /// On to the next line, or it waits.
+    Next(bool),
+}
+
 /// An effect whose window is open.
 #[derive(Debug, Clone, Serialize)]
 pub struct Shown {
@@ -627,6 +651,9 @@ pub struct StudioState {
     pub track: String,
     pub rack: Rack,
     pub script_window: bool,
+    /// rest, reference, count or record, while the script is recorded.
+    pub script_step: Option<&'static str>,
+    pub script_options: Flow,
     /// Whose lines are in it, when not everybody's.
     pub script_of: Option<String>,
     /// The windows of effects, the one in front last.
@@ -771,6 +798,10 @@ Recording record [again]       stop                  wait
 Listening play | pause         play_clip [NAME]      play_dry | escape
 Window    tool move|select|split                     snap on|off
                     script_panel on|off  script_of TRACK|all
+          script_record on|off           the lines with no recording, one after
+                    the other: the reference, the count, the voice, the next
+          script_option reference|beep on|off        script_option count SECONDS|off
+          script_option stop silence|key             script_option then next|wait
                     export_panel on|off
           settings audio|playback|new_projects|keys|version|project|off
                     history_panel on|off
@@ -1181,6 +1212,28 @@ pub fn parse(words: &[String]) -> Result<Command> {
         "snap" => Command::Snap { on: on(1)? },
         "ripple" => Command::Ripple { on: on(1)? },
         "script_panel" => Command::ScriptPanel { on: on(1)? },
+        "script_record" => Command::ScriptRecord { on: on(1)? },
+        "script_option" => Command::ScriptOption {
+            what: match word(1)? {
+                "reference" => ScriptOption::Reference(on(2)?),
+                "count" => match word(2)? {
+                    "off" => ScriptOption::Count(0),
+                    _ => ScriptOption::Count(count(2)? as u32),
+                },
+                "beep" => ScriptOption::Beep(on(2)?),
+                "stop" => match word(2)? {
+                    "silence" => ScriptOption::Silence(true),
+                    "key" => ScriptOption::Silence(false),
+                    other => bail!("{other}: silence or key"),
+                },
+                "then" => match word(2)? {
+                    "next" => ScriptOption::Next(true),
+                    "wait" => ScriptOption::Next(false),
+                    other => bail!("{other}: next or wait"),
+                },
+                other => bail!("{other}: reference, count, beep, stop or then"),
+            },
+        },
         "script_of" => Command::ScriptOf {
             track: Some(word(1)?.to_owned()).filter(|t| !t.eq_ignore_ascii_case("all")),
         },
@@ -1377,6 +1430,13 @@ mod tests {
             Command::Select { from: 0.2, to: 1.0 }
         );
         assert_eq!(cmd("record").unwrap(), Command::Record { again: false });
+        assert_eq!(
+            cmd("script_option count off").unwrap(),
+            Command::ScriptOption {
+                what: ScriptOption::Count(0)
+            }
+        );
+        assert!(cmd("script_option stop now").is_err());
         assert_eq!(
             cmd("channel all").unwrap(),
             Command::Channel { number: None }

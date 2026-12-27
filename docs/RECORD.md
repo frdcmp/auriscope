@@ -250,11 +250,22 @@ a dashed block under it: press it, and **R** records it. Drag a marker to anothe
 what is under it goes along (`ctl move_marker TRACK`). Markers over the same seconds are
 one above the other, the chosen one next to the clips.
 
-**Script**, at the top, opens the script's window (`ctl script_panel on`): the chosen line in large letters with how to
-say it, its reference to listen to, the button that records it, the line before and the one
-after, its takes, and the list of all the lines, with a green dot where something is recorded. Press a
-name over the list to have only the lines of that track (`ctl script_of TRACK`, `ctl script_of all`): the
-count, the line before and the one after go by them too.
+![The Script Recorder, counting down](script-recorder.png)
+
+**Script Recorder**, at the top, opens a window with the script (`ctl script_panel on`): the line to say
+is large, with how to say it, and a green tick is on those that are recorded. Press the button, or
+**Space**, once, and it goes by itself: the reference, 3-2-1 with beeps, the recording, which ends when
+the voice does, and then the next line that has none. The button says what goes on: **REF**, the
+count, or a square while it records. **Space** ends a take early and goes on; **Escape** stops, and keeps
+what was said (`ctl script_record on|off`).
+
+Press any line to go to it. Recording one again adds a take, and the one before is kept. What comes
+before and after the voice is cut from the clip and stays in the file. Press the text or the
+direction to write it. Press a name at the top to have only the lines of that track
+(`ctl script_of TRACK`, `ctl script_of all`).
+
+The gear has its settings (`ctl script_option`): **Play the reference first**, **Countdown**, **Beep**, **Stop
+recording** on silence or on key, and **Then**, on to the next line or wait.
 
 **R** records, and **R** again stops: where the chosen marker is, on its track; with none, at the
 playhead on the chosen track, and it gets a marker of its own. What comes is put on the
