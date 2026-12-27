@@ -55,7 +55,7 @@ pub const RECORD_AGAIN: &str = "Record again";
 pub const PREVIOUS_TAKE: &str = "Previous take";
 pub const NEXT_TAKE: &str = "Next take";
 pub const SYSTEM_MIC: &str = "System microphone";
-pub const VOICE_INPUT: &str = "The input the voice is in";
+pub const VOICE_INPUT: &str = "Automatic: where the voice is";
 pub const MIC_TEST: &str = "Test: speak for 3 seconds";
 pub const TESTING: &str = "Speak: you will hear it in a moment";
 
@@ -427,8 +427,8 @@ pub const OUTPUT_DEVICE_HINT: &str = "Speakers or headphones";
 pub const SYSTEM_OUTPUT: &str = "System output";
 pub const TEST_OUTPUT_HINT: &str = "Plays a short tone at the left, then one at the right";
 pub const MICROPHONE: &str = "Microphone";
-pub const MIC_CHANNEL: &str = "Input of the microphone";
-pub const MIC_CHANNEL_HINT: &str = "A mono track records this one";
+pub const MIC_CHANNEL: &str = "Default input";
+pub const MIC_CHANNEL_HINT: &str = "For the tracks whose input is the default one";
 pub const MIC_LEVEL: &str = "Level";
 pub const MIC_LEVEL_HINT: &str = "The test records 3 seconds and plays them";
 pub const MIC_CLOSED: &str = "Open a project to see the level and try the microphone";
@@ -517,6 +517,39 @@ pub const MARKER_SELECTION: &str = "Add a marker around the selection";
 pub const IMPORT_HERE: &str = "Import audio here…";
 pub const GROUP: &str = "Group";
 pub const INPUT: &str = "Input";
+pub const INPUTS_FROM_ONE: &str = "The inputs are counted from 1";
+
+/// `1 + 2`
+fn numbers(inputs: &[usize]) -> String {
+    let all: Vec<_> = inputs.iter().map(usize::to_string).collect();
+    all.join(" + ")
+}
+
+pub fn inputs(all: &[usize]) -> String {
+    match all {
+        [one] => mic_input(*one),
+        all => format!("Inputs {}", numbers(all)),
+    }
+}
+
+/// `None`: the one the voice is in.
+pub fn usual_inputs(all: Option<&[usize]>) -> String {
+    match all {
+        Some(all) => format!("Default: {}", numbers(all)),
+        None => "Default: automatic".into(),
+    }
+}
+
+pub fn no_such_input(track: &str, all: &[usize], has: usize) -> String {
+    let has = match has {
+        1 => "1 input".to_owned(),
+        n => format!("{n} inputs"),
+    };
+    format!(
+        "{track} records from {}, and the microphone has {has}",
+        inputs(all).to_lowercase()
+    )
+}
 pub const NEW_GROUP: &str = "New group";
 pub const NO_INPUT: &str = "Nothing yet. Choose this group as the output of a track.";
 pub const REMOVE_GROUP_IS: &str =

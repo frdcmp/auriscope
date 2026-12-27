@@ -3,7 +3,7 @@
 
 use auriscope::analysis::amp_to_db;
 use auriscope::audio::input;
-use auriscope::project::{MASTER, Marker, Project, Rack, Track, VOLUME, bare};
+use auriscope::project::{MASTER, Marker, Project, Rack, Track, VOLUME, bare, pair};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -177,15 +177,16 @@ fn meter_row(level: Level, stereo: bool) -> gpui_kit::Div {
         )
 }
 
-/// Where a track goes, to be chosen; and of a group what goes to it.
-fn route(suite: &Suite, p: &Project, track: usize) -> impl IntoElement + use<> {
+/// What a track records from and where it goes, to be chosen; of a group what goes
+/// to it.
+fn route(suite: &Suite, s: &Studio, p: &Project, track: usize) -> impl IntoElement + use<> {
     let suite = suite.clone();
     let Some(t) = p.tracks.get(track) else {
         return v_flex();
     };
     let now = p.output(track);
     let now = now.map_or(MASTER, |g| &p.tracks[g].name).to_owned();
-    let outputs = menus::Outputs::of(p, track);
+    let (outputs, to) = (menus::Outputs::of(p, track), suite.clone());
     let from: Vec<_> = (0..p.tracks.len())
         .filter(|i| p.output(*i) == Some(track))
         .map(|i| p.tracks[i].name.clone())
@@ -210,6 +211,32 @@ fn route(suite: &Suite, p: &Project, track: usize) -> impl IntoElement + use<> {
     );
     v_flex()
         .gap_1p5()
+        .when(!t.group, |v| {
+            let wide = px(RACK - 24. - 56.);
+            let usual = text::usual_inputs(s.usual_inputs(t.stereo).as_deref());
+            let chosen = t.inputs();
+            let now = chosen.as_deref().map_or(usual.clone(), text::inputs);
+            let has = s.mic.as_ref().map_or(0, |m| m.channels);
+            let mut all: Vec<_> = match t.stereo {
+                true => (1..has).step_by(2).map(pair).collect(),
+                false => (1..=has).map(|n| vec![n]).collect(),
+            };
+            // Of another microphone: it is still what it says.
+            all.extend(chosen.clone().filter(|c| !all.contains(c)));
+            let (suite, track) = (to, Some(t.name.clone()));
+            let menu = press::select("track-input", now, wide, move |menu, _, _| {
+                let item = |label, on, number| {
+                    let track = track.clone();
+                    pick(&suite, label, on, Command::TrackInput { number, track })
+                };
+                let menu = menu.item(item(usual.clone(), chosen.is_none(), None));
+                all.iter().fold(menu, |menu, of| {
+                    let on = chosen.as_ref() == Some(of);
+                    menu.item(item(text::inputs(of), on, of.first().copied()))
+                })
+            });
+            v.child(line(text::INPUT).child(menu))
+        })
         .when(t.group, |v| {
             let from = match from.is_empty() {
                 true => div().text_color(theme::dim()).child(text::NO_INPUT),
@@ -1366,7 +1393,7 @@ impl Shell {
         let master = rack == Rack::Master;
         let flows = s.flows();
         let route = match rack {
-            Rack::Track => project.map(|p| route(suite, p, s.track)),
+            Rack::Track => project.map(|p| route(suite, s, p, s.track)),
             _ => None,
         };
         let inserts: Vec<_> = effects

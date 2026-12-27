@@ -180,6 +180,10 @@ pub struct Track {
     /// comes out.
     #[serde(default)]
     pub stereo: bool,
+    /// What it records from, counted from 1: that input of the microphone, or with
+    /// two channels the pair it is in. Left out: the usual one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<usize>,
     #[serde(default)]
     pub volume_db: f32,
     /// From -1, left, to 1.
@@ -202,7 +206,23 @@ pub struct Track {
     pub effects: Vec<Effect>,
 }
 
+/// The two inputs one of them is among, from 1: 1 and 2, 3 and 4.
+pub fn pair(input: usize) -> Vec<usize> {
+    let first = input.saturating_sub(1) / 2 * 2 + 1;
+    vec![first, first + 1]
+}
+
 impl Track {
+    /// The inputs it records from, when they were chosen.
+    pub fn inputs(&self) -> Option<Vec<usize>> {
+        let input = self.input?;
+        Some(if self.stereo {
+            pair(input)
+        } else {
+            vec![input]
+        })
+    }
+
     fn new(name: &str, colour: &str) -> Self {
         Self {
             name: name.into(),
@@ -210,6 +230,7 @@ impl Track {
             group: false,
             output: String::new(),
             stereo: false,
+            input: None,
             volume_db: 0.0,
             pan: 0.0,
             mute: false,

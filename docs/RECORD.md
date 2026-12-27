@@ -131,6 +131,7 @@ volume_db = 0.0
 name = "Orc"
 colour = "#62d08c"
 stereo = false                  # one channel; true: two
+input = 2                       # it records this one; stereo: the pair it is in; left out: the default
 group = false                   # true: other tracks go through it, and nothing is on it
 output = "Voices"               # the group it goes to; left out: the master
 volume_db = -1.5                # -60 to 12
@@ -215,9 +216,13 @@ master, whatever is chosen in the Studio.
 In the middle the tracks. Drag the lower edge of one, by its name, to make it taller or lower;
 with Ctrl all of them go with it, and twice on it brings it back. The **+** over them adds one:
 
-- **mono**, one ring by its name: it records one channel, the one the voice is in or the one
-  chosen under the microphone, and what it plays is one, also of a stereo file;
-- **stereo**, two rings: it records two channels, and its clips keep theirs.
+- **mono**, one ring by its name: it records one input, and what it plays is one channel, also
+  of a stereo file. It is so when it is added;
+- **stereo**, two rings: it records two inputs, left and right, and its clips keep both.
+
+Which ones is its **Input**, at the left when the track is chosen (`ctl input 2`): *Input 2* of a
+mono track, *Inputs 1 + 2* of a stereo one. *Default* is what the settings say under **Audio**: at
+first the input the voice is in, and of a stereo track 1 and 2.
 
 Press the rings to change it at any time (`ctl track_channels stereo`): no recording is
 touched. A sound dropped on an empty track makes it what the sound is.
@@ -308,7 +313,7 @@ is open:
 
 | | |
 | :--- | :--- |
-| **Audio** | where it plays (`ctl speakers NAME`) and what it records from (`ctl mic NAME`), each with a test; which input of the microphone a mono track records, and its level |
+| **Audio** | where it plays (`ctl speakers NAME`) and what it records from (`ctl mic NAME`), each with a test; the default input of the tracks, and the level |
 | **Playback and recording** | where the playhead goes on stop, whether the other tracks are heard while recording |
 | **New projects** | their folder and sample rate (`ctl projects_folder PATH`, `ctl new_rate HZ`) |
 | **Key commands** | the keys of every command |

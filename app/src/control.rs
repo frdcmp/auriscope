@@ -271,6 +271,12 @@ pub enum Command {
         to: String,
         track: Option<String>,
     },
+    /// What a track records from: an input, or with two channels the pair it is in;
+    /// none for the usual.
+    TrackInput {
+        number: Option<usize>,
+        track: Option<String>,
+    },
     /// Of one channel, or of two.
     TrackStereo {
         on: bool,
@@ -737,6 +743,7 @@ Projects  new_project [NAME] [rate=HZ]                close | save
           save_version [NOTE]  go_back NAME           (`history` in the state)
 Tracks    track NAME|N         add_track [NAME] [mono|stereo]
           rename_track NAME    track_channels mono|stereo [TRACK]
+          input N|default [TRACK]                    (stereo: the pair N is in)
           show_references on|off [TRACK]
           remove_track         move_track N          fader DB [TRACK]
           pan -1..1 [TRACK]    solo on|off [TRACK]   mute_track on|off [TRACK]
@@ -1010,6 +1017,10 @@ pub fn parse(words: &[String]) -> Result<Command> {
         },
         "output" => Command::Output {
             to: word(1)?.into(),
+            track: more(2),
+        },
+        "input" => Command::TrackInput {
+            number: unless("default")?,
             track: more(2),
         },
         "track_channels" => Command::TrackStereo {

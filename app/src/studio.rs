@@ -23,7 +23,7 @@ use auriscope::export::{self, Made, Progress};
 use auriscope::mix::{Desk, Heard, Program, Ready, Recipe, audible};
 use auriscope::project::{
     self, Changed, Clip as Sheet, EXTENSION, GAP, HEIGHT, Incoming, MASTER, Marker, Project, Rack,
-    Session, Snapshot, Start, Track, VOLUME, nothing_on_group,
+    Session, Snapshot, Start, Track, VOLUME, nothing_on_group, pair,
 };
 use auriscope::take::{Measure, voice_channel};
 use auriscope::{effects, sheet};
@@ -310,6 +310,16 @@ pub struct Studio {
 }
 
 /// A sound that is in no file.
+/// The input that was chosen for all, from 0, or the pair it is in; both from 1.
+fn usual(chosen: Option<usize>, stereo: bool, channels: usize) -> Option<Vec<usize>> {
+    let chosen = chosen.map(|c| c + 1).filter(|n| *n <= channels);
+    if stereo {
+        let both = pair(chosen.unwrap_or(1));
+        return Some(both).filter(|b| b[1] <= channels);
+    }
+    chosen.map(|n| vec![n])
+}
+
 /// A short tone at the left, then one at the right.
 fn beeps() -> Vec<Vec<f32>> {
     const LONG: usize = 19_200;
@@ -1696,6 +1706,14 @@ impl Studio {
             self.error = Some(e.clone());
             return Err(e);
         }
+        let to = self.room_for(again).zip(self.project());
+        let to = to.and_then(|(r, p)| p.tracks.get(r.lane));
+        let has = self.mic.as_ref().map_or(0, |m| m.channels);
+        if let Some((t, all)) = to.and_then(|t| Some((t, t.inputs()?)))
+            && all.iter().any(|n| *n > has)
+        {
+            return Err(text::no_such_input(&t.name, &all, has));
+        }
         self.stop();
         self.error = None;
         self.selection = None;
@@ -1756,20 +1774,21 @@ impl Studio {
         true
     }
 
-    /// The channel the person chose, or the one the voice is in; on a track of
-    /// two channels, both: from the one that was chosen on.
-    fn heard(&mut self, stereo: bool) -> Option<(Vec<Vec<f32>>, u32)> {
+    /// What a track records from when nothing is chosen in it, from 1; none for the
+    /// one the voice is in.
+    pub fn usual_inputs(&self, stereo: bool) -> Option<Vec<usize>> {
+        let channels = self.mic.as_ref().map_or(0, |m| m.channels);
+        usual(self.prefs.channel, stereo, channels)
+    }
+
+    /// These inputs, or the one the voice is in.
+    fn heard(&mut self, from: Option<Vec<usize>>) -> Option<(Vec<Vec<f32>>, u32)> {
         let mic = self.mic.as_ref().ok()?;
         let heard = std::mem::take(&mut self.buffer);
         let channels = mic.channels;
         let of = |c: usize| heard.iter().skip(c).step_by(channels).copied().collect();
-        let chosen = self.prefs.channel.filter(|c| *c < channels);
-        let sound = match chosen {
-            _ if stereo && channels > 1 => {
-                let first = chosen.unwrap_or(0).min(channels - 2);
-                vec![of(first), of(first + 1)]
-            }
-            Some(c) => vec![of(c)],
+        let sound = match from {
+            Some(all) => all.into_iter().map(|n| of(n - 1)).collect(),
             None => vec![voice_channel(&heard, channels)],
         };
         Some((sound, mic.sample_rate))
@@ -1791,10 +1810,9 @@ impl Studio {
             all.sort_by(f64::total_cmp);
             all.get(all.len() / 2).copied()
         });
-        let stereo = self
-            .room
-            .and_then(|r| Some(self.project()?.tracks.get(r.lane)?.stereo));
-        if let Some((samples, rate)) = self.heard(stereo.unwrap_or(false))
+        let track = self.room.and_then(|r| self.project()?.tracks.get(r.lane));
+        let from = track.and_then(|t| t.inputs().or_else(|| self.usual_inputs(t.stereo)));
+        if let Some((samples, rate)) = self.heard(from)
             && let Err(e) = self.take_in(samples, rate, first)
         {
             self.error = Some(e);
@@ -2192,7 +2210,10 @@ impl Studio {
                 self.phase = Phase::Idle;
                 self.live.clear();
                 self.rest.clear();
-                if let Some((samples, rate)) = self.heard(false).filter(|h| !h.0[0].is_empty()) {
+                if let Some((samples, rate)) = self
+                    .heard(self.usual_inputs(false))
+                    .filter(|h| !h.0[0].is_empty())
+                {
                     let made = Engine::new(sound(samples, rate), self.prefs.speakers.as_deref());
                     if let Ok(e) = made.map_err(|e| self.error = Some(said(e))) {
                         e.shared.set_gain(self.gain());
@@ -2544,6 +2565,18 @@ impl Studio {
                 if let (Some(was), Some(now)) = (was, self.named(&at)) {
                     self.windows_go(&was, &now);
                 }
+            }
+            TrackInput { number, track } => {
+                self.not_master(track.as_deref())?;
+                let t = &self.project().ok_or(text::NOTHING_OPEN)?.tracks;
+                let t = &t[self.lane(track.as_deref())?];
+                if t.group {
+                    return Err(nothing_on_group(&t.name));
+                }
+                if number == Some(0) {
+                    return Err(text::INPUTS_FROM_ONE.into());
+                }
+                self.on_track("input", track.as_deref(), |t| t.input = number)?;
             }
             TrackStereo { on, track } => {
                 self.on_track("stereo", track.as_deref(), |t| t.stereo = on)?;
@@ -3035,6 +3068,24 @@ fn stamp(session: &Session) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_records_from_the_usual_inputs() {
+        // None: where the voice is.
+        assert_eq!(usual(None, false, 2), None);
+        assert_eq!(usual(Some(1), false, 2), Some(vec![2]));
+        assert_eq!(usual(None, true, 2), Some(vec![1, 2]));
+        assert_eq!(usual(Some(3), true, 4), Some(vec![3, 4]));
+        // Another microphone, with fewer of them.
+        assert_eq!(usual(Some(3), false, 2), None);
+        assert_eq!(usual(None, true, 1), None);
+        let track = Track {
+            input: Some(2),
+            stereo: true,
+            ..Project::new().master
+        };
+        assert_eq!(track.inputs(), Some(vec![1, 2]));
+    }
 
     const HZ: u32 = 48_000;
 
