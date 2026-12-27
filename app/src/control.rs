@@ -474,6 +474,17 @@ pub enum Command {
     Rename {
         name: String,
     },
+    HistoryPanel {
+        on: bool,
+    },
+    /// Keeps the project as it is now, for good.
+    SaveVersion {
+        note: String,
+    },
+    /// To how it was: a version or a backup, by its name.
+    GoBack {
+        name: String,
+    },
     /// Takes the clip out; its recordings stay on disk.
     RemoveClip,
     ExportPanel {
@@ -558,6 +569,8 @@ pub struct StudioState {
     pub incoming: Option<auriscope::project::Outcome>,
     /// The spreadsheet that was written last.
     pub script_written: Option<PathBuf>,
+    /// The versions and the backups, the last one first.
+    pub history: Vec<auriscope::project::Snapshot>,
     /// The file on disk is as it is here.
     pub saved: bool,
     pub marker: Option<String>,
@@ -673,7 +686,8 @@ Projects  new_project [NAME] [rate=HZ]                close | save
                                as they are. With none open, of the next ones
           template FILE.xlsx   import FILE [TRACK [SECONDS]]
                                (a sound, or a script: see below)
-          export_script [FILE.xlsx|FILE.csv]          take_lines yes|no
+                    export_script [FILE.xlsx|FILE.csv]          take_lines yes|no
+          save_version [NOTE]  go_back NAME           (`history` in the state)
 Tracks    track NAME|N         add_track [NAME] [mono|stereo]
           rename_track NAME    track_channels mono|stereo [TRACK]
           hear_references on|off [TRACK]             show_references on|off [TRACK]
@@ -700,6 +714,7 @@ Recording record [again]       stop                  wait
 Listening play | pause         play_clip [NAME]      play_dry | escape
 Window    tool move|select|split                     snap on|off
                     script_panel on|off  export_panel on|off   settings on|off
+                    history_panel on|off
 Keys      key COMMAND KEY...|none|default            key all default
 Export    export [OPTIONS]     export_options OPTIONS                stop_export
 
@@ -1107,6 +1122,13 @@ pub fn parse(words: &[String]) -> Result<Command> {
             name: word(1)?.into(),
         },
         "remove_clip" => Command::RemoveClip,
+        "history_panel" => Command::HistoryPanel { on: on(1)? },
+        "save_version" => Command::SaveVersion {
+            note: words[1..].join(" "),
+        },
+        "go_back" => Command::GoBack {
+            name: words[1..].join(" "),
+        },
         "export_panel" => Command::ExportPanel { on: on(1)? },
         "export_options" => Command::ExportOptions {
             words: words[1..].to_vec(),

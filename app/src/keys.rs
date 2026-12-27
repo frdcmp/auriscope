@@ -214,6 +214,8 @@ pub const ALL: &[Shortcut] = {
         key(Tools, "tool_split", "Split", &["3"]),
         key(File, "open", "Open", &["secondary-o"]),
         key(File, "save", "Save now", &["secondary-s"]),
+        key(File, "save_version", "Save a version", &["secondary-alt-s"]),
+        key(File, "history", "History", &[]),
         key(File, "close", "Close the project", &["secondary-w"]),
         key(File, "import", "Import sounds", &[]),
         key(File, "export", "Export", &["secondary-e"]),
@@ -335,6 +337,12 @@ pub fn does(id: &str, suite: &Suite, cx: &App) -> Does {
             name: control::Tool::Split,
         }),
         "save" => Some(Save),
+        "save_version" => Some(SaveVersion {
+            note: String::new(),
+        }),
+        "history" => Some(HistoryPanel {
+            on: !s.history_open,
+        }),
         "close" => Some(Close),
         "export" => Some(ExportPanel { on: !s.export_open }),
         _ => None,

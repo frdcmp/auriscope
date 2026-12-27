@@ -11,6 +11,7 @@ use auriscope::project::GAP;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
@@ -39,7 +40,7 @@ use crate::studio::{self, Landing, Studio};
 use crate::suite::Suite;
 use crate::update::{self, Release};
 use crate::views::{self, Lane};
-use crate::{incoming, mixdown, text, theme, track};
+use crate::{history, incoming, mixdown, text, theme, track};
 
 pub const CONTEXT: &str = "Auriscope";
 /// How often the Studio looks around when nothing moves in it.
@@ -113,6 +114,8 @@ pub struct Shell {
     pub typing: Option<Typing>,
     /// The text of a line, as it is written.
     pub wording: Option<Wording>,
+    /// Of the version that is about to be kept.
+    pub note: Entity<InputState>,
     /// The band that is chosen, from 1, with its equaliser.
     pub band: Option<(At, usize)>,
     /// Quiet, medium and loud of the person's palette, and the waveform.
@@ -221,6 +224,16 @@ impl Shell {
             this.update(cx, |this, cx| settings::catch(this, e, cx))
                 .ok();
         }));
+        let note = cx.new(|cx| InputState::new(window, cx).placeholder(text::VERSION_NOTE));
+        subscriptions.push(cx.subscribe_in(
+            &note,
+            window,
+            |this, _, e: &InputEvent, window, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) {
+                    this.save_version(window, cx);
+                }
+            },
+        ));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         look_for_newer(cx);
@@ -239,6 +252,7 @@ impl Shell {
             listed: 0,
             typing: None,
             wording: None,
+            note,
             band: None,
             colours,
             newer: None,
@@ -838,7 +852,15 @@ impl Shell {
                     part == Part::Studio && self.studio.read(cx).session.is_some(),
                     |h| {
                         let suite = self.suite.clone();
-                        h.child(clicked(
+                        let history = Button::new("history-open")
+                            .ghost()
+                            .small()
+                            .label(text::HISTORY)
+                            .tooltip(text::HISTORY_TIP)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.run(Command::HistoryPanel { on: true }, cx);
+                            }));
+                        h.child(clicked(history)).child(clicked(
                             Button::new("close-project")
                                 .ghost()
                                 .small()
@@ -1374,6 +1396,7 @@ impl Render for Shell {
                 Part::Studio => v.children(self.deck(cx)),
             })
             .when(studio, |v| v.children(mixdown::panel(self, cx)))
+            .when(studio, |v| v.children(history::panel(self, cx)))
             .when(studio, |v| {
                 v.children(incoming::panel(self.studio.read(cx), &self.suite))
             })

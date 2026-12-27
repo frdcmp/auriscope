@@ -39,20 +39,19 @@ are left alone, so notes for yourself can stay in it.
 | `Direction` | how it is acted: the mood and the situation, one short sentence |
 | `Reference` | an audio file to imitate: a whole path, or one from the spreadsheet's folder. It is copied into the project, and many lines can have the same |
 | `Min seconds`, `Max seconds` | how long it should be: a note for whoever records |
+| `Track` | where it is recorded, when it is not the track named as the folder |
 
 `script check` answers with every line, its row and `about_secs`, how long the text takes to
 say: use it to choose the two limits. With mistakes it exits with `1` and says the row.
 
-**The spreadsheet says what there is to record, and nothing of how it sounds**: effects,
-volumes and cuts are in the project. It is only read, never written. Its project is a folder
-with the same name beside it, made the first time:
+The first time, it makes a project: a folder with the same name beside it. Opened again, it
+opens that project.
 
 - each line is a marker, on the track named as its folder: `ORC/Fight_1.wav` is recorded on
   the track *ORC*. Move it to another track and it stays there. Each track starts from the
   left by itself, so the lines of two characters are at the same time: solo one to hear it alone;
-- a reference goes with its line. It is copied into the project's `references` folder, once
-  however many lines have it, and the project no longer needs the first one. When that is
-  changed, the new one is taken the next time the script is read. It is seen under the clips of the track, where the line is,
+- a reference goes with its line. It is copied into the project, once however many lines have
+  it. It is seen under the clips of the track, where the line is,
   and **Shift+R** plays it (`ctl play_clip Reference/ORC/Fight_1`). It is muted at first: the
   **M** beside it (`ctl hear_references on [TRACK]`) lets it be heard with the rest, and then
   it is in the mix that is exported too. The track's effects and volume don't touch it. The
@@ -62,27 +61,57 @@ with the same name beside it, made the first time:
 command, or `markers=` of an export, tells them apart as `IT/Halt.wav` and `FR/Halt.wav`, and when
 two files of an export would have the same name each goes in the folder of its track.
 
-**More than one script** can be in a project: *Lines from a script…*, under the **+** of the
-tracks, or `ctl import MORE.xlsx`. A character that has a track already
-goes on that one, after what is there.
+**Then the project has the lines, and the spreadsheet is no longer needed**: its copy is in the
+project, and saving the first one again changes nothing. A line is changed in the script's
+window, by pressing its text, its direction or its seconds, or from outside:
 
-Save the spreadsheet while the Studio is open and the markers follow: a new row appears, a
-changed text is changed, a removed row takes its marker away, unless something was
-recorded for it. A save with a mistake in it is said in the window, and nothing changes.
+```bash
+auriscope ctl marker ORC/Fight_1
+auriscope ctl line text "Get them all!"
+auriscope ctl line direction "Furious"
+auriscope ctl line seconds 0.5-2
+```
+
+**A script comes in again**, or another one, with *Import* in that window, or `ctl import
+LINES.xlsx`. Its lines are found by their file's name: new ones are added after what is on their
+track, changed ones are changed, and those it does not have stay. Recordings stay as they are.
+When it would change lines that are there, the window shows which and asks first; from outside
+they are in `incoming` of the state, and `ctl take_lines yes` or `no` answers.
+
+**A script goes out** with *Export*, or `ctl export_script [FILE]`, `.xlsx` or `.csv`: the lines
+as they are now, with their track, where they start, how long what was recorded is, and
+whether it was. Somebody can work on it, and it can come in again.
 
 ## A project
 
 ```text
 Orc voices/
-  Orc voices.auri     tracks, effects, clips and how they are cut, markers
-  audio/              the recordings as they came from the microphone, 24 bit; never changed
-  references/         what the lines are to sound like, copied from where the script says
-  export/             what was exported, unless another folder was asked for
+  Orc voices.auri         tracks, effects, clips and how they are cut, markers, lines
+  Orc voices v01.auri     a version somebody kept
+  backups/                how it was, kept by itself
+  data/
+    raw/                  recordings, 24 bit, and sounds that were brought in; never changed
+      references/         what the lines are to sound like
+    imported/scripts/     the spreadsheets that came in
+    extracted/audio/      what was exported, unless another folder was asked for
+    extracted/scripts/    the scripts that were exported
 ```
+
+**Everything is copied in**, so the folder is the whole project: move it, rename it, send it to
+somebody, and it opens. A project that names a file outside of its folder is refused.
+
+**Versions.** *History*, at the top, has how the project was. *Save version* (Ctrl+Alt+S, `ctl
+save_version NOTE`) keeps it as it is now, for good, as `v01`, `v02`… with a note if you like.
+Backups are made by themselves: when it is opened, every ten minutes while it changes, and
+before the lines of a script come in, a track is removed or it goes back. The last 20 stay, and
+then one for each day there is one, for 30 days. *Go back to it* (`ctl go_back NAME`, a name in
+`history` of the state) keeps how it is now first, and Undo works too. They are small: the
+recordings are never changed, so a copy of the `.auri` is enough. Opening one of these files
+goes back to it.
 
 **The sample rate** is the project's: 48 kHz, or the one chosen beside *New project*; a project
 made from a sound has the sound's. Change it at any time, at the top of the window or with `ctl
-sample_rate 44100`. Nothing in `audio/` is converted: every file stays at the rate it was made
+sample_rate 44100`. Nothing in `data/raw/` is converted: every file stays at the rate it was made
 at (a recording, at the microphone's) and is brought to the project's in memory, always from
 the original. A clip whose own rate is another says so: `44.1 → 48 kHz`.
 
@@ -91,9 +120,9 @@ the window open too, which follows at once, and Undo goes back to how it was. A 
 said by name, by the window and by `project check`.
 
 ```toml
-format = 3
+format = 4
 sample_rate = 48000
-scripts = ["../Orc voices.xlsx"]   # left out: no script
+scripts = ["data/imported/scripts/Orc voices.xlsx"]   # that came in
 ripple = true                   # what gets longer moves what comes after
 
 [master]                        # volume_db, pan, [[master.effect]]
@@ -131,7 +160,7 @@ take = 1                        # which of its recordings, from 1
 [[clip.effect]]                 # of this clip alone, before the track's
 type = "normalize"
 [[clip.recording]]
-file = "audio/Orc_0001.wav"
+file = "data/raw/Orc_0001.wav"
 [[clip.recording.piece]]        # no pieces: all of it
 from = 0.84                     # this part of the recording, in seconds
 to = 2.1
@@ -147,9 +176,8 @@ end = 13.76
 track = "Orc"                   # where it is recorded
 ```
 
-Of a line of a script the marker also has `script`, `line` (its name there), `text`, `direction`,
-`min_secs` and `max_secs`: they are copied from the spreadsheet, so change them there. `file` is yours:
-rename it and the line is still the same line.
+Of a line of a script the marker also has `line` (its name there), `text`, `direction`,
+`min_secs`, `max_secs` and `reference`. Rename the `file` and it is still the same line.
 
 The master mixes everything as it plays, so effects that need a whole sound (normalize,
 pitch, speed, stretch, drive, double, reverse) go on tracks and clips.
@@ -211,7 +239,7 @@ after, its takes, and the list of all the lines, with a green dot where somethin
 **R** records, and **R** again stops: where the chosen marker is, on its track; with none, at the
 playhead on the chosen track, and it gets a marker of its own. What comes is put on the
 track as it is, in a file with the name of the track and a number that was never used:
-`audio/Guard_0032.wav`. The marker takes its length, and with **Ripple** what comes after makes room.
+`data/raw/Guard_0032.wav`. The marker takes its length, and with **Ripple** what comes after makes room.
 Recorded again, the takes stay one beside the other, to choose from. Without a script the
 other tracks are heard meanwhile, and what is recorded lands where it was said.
 
@@ -233,7 +261,8 @@ other tracks are heard meanwhile, and what is recorded lands where it was said.
 | **Shift+H**, **Shift+G**, **Z** | taller, lower tracks; the chosen one tall and the others low, and back |
 | The wheel, Alt and the wheel | along; up and down the tracks |
 | **Ctrl+Z**, **Ctrl+Shift+Z** | undo, redo |
-| **Ctrl+S**, **Ctrl+E**, **Ctrl+,** | save now, export, settings |
+| **Ctrl+S**, **Ctrl+Alt+S** | save now, save a version |
+| **Ctrl+E**, **Ctrl+,** | export, settings |
 
 They are Cubase's where Cubase has the same thing. In the **settings** (the gear at the top
 right) every command can have other keys, as many as you want, also those that have none at
@@ -295,10 +324,10 @@ null until it is recorded; `clips` has each clip with its takes, the `file` of t
 track and where it is. `auriscope-cli project check` answers the same without a window:
 
 ```json
-{ "project": "…/Orc voices.auri", "script": "…/Orc voices.xlsx",
+{ "project": "…/Orc voices.auri", "scripts": [ "…/data/imported/scripts/Orc voices.xlsx" ],
   "markers": [ { "file": "ORC/Fight_1.wav", "track": "ORC", "line": "ORC/Fight_1.wav",
                  "text": "Get them!", "direction": "Furious", "min_secs": 0.5, "max_secs": 1.1,
                  "span": [0.0, 0.93], "clip": "ORC_0001" } ],
   "clips": [ { "name": "ORC_0001", "track": "ORC", "takes": 2, "take": 2,
-               "file": "audio/ORC_0002.wav", "span": [0.0, 0.93] } ] }
+               "file": "data/raw/ORC_0002.wav", "span": [0.0, 0.93] } ] }
 ```

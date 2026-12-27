@@ -4,6 +4,8 @@
 //! ```text
 //! Orc voices/
 //!   Orc voices.auri       tracks, effects, clips and how they are cut, markers
+//!   Orc voices v01.auri   as it was once, kept by a person
+//!   backups/              as it was, kept by itself, and thinned out with time
 //!   data/
 //!     raw/                the recordings, and the sounds that were brought in
 //!       references/       what the lines are to sound like
@@ -39,6 +41,7 @@ use crate::sheet::{self, Line};
 use crate::take::check_id;
 
 pub const EXTENSION: &str = "auri";
+const BACKUPS: &str = "backups";
 const RAW: &str = "data/raw";
 const REFERENCES: &str = "data/raw/references";
 const SCRIPTS: &str = "data/imported/scripts";
@@ -102,6 +105,10 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<PathBuf>,
 
+    /// Only of a copy: when it was kept, and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Kept>,
+
     /// A clip that gets longer moves the ones after it.
     #[serde(default)]
     pub ripple: bool,
@@ -120,6 +127,34 @@ pub struct Project {
     #[serde(default, rename = "marker", skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kept {
+    /// In the time of the place: `2026-12-28 14:05:09`.
+    pub at: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// The project as it was once. What is in `raw` never changes, so the file alone
+/// is all of it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Snapshot {
+    /// Of its file, without the ending.
+    pub name: String,
+    pub at: String,
+    pub note: String,
+    /// Kept by a person, for good; else by itself.
+    pub version: bool,
+    #[serde(skip)]
+    pub file: PathBuf,
+}
+
+/// Of the copies kept by themselves: the last ones, and of the days before the
+/// last of each.
+const LAST: usize = 20;
+const DAYS: usize = 30;
 
 fn master() -> Track {
     Track {
@@ -419,6 +454,7 @@ impl Project {
             format: FORMAT,
             sample_rate: usual_rate(),
             scripts: Vec::new(),
+            kept: None,
             ripple: false,
             export: Export::default(),
             master: master(),
@@ -575,20 +611,14 @@ impl Project {
         Ok(())
     }
 
-    /// Takes a track out, and the clips on it. Its markers stay, to be recorded
-    /// on the first track that is left.
+    /// Takes a track out, with its clips and markers.
     pub fn remove_track(&mut self, track: usize) -> Result<()> {
         if self.tracks.len() < 2 {
             bail!("it is the only track");
         }
         let gone = self.tracks.remove(track).name;
         self.clips.retain(|c| !same(&c.track, &gone));
-        let first = self.tracks[0].name.clone();
-        for m in 0..self.markers.len() {
-            if same(&self.markers[m].track, &gone) {
-                self.move_to(m, &first);
-            }
-        }
+        self.markers.retain(|m| !same(&m.track, &gone));
         Ok(())
     }
 
@@ -1496,6 +1526,9 @@ impl Session {
         let text =
             std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
         let project = Project::parse(&text).with_context(|| format!("in {}", file.display()))?;
+        if project.kept.is_some() {
+            bail!("{} is a copy of how a project was", file.display());
+        }
         let mut new = Self {
             file: std::path::absolute(&file)?,
             project,
@@ -1644,11 +1677,126 @@ impl Session {
         Ok(())
     }
 
-    /// When somebody else's is in its place, and this one is not to be lost.
-    pub fn save_beside(&self) -> Result<PathBuf> {
-        let beside = self.folder().join(format!("{} (mine).auri", self.name()));
-        write(&beside, &toml::to_string(&self.project)?)?;
-        Ok(beside)
+    // ---- how it was ----------------------------------------------------------
+
+    /// Keeps the project as it is now: a version, or a backup when it is not as
+    /// the last copy.
+    pub fn keep(&self, version: bool, note: &str) -> Result<()> {
+        let all = self.kept();
+        let mut copy = self.project.clone();
+        let last = all.first().and_then(|s| Self::read_kept(&s.file).ok());
+        if !version && last.is_some_and(|l| l == copy) {
+            return Ok(());
+        }
+        let now = jiff::Zoned::now();
+        copy.kept = Some(Kept {
+            at: now.strftime("%Y-%m-%d %H:%M:%S").to_string(),
+            note: note.trim().into(),
+        });
+        let name = self.name();
+        let home = self.folder();
+        let file = if version {
+            let mut names = (1..).map(|n| home.join(format!("{name} v{n:02}.{EXTENSION}")));
+            names.find(|f| !f.exists())
+        } else {
+            let folder = home.join(BACKUPS);
+            std::fs::create_dir_all(&folder)?;
+            let name = format!("{name} {}", now.strftime("%Y-%m-%d %H.%M.%S"));
+            let more = (2..).map(|n| format!("{name} {n}"));
+            let mut names = std::iter::once(name.clone()).chain(more);
+            names
+                .find(|n| !folder.join(format!("{n}.{EXTENSION}")).exists())
+                .map(|n| folder.join(format!("{n}.{EXTENSION}")))
+        };
+        let file = file.context("no free name for the copy")?;
+        write(&file, &toml::to_string(&copy)?)?;
+        if !version {
+            self.thin();
+        }
+        Ok(())
+    }
+
+    /// The copies there are, the last one first.
+    pub fn kept(&self) -> Vec<Snapshot> {
+        #[derive(Deserialize)]
+        struct Only {
+            kept: Option<Kept>,
+        }
+        let home = self.folder();
+        let mut all = Vec::new();
+        for (folder, version) in [(home.to_path_buf(), true), (home.join(BACKUPS), false)] {
+            for f in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                let file = f.path();
+                if file.extension().is_none_or(|e| e != EXTENSION) {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                let only = toml::from_str::<Only>(&text).ok();
+                if let Some(Kept { at, note }) = only.and_then(|o| o.kept) {
+                    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+                    all.push(Snapshot {
+                        name: name.into_owned(),
+                        at,
+                        note,
+                        version,
+                        file,
+                    });
+                }
+            }
+        }
+        all.sort_by(|a, b| (&b.at, &b.name).cmp(&(&a.at, &a.name)));
+        all
+    }
+
+    /// Whether a file is a copy of how a project was.
+    pub fn is_kept(file: &Path) -> bool {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        Project::parse(&text).is_ok_and(|p| p.kept.is_some())
+    }
+
+    pub fn read_kept(file: &Path) -> Result<Project> {
+        let text =
+            std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
+        let mut project =
+            Project::parse(&text).with_context(|| format!("in {}", file.display()))?;
+        project.kept = None;
+        Ok(project)
+    }
+
+    fn thin(&self) {
+        let mut days: Vec<String> = Vec::new();
+        let backups = self.kept().into_iter().filter(|s| !s.version);
+        for old in backups.skip(LAST) {
+            let day = old.at.get(..10).unwrap_or_default().to_owned();
+            if days.contains(&day) || days.len() >= DAYS {
+                std::fs::remove_file(&old.file).ok();
+            } else {
+                days.push(day);
+            }
+        }
+    }
+
+    /// Somebody opens a copy: its project is as it was then, and how it is now is
+    /// kept. The project's file. A copy without its project becomes one.
+    pub fn back_to(copy: &Path) -> Result<PathBuf> {
+        let copy = std::path::absolute(copy)?;
+        let project = Self::read_kept(&copy)?;
+        let mut home = copy.parent().unwrap_or(Path::new(""));
+        if home.file_name().is_some_and(|n| n == BACKUPS) {
+            home = home.parent().unwrap_or(home);
+        }
+        let there = std::fs::read_dir(home)?.flatten().map(|f| f.path());
+        let mut there = there.filter(|f| f.extension().is_some_and(|e| e == EXTENSION));
+        if let Some(mut s) = there.find_map(|f| Self::open(&f).ok()) {
+            s.keep(false, "Before going back")?;
+            s.project = project;
+            s.save()?;
+            return Ok(s.file);
+        }
+        let name = home.file_name().unwrap_or_default().to_string_lossy();
+        let file = home.join(format!("{name}.{EXTENSION}"));
+        write(&file, &toml::to_string(&project)?)?;
+        Ok(file)
     }
 
     /// Writes a recording to disk, with its channels: it is the one on the
@@ -2140,6 +2288,60 @@ track = 'Orc'
             let bad = text.replace("data/raw/references/halt.wav", bad);
             assert!(Project::parse(&bad).is_err());
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn it_can_go_back_to_how_it_was() {
+        let dir = dir("kept");
+        let file = create(&dir, "P", Start::Empty, None).unwrap();
+        let mut s = Session::open(&file).unwrap();
+        s.keep(false, "One").unwrap();
+        s.keep(false, "The same").unwrap();
+        assert_eq!(s.kept().len(), 1, "nothing changed in between");
+        s.project.add_track("Two").unwrap();
+        s.keep(true, "Before the client").unwrap();
+        let v = s.kept().into_iter().find(|k| k.version).unwrap();
+        assert_eq!((&*v.name, &*v.note), ("P v01", "Before the client"));
+        assert!(Session::open(&v.file).is_err(), "it is not worked on");
+        s.project.add_track("Three").unwrap();
+        s.save().unwrap();
+        assert_eq!(Session::back_to(&v.file).unwrap(), file);
+        let s = Session::open(&file).unwrap();
+        assert_eq!(s.project.tracks.len(), 2);
+        let before = s.kept().into_iter().find(|k| k.note == "Before going back");
+        let before = Session::read_kept(&before.unwrap().file).unwrap();
+        assert_eq!(before.tracks.len(), 3);
+
+        // The project is gone: a copy is one.
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(Session::back_to(&v.file).unwrap(), file);
+        assert!(Session::open(&file).is_ok());
+
+        // Of many, the last, and one of each day before.
+        let old = |day: usize, hour: usize| {
+            let at = format!("20{:02}-01-01 {hour:02}:00:00", 10 + day);
+            let mut p = s.project.clone();
+            p.kept = Some(Kept {
+                at,
+                note: String::new(),
+            });
+            let name = format!("backups/old {day} {hour}.auri");
+            write(&dir.join("P").join(name), &toml::to_string(&p).unwrap()).unwrap();
+        };
+        (0..3).for_each(|day| (0..15).for_each(|hour| old(day, hour)));
+        let mut s = s;
+        s.project.add_track("Four").unwrap();
+        s.keep(false, "").unwrap();
+        let days: Vec<_> = s
+            .kept()
+            .iter()
+            .filter(|k| !k.version)
+            .map(|k| k.at.clone())
+            .collect();
+        assert_eq!(days.len(), LAST + 2);
+        assert_eq!(days[LAST..], ["2011-01-01 12:00:00", "2010-01-01 14:00:00"]);
+        assert!(s.kept().iter().any(|k| k.version));
         std::fs::remove_dir_all(&dir).ok();
     }
 

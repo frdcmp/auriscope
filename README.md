@@ -330,8 +330,8 @@ work in it while you look: everything in the window is a command too.
 1. **Start from a script**, if there is one: Excel or CSV, with each file's name (`.wav`,
    `.mp3`, `.flac` or `.ogg`), its text, how it is acted and a reference.
    `auriscope-cli script template LINES.xlsx` makes one to fill in, and so does the Studio.
-2. **Open it:** the tracks, the markers and the references are there. Save the script again
-   and the open window follows.
+2. **Open it:** the tracks, the markers and the references are there. Change the lines in the
+   window, bring a new script in, or export it as it is now.
 3. **Record, edit, put effects, export.**
 
 - **Effects are the project's:** each track and each clip has its own, in the order you
@@ -342,8 +342,9 @@ work in it while you look: everything in the window is a command too.
 - **Export as a grid:** tick the channels, the master or any track, and the markers; each
   pair is a file. Or the whole project, or the selection. In any format, rate and bit
   depth, at the loudness in LUFS and the true peak you ask.
-- **Nothing is lost:** a project is one folder with the recordings as they were made in
-  `audio/`, and everything else in a text file, `NAME.auri`, that a program can write too.
+- **Nothing is lost:** a project is one folder with everything in it: recordings and sounds as
+  they came, references, scripts, and a text file, `NAME.auri`, that a program can write too.
+  Versions when you want one, backups by themselves, and a history to go back to.
 - **For programs:** `auriscope ctl` drives the open window and answers in JSON;
   `auriscope-cli project` makes, checks and exports projects with no window.
 

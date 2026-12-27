@@ -242,7 +242,7 @@ pub fn effects_there(of: usize) -> String {
 pub const TRACK: &str = "Track";
 pub const TRACKS: &str = "Tracks";
 pub const CLIP: &str = "Clip";
-pub const REMOVE_TRACK: &str = "Remove the track and its clips";
+pub const REMOVE_TRACK: &str = "Remove the track, with its clips and markers";
 pub const CHANNEL: &str = "Channel";
 pub const PAN: &str = "Pan";
 pub const ON: &str = "On";
@@ -423,6 +423,23 @@ pub fn heard_as_one(track: &str) -> String {
 
 pub fn records_here(key: &str) -> String {
     format!("{key} records here")
+}
+
+pub const HISTORY: &str = "History";
+pub const HISTORY_TIP: &str = "Versions and backups of the project";
+pub const HISTORY_HINT: &str = "Versions stay for good. Backups are made by themselves while you work, and the older ones are thinned out. Going back can be undone.";
+pub const SAVE_VERSION: &str = "Save version";
+pub const VERSION_NOTE: &str = "A note, if you like: before the client's changes";
+pub const GO_BACK: &str = "Go back to it";
+pub const AS_OPENED: &str = "As it was opened";
+pub const WHILE_WORKING: &str = "While working";
+pub const BEFORE_LINES: &str = "Before the lines of a script";
+pub const BEFORE_REMOVING: &str = "Before a track was removed";
+pub const BEFORE_BACK: &str = "Before going back";
+pub const NOT_MINE: &str = "Here, when another program changed the project";
+
+pub fn version_kept(name: &str) -> String {
+    format!("Kept: {name}")
 }
 
 pub const CANCEL: &str = "Cancel";

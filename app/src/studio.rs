@@ -8,6 +8,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
@@ -22,7 +23,7 @@ use auriscope::export::{self, Made, Progress};
 use auriscope::mix::{Desk, Heard, Program, Ready, Recipe};
 use auriscope::project::{
     self, Changed, Clip as Sheet, EXTENSION, GAP, HEIGHT, Incoming, MASTER, Marker, Project, Rack,
-    Session, Start, Track, VOLUME, not_on_master,
+    Session, Snapshot, Start, Track, VOLUME, not_on_master,
 };
 use auriscope::take::{Measure, voice_channel};
 use auriscope::{effects, sheet};
@@ -43,6 +44,8 @@ pub const BIN_SECS: f64 = 0.004;
 const LONGEST: Duration = Duration::from_secs(3600);
 const TEST: Duration = Duration::from_secs(3);
 /// How often the files are looked at.
+/// Between one backup and the next, while something changes.
+const BACKUP: Duration = Duration::from_secs(600);
 const WATCH: Duration = Duration::from_millis(800);
 const SAID: Duration = Duration::from_secs(5);
 /// Pauses longer than this are shortened to it.
@@ -215,6 +218,11 @@ pub struct Studio {
     pub export_open: bool,
     /// Lines that were read and wait for a yes.
     pub incoming: Option<Incoming>,
+    pub history_open: bool,
+    /// The copies of the project, the last one first.
+    pub kept: Rc<Vec<Snapshot>>,
+    /// When the last backup was looked to.
+    backed: Instant,
     /// The spreadsheet that was written last.
     pub written: Option<PathBuf>,
     /// How much room the timeline has, of its height: the window says it.
@@ -297,6 +305,8 @@ fn load_sound(folder: &Path, file: &Path) -> Result<Arc<Sound>> {
 fn load(path: &Path, projects: &Path, rate: u32) -> Result<Loaded> {
     let file = if sheet::is_sheet(path) {
         project::of_sheet(path, rate)?
+    } else if Session::is_kept(path) {
+        Session::back_to(path)?
     } else if opens(path) {
         path.to_path_buf()
     } else {
@@ -403,6 +413,9 @@ impl Studio {
             script_open: false,
             export_open: false,
             incoming: None,
+            history_open: false,
+            kept: Default::default(),
+            backed: Instant::now(),
             written: None,
             space: Cell::new(0.0),
             copied: None,
@@ -711,6 +724,8 @@ impl Studio {
         if let Some(first) = first {
             self.go(first);
         }
+        self.history_open = false;
+        self.back_up(text::AS_OPENED);
         self.refresh(cx);
         if self.mic.is_err() {
             self.open_mic();
@@ -761,9 +776,9 @@ impl Studio {
             && let Err(e) = self.save()
             && let Some(s) = &self.session
         {
-            // Somebody else's is in its place: ours goes beside it.
+            // Somebody else's is in its place: ours is a copy.
             log::error!("{e:#}");
-            if let Err(e) = s.save_beside() {
+            if let Err(e) = s.keep(false, text::NOT_MINE) {
                 log::error!("{e:#}");
             }
         }
@@ -789,6 +804,49 @@ impl Studio {
         self.error = None;
         // Nobody is being recorded: the microphone's light goes off.
         self.mic = Err(String::new());
+    }
+
+    /// A copy of the project as it is, if it is not as the last one.
+    fn back_up(&mut self, why: &str) {
+        self.backed = Instant::now();
+        let Some(s) = &self.session else { return };
+        if let Err(e) = s.keep(false, why) {
+            self.error = Some(said(e));
+        }
+        self.kept = Rc::new(s.kept());
+    }
+
+    fn save_version(&mut self, note: &str) -> Result<(), String> {
+        let s = self.session.as_ref().ok_or(text::NOTHING_OPEN)?;
+        s.keep(true, note).map_err(said)?;
+        self.kept = Rc::new(s.kept());
+        if let Some(name) = self.kept.iter().find(|k| k.version).map(|k| k.name.clone()) {
+            self.say(text::version_kept(&name));
+        }
+        Ok(())
+    }
+
+    fn go_back(&mut self, name: &str) -> Result<(), String> {
+        if self.recording() {
+            return Err(text::RECORDING_NOW.into());
+        }
+        let of = self.kept.iter().find(|k| k.name == name);
+        let of = of.ok_or_else(|| format!("no version is called “{name}”"))?;
+        let then = Session::read_kept(&of.file).map_err(said)?;
+        self.stop();
+        self.back_up(text::BEFORE_BACK);
+        // It may have fewer of everything.
+        (self.mark, self.cur, self.selection) = (None, None, None);
+        (self.track, self.rack) = (0, Rack::Track);
+        self.windows.clear();
+        self.change("", |s| {
+            s.project = then;
+            Ok(())
+        })?;
+        self.need_sounds();
+        self.arrange();
+        self.history_open = false;
+        Ok(())
     }
 
     fn save(&mut self) -> Result<()> {
@@ -1960,6 +2018,7 @@ impl Studio {
             return;
         }
         match self.save() {
+            Ok(()) if self.backed.elapsed() > BACKUP => self.back_up(text::WHILE_WORKING),
             Ok(()) => {}
             // Theirs is taken, and ours is one Undo away.
             Err(e) if e.is::<Changed>() && self.trouble.is_none() => {
@@ -2249,6 +2308,7 @@ impl Studio {
             }
             RemoveTrack => {
                 let track = self.track;
+                self.back_up(text::BEFORE_REMOVING);
                 self.change("", |s| s.project.remove_track(track))?;
             }
             MoveTrack { to } => {
@@ -2340,6 +2400,7 @@ impl Studio {
             PlayClip { which } => self.play_clip(which.as_deref(), false, cx)?,
             PlayDry => self.play_clip(None, true, cx)?,
             Escape if self.incoming.is_some() => self.incoming = None,
+            Escape if self.history_open => self.history_open = false,
             Escape if self.export_open => self.export_open = false,
             Escape => {
                 self.selection = None;
@@ -2521,6 +2582,9 @@ impl Studio {
             }
             RemoveClip => self.remove()?,
             ExportPanel { on } => self.export_open = on,
+            HistoryPanel { on } => self.history_open = on && self.session.is_some(),
+            SaveVersion { note } => self.save_version(&note)?,
+            GoBack { name } => self.go_back(&name)?,
             ExportOptions { words } => self.export_options(&words)?,
             Export { words } => self.export(&words, cx)?,
             StopExport => {
@@ -2618,6 +2682,7 @@ impl Studio {
 
     fn take_lines(&mut self) -> Result<(), String> {
         let of = self.incoming.take().ok_or(text::NOTHING_TO_TAKE)?;
+        self.back_up(text::BEFORE_LINES);
         let out = self.change("", |s| s.take_script(&of))?;
         self.need_sounds();
         self.arrange();
@@ -2639,6 +2704,7 @@ impl Studio {
             scripts: s.sheets(),
             incoming: self.incoming.as_ref().map(|i| i.outcome.clone()),
             script_written: self.written.clone(),
+            history: self.kept.to_vec(),
             saved: self.dirty.is_none(),
             marker: self
                 .mark

@@ -3,6 +3,7 @@
 
 mod control;
 mod floating;
+mod history;
 mod incoming;
 mod keys;
 mod mixdown;
