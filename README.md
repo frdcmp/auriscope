@@ -96,7 +96,7 @@ WAV resolves to more than one MIME type. If a file still opens elsewhere, run `g
 | 📈 | **Realtime spectrum** | A separate, cheap FFT over whatever just went to the output device, with averaging and a decaying peak-hold trace. |
 | 📊 | **Measurements** | Integrated, short-term and momentary LUFS, loudness range and true peak (EBU R128). Clipping, DC offset, noise floor, stereo correlation, levels of each channel, the format and its tags, what a Broadcast Wave says of itself, and the file's own markers, on the views too. |
 | 🎛️ | **A real player** | Sample-accurate seeking, select and loop, volume, one channel on its own. Double-click, drag and drop, `Ctrl+O`, the command line, and the files opened last. |
-| 🎙️ | **The Studio** | Many tracks, each with its own effects. A spreadsheet becomes a session, with a marker for each line and its reference in it. Record, edit, mix, and export tracks and markers in any format. [More below](#-the-studio). |
+| 🎙️ | **The Studio** | Many tracks, each with its own effects. A spreadsheet becomes a session, with a track for each character and a marker for each line, its reference under it. Record, edit, mix, and export tracks and markers in any format. [More below](#-the-studio). |
 | 🪄 | **Effects** | Equaliser, pitch, drive, compressor, delay, reverb and more, with presets such as Orc, Guardian or Cave. Heard at once, saved to a new file. [More below](#-effects). |
 | 📸 | **Pictures** | The camera saves the view as a PNG with time, frequency and decibel axes. |
 | 🤖 | **Made for programs too** | `auriscope ctl` drives the open window; `auriscope-cli` does the analysis with no window at all, for one file or thousands. [More below](#-command-line). |
@@ -322,7 +322,7 @@ same way the window does, so a short span is as sharp as the window length allow
 
 ## 🎙️ The Studio
 
-![The Studio: effects on the left, markers and tracks in the middle, the script on the right](docs/record.png)
+![The Studio: effects on the left, the tracks with their markers in the middle](docs/record.png)
 
 Tracks, each with its effects, volume and pan, and a marker for every file. An agent can
 work in it while you look: everything in the window is a command too.
@@ -336,7 +336,7 @@ work in it while you look: everything in the window is a command too.
 
 - **Effects are the project's:** each track and each clip has its own, in the order you
   like, with switches and presets; you hear them as you turn them.
-- **References have a track** like any other, to compare with what is recorded.
+- **References are under the line** they belong to, to compare with what is recorded.
 - **Edit on the tracks:** drag the edges, the fades and the pieces; select, cut, split;
   shorten every pause in one go; undo.
 - **Export as a grid:** tick the channels, the master or any track, and the markers; each

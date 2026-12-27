@@ -26,7 +26,7 @@ pub fn inside(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
     let suite = &shell.suite;
     let s = shell.studio.read(cx);
     let project = s.project()?;
-    let name = project.script_track();
+    let name = project.script_name();
     window.set_window_title(&name);
     let of = project.markers.len();
     let kept = (0..of).filter(|i| project.clip_of(*i).is_some()).count();

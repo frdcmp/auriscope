@@ -2,7 +2,7 @@
 //! with their names and their sound, and what is being recorded.
 
 use auriscope::analysis::pyramid::Bin;
-use auriscope::project::{GAP, Rack, Track};
+use auriscope::project::{GAP, Track};
 use gpui_kit::{
     App, Bounds, ContentMask, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled,
     Window, canvas, fill, point, px,
@@ -13,14 +13,17 @@ use crate::model::View;
 use crate::studio::{BIN_SECS, Clip, Grip, Phase, RATE, Studio};
 use crate::views::{GUTTER, Lane, flat, frame_x, label, rect, times, x_frame};
 
-use crate::{text, theme};
+use crate::{keys, text, theme};
 
 pub const RULER: f32 = 28.0;
-/// How tall the track of the markers is, under it, always there and over the
-/// others: with a name and what it says, and with a reference to see.
-pub const FLAGS: (f32, f32) = (50.0, 104.0);
-/// Its first line, the names; what they say is under them.
-const FLAG_NAME: f32 = 20.0;
+/// The strip of a track's markers, over its clips.
+const FLAGS: f32 = 20.0;
+/// What its lines are to sound like, under them: a part of the track, between
+/// these two.
+const REFERS: (f32, f32, f32) = (0.28, 40.0, 72.0);
+/// How low a track with its references may be, and one with its markers.
+const REFERRED: f32 = 128.0;
+const FLAGGED: f32 = 60.0;
 /// Of a clip, over its sound.
 const NAME: f32 = 20.0;
 /// Between a lane's edge and its clips.
@@ -36,6 +39,45 @@ const LETTER: f32 = 6.8;
 /// How near to an edge is on it.
 const NEAR: f32 = 7.0;
 
+/// What is in a lane, each from its top on, and how tall. What there is no room
+/// for, or is not there, is not tall at all.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Parts {
+    pub flags: (f32, f32),
+    pub clips: (f32, f32),
+    pub refers: (f32, f32),
+}
+
+impl Parts {
+    fn new(high: f32, flags: bool, refers: bool) -> Self {
+        let of = |yes: bool, tall: f32| if yes { tall } else { 0.0 };
+        let above = of(flags && high >= FLAGGED, FLAGS);
+        let (part, low, most) = REFERS;
+        let under = (high * part).clamp(low, most);
+        let under = of(refers && high >= REFERRED, under);
+        Self {
+            flags: (0.0, above),
+            clips: (above + AIR, high - above - under - AIR * 2.0),
+            refers: (high - under, under),
+        }
+    }
+}
+
+/// Of a track.
+pub fn parts(s: &Studio, lane: usize, high: f32) -> Parts {
+    let flagged = s.project().is_some_and(|p| {
+        let track = p.tracks.get(lane).map(|t| t.name.as_str());
+        p.markers.iter().any(|m| Some(m.track.as_str()) == track)
+    });
+    Parts::new(high, flagged, refers(s, lane))
+}
+
+/// Its references are there to be seen.
+fn refers(s: &Studio, lane: usize) -> bool {
+    let track = s.project().and_then(|p| p.tracks.get(lane));
+    track.is_some_and(|t| !t.references_folded) && s.references.iter().any(|r| r.1.lane == lane)
+}
+
 /// Where each lane is, from the top of the first.
 pub struct Lanes {
     /// One more than there are lanes: the last is where they end.
@@ -46,12 +88,14 @@ pub struct Lanes {
 impl Lanes {
     /// In this much room. Those nobody gave a height to share it, as if all of
     /// them did: one that is pulled does not move the others' edges but down.
-    pub fn new(tracks: &[Track], room: f32) -> Self {
+    /// Those that have `more` in them take what they need.
+    pub fn new(tracks: &[Track], more: impl Fn(usize) -> bool, room: f32) -> Self {
         let room = room.max(1.0);
         let usual = (room / tracks.len().max(1) as f32).clamp(LANE.0, LANE.1);
         let mut edges = vec![0.0];
         let mut at = 0.0;
-        for t in tracks {
+        for (i, t) in tracks.iter().enumerate() {
+            let usual = if more(i) { usual.max(REFERRED) } else { usual };
             at += t.height.unwrap_or(usual);
             edges.push(at);
         }
@@ -87,32 +131,13 @@ impl Lanes {
 }
 
 pub fn lanes(s: &Studio, space: f32) -> Lanes {
-    Lanes::new(s.project().map_or(&[], |p| &p.tracks), space - over(s))
+    let tracks = s.project().map_or(&[][..], |p| &p.tracks);
+    Lanes::new(tracks, |i| refers(s, i), space - RULER)
 }
 
-/// How tall the track of the markers is.
-pub fn flags(s: &Studio) -> f32 {
-    let usual = match s.references.is_empty() {
-        true => FLAGS.0,
-        false => FLAGS.1,
-    };
-    s.project()
-        .and_then(|p| p.references.height)
-        .unwrap_or(usual)
-}
-
-/// What is over the lanes.
-fn over(s: &Studio) -> f32 {
-    RULER + flags(s)
-}
-
-/// From the top of the timeline to the names of the markers, and to a lane.
-pub fn flag_top() -> f32 {
-    RULER
-}
-
+/// From the top of the timeline to a lane.
 pub fn lane_top(s: &Studio, b: Bounds<Pixels>, lane: usize) -> f32 {
-    over(s) + lanes(s, f32::from(b.size.height)).top(lane) - s.scroll
+    RULER + lanes(s, f32::from(b.size.height)).top(lane) - s.scroll
 }
 
 /// From its left edge to a time, in pixels.
@@ -123,7 +148,7 @@ pub fn x_of(view: View, b: Bounds<Pixels>, t: f64) -> f32 {
 
 /// The track under the pointer.
 pub fn lane_at(s: &Studio, b: Bounds<Pixels>, y: Pixels) -> Option<usize> {
-    let down = f32::from(y - b.origin.y) - over(s);
+    let down = f32::from(y - b.origin.y) - RULER;
     let lanes = lanes(s, f32::from(b.size.height));
     (down >= 0.0).then(|| lanes.at(down + s.scroll))?
 }
@@ -137,16 +162,22 @@ pub enum Edge {
     Body(f64),
 }
 
-/// The marker under the pointer, on their strip.
+/// The marker under the pointer, on the strip of its track.
 pub fn flag_at(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<(usize, Edge)> {
-    let (x, y, w, _) = flat(b);
-    let (px_x, down) = (f32::from(at.x), f32::from(at.y) - y);
-    if !(RULER..over(s)).contains(&down) {
+    let lane = lane_at(s, b, at.y)?;
+    let (x, _, w, h) = flat(b);
+    let (from, tall) = parts(s, lane, lanes(s, h).high(lane)).flags;
+    let px_x = f32::from(at.x);
+    let down = f32::from(at.y - b.origin.y) - lane_top(s, b, lane);
+    if !(from..from + tall).contains(&down) {
         return None;
     }
+    let project = s.project()?;
     let place = |t: f64| frame_x(s.view, x, w - GUTTER, t * RATE);
-    let markers = &s.project()?.markers;
     let on = |(i, m): (usize, &auriscope::project::Marker)| {
+        if project.track(&m.track) != Some(lane) {
+            return None;
+        }
         let (from, to) = (place(m.start), place(m.end));
         // A narrow one can still be moved.
         let near = NEAR.min((to - from) / 4.0);
@@ -158,7 +189,7 @@ pub fn flag_at(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<(usiz
         };
         Some((i, edge))
     };
-    let hits = markers.iter().enumerate().filter_map(on);
+    let hits = project.markers.iter().enumerate().filter_map(on);
     hits.max_by_key(|(i, _)| (Some(*i) == s.mark, *i))
 }
 
@@ -175,8 +206,9 @@ struct Flag {
     current: bool,
     /// Nothing is recorded for it yet.
     empty: bool,
-    /// What it is to sound like.
+    /// What it is to sound like, and whether that is heard with the rest.
     reference: Vec<Drawn>,
+    heard: bool,
 }
 
 /// A clip, ready to be painted.
@@ -225,12 +257,9 @@ struct Landed {
 struct Scene {
     view: View,
     lanes: Lanes,
-    flags_high: f32,
+    parts: Vec<Parts>,
     scroll: f32,
-    /// None: that of the script.
-    track: Option<usize>,
-    /// Its references are heard with the others.
-    heard: bool,
+    track: usize,
     flags: Vec<Flag>,
     marks: Vec<Mark>,
     live: Option<Live>,
@@ -267,7 +296,12 @@ pub fn hold(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<(usize, 
     if px_x > x + w {
         return None;
     }
-    let down = px_y - (y + over(s) + lanes(s, h).top(track) - s.scroll) - AIR;
+    let lanes = lanes(s, h);
+    let (from, tall) = parts(s, track, lanes.high(track)).clips;
+    let down = px_y - (y + RULER + lanes.top(track) - s.scroll) - from;
+    if !(0.0..=tall).contains(&down) {
+        return None;
+    }
     let t = time_at(s.view, b, at.x);
     let on = |c: &Clip| -> Option<Hold> {
         let place = |t: f64| frame_x(s.view, x, w, c.place(t) * RATE);
@@ -375,7 +409,10 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     let place = |t: f64| frame_x(view, x, w, t * RATE);
     let seen = |from: f32, to: f32| to > x && from < x + w;
     let lanes = lanes(s, h);
-    let alone = project.references.solo || project.tracks.iter().any(|t| t.solo);
+    let parts = (0..lanes.len())
+        .map(|i| parts(s, i, lanes.high(i)))
+        .collect();
+    let alone = project.tracks.iter().any(|t| t.solo);
     let mark = |c: &Clip| {
         let (from, to) = (place(c.start()), place(c.end()));
         if !seen(from, to) {
@@ -425,7 +462,10 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
             to,
             bins: bins.collect(),
             recording,
-            name: sheet.map_or(text::NEW_CLIP.into(), |c| c.id().to_owned()),
+            name: match sheet {
+                Some(m) => short(m).to_owned(),
+                None => text::NEW_CLIP.into(),
+            },
         }
     });
     let landing = s.landing.as_ref().map_or(Vec::new(), |l| {
@@ -457,9 +497,10 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
         seen(from, to).then(|| Flag {
             empty,
             reference: reference(),
+            heard: project.hears_reference(i),
             from,
             to,
-            name: m.id().to_owned(),
+            name: short(m).to_owned(),
             says: match m.text.as_str() {
                 "" => format!("{:.1} s", m.end - m.start),
                 text => text.to_owned(),
@@ -482,16 +523,23 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
         flags,
         view,
         lanes,
-        flags_high: self::flags(s),
+        parts,
         scroll: s.scroll,
-        track: (s.rack != Rack::Script).then_some(s.track),
-        heard: project.hears_references(),
+        track: s.track,
         marks,
         live,
         landing,
         selection: s.selection.map(|(a, b)| (place(a), place(b))),
         head: place(s.head),
     })
+}
+
+/// Its name on its track, which need not be said again.
+fn short(m: &auriscope::project::Marker) -> &str {
+    let id = m.id();
+    let own = id.split_once('/');
+    own.filter(|(f, _)| f.eq_ignore_ascii_case(&m.track))
+        .map_or(id, |(_, name)| name)
 }
 
 /// Of the dot of a line of the script.
@@ -531,43 +579,50 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
             window.paint_quad(fill(rect(x, y, w + GUTTER, RULER), theme::panel()));
             let of = |y: f32, h: f32| rect(x, y, w + GUTTER, h);
             times(scene.view, RATE, of(y, RULER), true, window, cx);
-            window.paint_quad(fill(of(y + RULER, scene.flags_high), theme::card()));
-            for f in &scene.flags {
-                flag(
-                    f,
-                    scene.heard,
-                    (x, w),
-                    (y + RULER, scene.flags_high),
-                    window,
-                    cx,
-                );
-            }
-            let above = RULER + scene.flags_high;
+            let above = RULER;
             let area = of(y + above, (h - above).max(0.0));
             window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
                 times(scene.view, RATE, area, false, window, cx);
                 let top = |lane: usize| y + above + scene.lanes.top(lane) - scene.scroll;
                 let high = |lane: usize| scene.lanes.high(lane);
-                let inner = |lane: usize| (top(lane) + AIR, high(lane) - AIR * 2.0);
-                for lane in 0..scene.lanes.len() {
-                    if Some(lane) == scene.track {
+                let inner = |lane: usize| {
+                    let (from, tall) = scene.parts[lane].clips;
+                    (top(lane) + from, tall)
+                };
+                for (lane, parts) in scene.parts.iter().enumerate() {
+                    if lane == scene.track {
                         let all = of(top(lane), high(lane));
                         window.paint_quad(fill(all, theme::ink().opacity(0.025)));
                     }
+                    let (from, tall) = parts.flags;
+                    let all = of(top(lane) + from, tall);
+                    window.paint_quad(fill(all, theme::card()));
+                    let (from, tall) = parts.refers;
+                    let all = of(top(lane) + from, tall);
+                    window.paint_quad(fill(all, theme::card().opacity(0.6)));
                     let line = of(top(lane + 1) - 1.0, 1.0);
                     window.paint_quad(fill(line, theme::line()));
                 }
-                // On its own track: where it is to be recorded.
-                let now = scene.flags.iter().find(|f| f.current);
-                if let Some((f, lane)) = now.and_then(|f| Some((f, f.lane?))) {
-                    let all = bar(f.from, f.to, (x, w), top(lane), high(lane));
-                    window.paint_quad(fill(all, f.colour.opacity(0.10)));
-                }
-
-                // The chosen one is drawn as the place that is recorded next.
-                for f in scene.flags.iter().filter(|f| f.empty && !f.current) {
-                    if let Some(lane) = f.lane {
-                        waiting(f, (x, w), inner(lane), window, cx);
+                for f in &scene.flags {
+                    let Some(lane) = f.lane else { continue };
+                    let parts = scene.parts[lane];
+                    if f.current {
+                        // Where it is recorded.
+                        let all = bar(f.from, f.to, (x, w), top(lane), high(lane));
+                        window.paint_quad(fill(all, f.colour.opacity(0.10)));
+                    }
+                    let (from, tall) = parts.refers;
+                    if tall > 0.0 {
+                        reference(f, (x, w), (top(lane) + from, tall), window);
+                    }
+                    let (from, tall) = parts.flags;
+                    let named = tall > 0.0;
+                    if named {
+                        flag(f, (x, w), (top(lane) + from, tall), window, cx);
+                    }
+                    // The chosen one is drawn as the place that is recorded next.
+                    if f.empty && !f.current {
+                        waiting(f, !named, (x, w), inner(lane), window, cx);
                     }
                 }
                 for m in &scene.marks {
@@ -599,15 +654,9 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
     .size_full()
 }
 
-fn flag(
-    f: &Flag,
-    heard: bool,
-    lane: (f32, f32),
-    (y, h): (f32, f32),
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let all = bar(f.from + 0.5, f.to - 0.5, lane, y + 3.0, h - 6.0);
+/// The marker over what is recorded for it: its name, and what is said.
+fn flag(f: &Flag, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
+    let all = bar(f.from + 0.5, f.to - 0.5, lane, y + 1.5, h - 2.0);
     let back = f.colour.opacity(if f.current { 1.0 } else { 0.28 });
     window.paint_quad(fill(all, theme::card()).corner_radii(px(4.0)));
     window.paint_quad(fill(all, back).corner_radii(px(4.0)));
@@ -615,54 +664,60 @@ fn flag(
         true => theme::on_accent(),
         false => theme::ink(),
     };
-    let (l, top, wide, _) = flat(all);
-    let mut names = rect(l, top, wide, FLAG_NAME);
+    let (mut l, top, mut wide, tall) = flat(all);
     if let Some(status) = f.status.filter(|_| wide > 16.0) {
-        let mid = top + FLAG_NAME / 2.0;
+        let mid = top + tall / 2.0;
         if f.current {
             let around = rect(l + 4.0, mid - 4.5, 9.0, 9.0);
             window.paint_quad(fill(around, theme::back()).corner_radii(px(4.5)));
         }
         let dot = rect(l + 5.0, mid - 3.5, 7.0, 7.0);
         window.paint_quad(fill(dot, status).corner_radii(px(3.5)));
-        names = rect(l + 9.0, top, wide - 9.0, FLAG_NAME);
+        (l, wide) = (l + 9.0, wide - 9.0);
     }
-    name_tag(&f.name, ink, names, window, cx);
-    if h >= FLAGS.0 {
-        let says = rect(l, top + FLAG_NAME, wide, FLAG_NAME);
-        name_tag(&f.says, ink.opacity(0.75), says, window, cx);
+    name_tag(&f.name, ink, rect(l, top, wide, tall), window, cx);
+    let long = f.name.chars().count() as f32 * LETTER + 8.0;
+    if wide > long + LETTER * 4.0 {
+        let says = rect(l + long, top, wide - long, tall);
+        name_tag(&f.says, ink.opacity(0.65), says, window, cx);
     }
-    // As much of it as there is room for: the block is as long as the line.
-    let (top, tall) = (top + FLAG_NAME * 2.0, h - 6.0 - FLAG_NAME * 2.0 - AIR);
-    if tall < 8.0 {
-        return;
-    }
-    let (mid, half) = (top + tall / 2.0, tall / 2.0);
+}
+
+/// What a line is to sound like, fainter when it is not heard with the rest.
+fn reference(f: &Flag, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window) {
+    let much = if f.heard { 1.0 } else { 0.45 };
+    let (top, tall) = (y + AIR, h - AIR * 2.0);
+    let (mid, half) = (top + tall / 2.0, tall / 2.0 - 2.0);
     for p in &f.reference {
+        let all = bar(p.from, p.to, lane, top, tall);
+        window.paint_quad(fill(all, f.colour.opacity(0.10 * much)).corner_radii(px(4.0)));
         for (i, (min, max, _)) in p.bins.iter().enumerate() {
-            let at = p.at + i as f32;
-            if at >= f.to - 2.0 {
-                break;
-            }
             let (up, down) = (max.min(1.0) * half, min.max(-1.0) * half);
-            let all = rect(at, mid - up, 1.0, (up - down).max(1.0));
-            // Fainter when they are muted, like any clip.
-            let much = if heard { 0.85 } else { 0.4 };
-            window.paint_quad(fill(all, ink.opacity(much)));
+            let all = rect(p.at + i as f32, mid - up, 1.0, (up - down).max(1.0));
+            window.paint_quad(fill(all, theme::soft().opacity(0.8 * much)));
         }
     }
 }
 
-/// Where a line will be, on its track.
-fn waiting(f: &Flag, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
+/// Where a line will be, on its track; with its name when nothing else says it.
+fn waiting(
+    f: &Flag,
+    named: bool,
+    lane: (f32, f32),
+    (y, h): (f32, f32),
+    window: &mut Window,
+    cx: &mut App,
+) {
     let all = bar(f.from, f.to, lane, y, h);
     // Over another that is there as well, not mixed with it.
     window.paint_quad(fill(all, theme::back()).corner_radii(px(5.0)));
     window.paint_quad(fill(all, f.colour.opacity(0.05)).corner_radii(px(5.0)));
     let edge = gpui_kit::outline(all, f.colour.opacity(0.4), gpui_kit::BorderStyle::Dashed);
     window.paint_quad(edge.corner_radii(px(5.0)));
-    let name = bar(f.from, f.to, lane, y, NAME);
-    name_tag(&f.name, theme::dim(), name, window, cx);
+    if named {
+        let name = bar(f.from, f.to, lane, y, NAME);
+        name_tag(&f.name, theme::dim(), name, window, cx);
+    }
 }
 
 fn clip(m: &Mark, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
@@ -792,7 +847,8 @@ fn live(l: &Live, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx:
         let all = bar(l.from, l.to, lane, y, h);
         let edge = gpui_kit::outline(all, theme::dim(), gpui_kit::BorderStyle::Dashed);
         window.paint_quad(edge.corner_radii(px(5.0)));
-        name_tag(&l.name, theme::soft(), head, window, cx);
+        let says = keys::first("record").map(|k| text::records_here(&k));
+        name_tag(&says.unwrap_or_default(), theme::soft(), head, window, cx);
     }
 }
 
@@ -801,15 +857,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_low_lane_keeps_its_clips_first() {
+        let tall = |high, flags, refers| {
+            let p = Parts::new(high, flags, refers);
+            (p.flags.1, p.clips.1, p.refers.1)
+        };
+        assert_eq!(tall(200.0, true, true), (20.0, 118.0, 56.0));
+        assert_eq!(tall(200.0, false, false), (0.0, 194.0, 0.0));
+        assert_eq!(tall(100.0, true, true), (20.0, 74.0, 0.0));
+        assert_eq!(tall(34.0, true, true), (0.0, 28.0, 0.0));
+    }
+
+    #[test]
     fn each_lane_is_as_tall_as_it_was_made() {
         let mut p = auriscope::project::Project::default();
         for name in ["a", "b", "c"] {
             p.add_track(name).unwrap();
         }
-        let usual = Lanes::new(&p.tracks, 450.0);
+        let usual = Lanes::new(&p.tracks, |_| false, 450.0);
         assert_eq!((usual.len(), usual.high(1), usual.over()), (3, 150.0, 0.0));
         p.tracks[1].height = Some(400.0);
-        let l = Lanes::new(&p.tracks, 450.0);
+        let l = Lanes::new(&p.tracks, |_| false, 450.0);
         // The one above stays, the one under goes down.
         assert_eq!([l.top(0), l.top(1), l.top(2)], [0.0, 150.0, 550.0]);
         assert_eq!([l.high(0), l.high(1), l.high(2)], [150.0, 400.0, 150.0]);

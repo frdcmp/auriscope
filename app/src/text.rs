@@ -243,7 +243,6 @@ pub fn effects_there(of: usize) -> String {
 pub const TRACK: &str = "Track";
 pub const TRACKS: &str = "Tracks";
 pub const CLIP: &str = "Clip";
-pub const ADD: &str = "+";
 pub const REMOVE_TRACK: &str = "Remove the track and its clips";
 pub const MUTE_TRACK: &str = "Mute";
 pub const SOLO: &str = "Solo: only this one is heard";
@@ -300,14 +299,6 @@ pub const FOLDER: &str = "Folder";
 pub const CHOOSE: &str = "Choose…";
 
 pub const NEW_RATE: &str = "Sample rate of a new project";
-/// On the track of the script.
-pub fn markers(n: usize) -> String {
-    match n {
-        1 => "1 marker".into(),
-        n => format!("{n} markers"),
-    }
-}
-
 pub const RATE_HINT: &str = "Sample rate of the project. The recordings stay as they are";
 
 /// 44100 is `44.1 kHz`.
@@ -383,8 +374,32 @@ pub fn or_open(key: &str) -> String {
     format!("or open one with {key}")
 }
 pub const TRACK_EDGE: &str = "Drag: taller or lower. Ctrl: all of them. Twice: as at first";
-pub const ONLY_TRACKS: &str = "only a track can have clips on it";
 
 pub fn refers(secs: f64) -> String {
     format!("reference {secs:.1} s")
+}
+pub const REFERENCE: &str = "Reference";
+pub const HEAR_REFERENCES: &str = "Hear the references of this track with the rest";
+pub const SHOW_REFERENCES: &str = "Show what its lines are to sound like, or fold it away";
+pub const MONO: &str = "Mono: it records one channel. Press for stereo";
+pub const STEREO: &str = "Stereo: it records two channels. Press for mono";
+pub const ADD_MONO: &str = "Audio track, mono";
+pub const ADD_STEREO: &str = "Audio track, stereo";
+pub const ADD_SCRIPT: &str = "Lines from a script…";
+pub const SCRIPT: &str = "Script";
+pub const ADD_KIND: &str = "Add a track, or the lines of a script";
+
+pub fn lines_added(n: usize) -> String {
+    match n {
+        1 => "1 line added".into(),
+        n => format!("{n} lines added"),
+    }
+}
+
+pub fn heard_as_one(track: &str) -> String {
+    format!("{track} is mono: the two channels are heard as one")
+}
+
+pub fn records_here(key: &str) -> String {
+    format!("{key} records here")
 }

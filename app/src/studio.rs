@@ -21,8 +21,8 @@ use auriscope::edit::{Edit, MAX_GAIN, MIN_GAIN, SHORTEST, STRIP_STEP};
 use auriscope::export::{self, Made, Progress};
 use auriscope::mix::{Desk, Heard, Program, Ready, Recipe};
 use auriscope::project::{
-    self, Changed, Clip as Sheet, EXTENSION, GAP, HEIGHT, MASTER, Marker, Project, Rack, SCRIPT,
-    Session, Start, Track, VOLUME, not_on_master,
+    self, Changed, Clip as Sheet, EXTENSION, GAP, HEIGHT, MASTER, Marker, Project, Rack, Session,
+    Start, Track, VOLUME, not_on_master,
 };
 use auriscope::take::{Measure, voice_channel};
 use auriscope::{effects, sheet};
@@ -106,15 +106,6 @@ impl Clip {
     pub fn within(&self, t: f64) -> f64 {
         self.edit.start() + (t - self.at) / self.times
     }
-}
-
-/// What has a volume.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Strip {
-    Track(usize),
-    /// The references.
-    Script,
-    Master,
 }
 
 /// Where files that are dragged in would go.
@@ -257,7 +248,7 @@ pub struct Studio {
     dirty: Option<Instant>,
     /// Counts what is opened, so that an answer that comes late is noticed.
     opened: u64,
-    stamp: Option<(SystemTime, Option<SystemTime>)>,
+    stamp: Option<Stamp>,
     watched: Instant,
     exporting: Option<Exporting>,
     pub busy: Option<&'static str>,
@@ -486,10 +477,7 @@ impl Studio {
                 let c = p.clips.get(*i)?;
                 (&c.preset, c.effects_on, &c.effects)
             }
-            Rack::Script => {
-                let t = &p.references;
-                (&t.preset, t.effects_on, &t.effects)
-            }
+
             Rack::Master => (&p.master.preset, p.master.effects_on, &p.master.effects),
         })
     }
@@ -499,7 +487,7 @@ impl Studio {
         let i = match self.rack {
             Rack::Track => self.track,
             Rack::Clip => self.cur.unwrap_or(usize::MAX),
-            Rack::Script | Rack::Master => 0,
+            Rack::Master => 0,
         };
         (self.rack.clone(), i)
     }
@@ -509,7 +497,7 @@ impl Studio {
         Some(match whose {
             Whose::Track(name) => (Rack::Track, p.track(name)?),
             Whose::Clip(name) => (Rack::Clip, p.clip(name)?),
-            Whose::Script => (Rack::Script, 0),
+
             Whose::Master => (Rack::Master, 0),
         })
     }
@@ -519,7 +507,7 @@ impl Studio {
         Some(match rack {
             Rack::Track => Whose::Track(p.tracks.get(*i)?.name.clone()),
             Rack::Clip => Whose::Clip(p.clips.get(*i)?.name.clone()),
-            Rack::Script => Whose::Script,
+
             Rack::Master => Whose::Master,
         })
     }
@@ -877,10 +865,11 @@ impl Studio {
         let was = std::mem::replace(&mut s.project, then);
         // How it is seen and exported is not a change of the sound.
         s.project.export = was.export.clone();
-        s.project.references.height = was.references.height;
+
         for t in &mut s.project.tracks {
             if let Some(i) = was.track(&t.name) {
                 t.height = was.tracks[i].height;
+                t.references_folded = was.tracks[i].references_folded;
             }
         }
         to.push(was);
@@ -958,9 +947,9 @@ impl Studio {
                 let clip = Clip {
                     // As in the project that has them: after its own.
                     of: project.clips.len() + k,
-                    lane: project.tracks.len(),
+                    lane: project.track(&project.markers[marker].track).unwrap_or(0),
                     at: c.start,
-                    times: effects::times(project.references.chain()),
+                    times: 1.0,
                     edit: take.edit(),
                     sound: sound.clone(),
                 };
@@ -1254,58 +1243,48 @@ impl Studio {
         Ok(())
     }
 
-    /// `carry`: what is under it goes along.
+    /// `carry`: what is under it goes along. `lane`: to this track.
     pub fn place_marker(
         &mut self,
         key: &str,
         marker: usize,
         (a, b): (f64, f64),
         carry: bool,
+        lane: Option<usize>,
     ) -> Result<(), String> {
         let a = a.max(0.0);
         if b - a < SHORTEST {
             return Err(text::NOTHING_LEFT.into());
         }
         self.change(key, |s| {
-            s.project.place_marker(marker, a, b, carry);
+            let track = lane.map(|l| s.project.tracks[l].name.clone());
+            s.project
+                .place_marker(marker, (a, b), carry, track.as_deref());
             Ok(())
-        })
+        })?;
+        self.track = lane.unwrap_or(self.track);
+        Ok(())
     }
 
     // ---- tracks ----------------------------------------------------------------
 
-    fn whose(&self, track: Option<&str>) -> Result<Strip, String> {
+    /// `None`: the master.
+    fn whose(&self, track: Option<&str>) -> Result<Option<usize>, String> {
         let project = self.project().ok_or(text::NOTHING_OPEN)?;
         match track {
-            None if self.rack == Rack::Script => Ok(Strip::Script),
-            None => Ok(Strip::Track(self.track)),
-            Some(t) if t.eq_ignore_ascii_case(MASTER) => Ok(Strip::Master),
-            Some(t) if t.eq_ignore_ascii_case(SCRIPT) => Ok(Strip::Script),
+            None => Ok(Some(self.track)),
+            Some(t) if t.eq_ignore_ascii_case(MASTER) => Ok(None),
             Some(t) => project
                 .track(t)
                 .or_else(|| t.parse::<usize>().ok()?.checked_sub(1))
                 .filter(|i| *i < project.tracks.len())
-                .map(Strip::Track)
+                .map(Some)
                 .ok_or_else(|| format!("no track is called “{t}”")),
         }
     }
 
-    /// One that has clips of the person's on it.
     fn lane(&self, track: Option<&str>) -> Result<usize, String> {
-        match self.whose(track)? {
-            Strip::Track(i) => Ok(i),
-            // Nobody asked for it: the last one that was chosen.
-            Strip::Script if track.is_none() => Ok(self.track),
-            _ => Err(text::ONLY_TRACKS.into()),
-        }
-    }
-
-    /// The track that is chosen, that of the script as well.
-    pub fn strip_now(&self) -> Option<&Track> {
-        match self.rack {
-            Rack::Script => self.project().map(|p| &p.references),
-            _ => self.track_now(),
-        }
+        self.whose(track)?.ok_or_else(|| text::NOT_MASTER.into())
     }
 
     fn on_track(
@@ -1317,9 +1296,8 @@ impl Studio {
         let whose = self.whose(track)?;
         self.change(&format!("{what} {whose:?}"), |s| {
             how(match whose {
-                Strip::Track(i) => &mut s.project.tracks[i],
-                Strip::Script => &mut s.project.references,
-                Strip::Master => &mut s.project.master,
+                Some(i) => &mut s.project.tracks[i],
+                None => &mut s.project.master,
             });
             Ok(())
         })
@@ -1327,10 +1305,7 @@ impl Studio {
 
     /// Only a track can be alone, or silent; the master has its volume.
     fn not_master(&self, track: Option<&str>) -> Result<(), String> {
-        match self.whose(track)? {
-            Strip::Master => Err(text::NOT_MASTER.into()),
-            _ => Ok(()),
-        }
+        self.lane(track).map(drop)
     }
 
     /// A command about effects, for the list at a place.
@@ -1548,16 +1523,23 @@ impl Studio {
         true
     }
 
-    /// The channel the person chose, or the one the voice is in.
-    fn heard(&mut self) -> Option<(Vec<f32>, u32)> {
+    /// The channel the person chose, or the one the voice is in; on a track of
+    /// two channels, both: from the one that was chosen on.
+    fn heard(&mut self, stereo: bool) -> Option<(Vec<Vec<f32>>, u32)> {
         let mic = self.mic.as_ref().ok()?;
         let heard = std::mem::take(&mut self.buffer);
         let channels = mic.channels;
-        let one = match self.prefs.channel.filter(|c| *c < channels) {
-            Some(c) => heard.iter().skip(c).step_by(channels).copied().collect(),
-            None => voice_channel(&heard, channels),
+        let of = |c: usize| heard.iter().skip(c).step_by(channels).copied().collect();
+        let chosen = self.prefs.channel.filter(|c| *c < channels);
+        let sound = match chosen {
+            _ if stereo && channels > 1 => {
+                let first = chosen.unwrap_or(0).min(channels - 2);
+                vec![of(first), of(first + 1)]
+            }
+            Some(c) => vec![of(c)],
+            None => vec![voice_channel(&heard, channels)],
         };
-        Some((one, mic.sample_rate))
+        Some((sound, mic.sample_rate))
     }
 
     fn finish(&mut self) {
@@ -1576,7 +1558,10 @@ impl Studio {
             all.sort_by(f64::total_cmp);
             all.get(all.len() / 2).copied()
         });
-        if let Some((samples, rate)) = self.heard()
+        let stereo = self
+            .room
+            .and_then(|r| Some(self.project()?.tracks.get(r.lane)?.stereo));
+        if let Some((samples, rate)) = self.heard(stereo.unwrap_or(false))
             && let Err(e) = self.take_in(samples, rate, first)
         {
             self.error = Some(e);
@@ -1585,7 +1570,12 @@ impl Studio {
 
     /// A new take on the track, all of it. `first`: where its first sample
     /// goes, when it was said to other tracks.
-    fn take_in(&mut self, samples: Vec<f32>, hz: u32, first: Option<f64>) -> Result<(), String> {
+    fn take_in(
+        &mut self,
+        samples: Vec<Vec<f32>>,
+        hz: u32,
+        first: Option<f64>,
+    ) -> Result<(), String> {
         self.live.clear();
         let Some(room) = self.room.take().or_else(|| self.room_for(false)) else {
             return Ok(());
@@ -1616,7 +1606,7 @@ impl Studio {
             }
             Ok((of, file))
         })?;
-        let sound = Sound::new(sound(vec![samples], hz));
+        let sound = Sound::new(sound(samples, hz));
         self.sounds.insert(file, sound);
         self.choose(of, 0);
         if let Some((a, b)) = self.clip().map(|c| (c.start(), c.end())) {
@@ -1914,8 +1904,8 @@ impl Studio {
                 self.phase = Phase::Idle;
                 self.live.clear();
                 self.rest.clear();
-                if let Some((samples, rate)) = self.heard().filter(|h| !h.0.is_empty()) {
-                    let made = Engine::new(sound(vec![samples], rate));
+                if let Some((samples, rate)) = self.heard(false).filter(|h| !h.0[0].is_empty()) {
+                    let made = Engine::new(sound(samples, rate));
                     if let Ok(e) = made.map_err(|e| self.error = Some(said(e))) {
                         e.shared.set_gain(self.gain());
                         e.play();
@@ -1976,7 +1966,7 @@ impl Studio {
         let Some(now) = self.session.as_ref().and_then(stamp) else {
             return;
         };
-        if self.stamp != Some(now) {
+        if self.stamp.as_ref() != Some(&now) {
             self.stamp = Some(now);
             self.reload(cx);
         }
@@ -1984,26 +1974,17 @@ impl Studio {
 
     // ---- how tall the tracks are -------------------------------------------------------
 
-    pub fn set_script_height(&mut self, to: Option<f32>) {
-        let Some(s) = &mut self.session else { return };
-        s.project.references.height = to.map(|h| h.round().clamp(HEIGHT.0, HEIGHT.1 / 2.0));
-        self.dirty = Some(Instant::now());
-        self.scroll = self.scroll.clamp(0.0, lanes(self, self.space.get()).over());
-    }
-
     /// Where the project ends, with all that is heard of it.
     fn heard_end(&self) -> f64 {
         let own = self.project().map_or(0.0, Project::end);
-        let refers = self.references.iter().map(|r| r.1.end());
-        match self.project().is_some_and(Project::hears_references) {
-            true => refers.fold(own, f64::max),
-            false => own,
-        }
+        let Some(p) = self.project() else { return 0.0 };
+        let heard = self.references.iter().filter(|r| p.hears_reference(r.0));
+        heard.map(|r| r.1.end()).fold(own, f64::max)
     }
 
     /// Another track is chosen: it is the one whose effects are seen.
-    pub fn off_script(&mut self) {
-        if matches!(self.rack, Rack::Script | Rack::Master) {
+    pub fn off_master(&mut self) {
+        if self.rack == Rack::Master {
             self.rack = Rack::Track;
         }
     }
@@ -2189,17 +2170,18 @@ impl Studio {
             Import { path, track, at } => self.import(&path, track.as_deref(), at)?,
 
             self::Command::Track { which } => match self.whose(Some(&which))? {
-                Strip::Master => self.rack = self::Rack::Master,
-                Strip::Script => self.rack = self::Rack::Script,
-                Strip::Track(i) => {
+                None => self.rack = self::Rack::Master,
+                Some(i) => {
                     self.track = i;
-                    self.off_script();
+                    self.off_master();
                 }
             },
-            AddTrack { name } => {
+            AddTrack { name, stereo } => {
                 self.track = self.change("", |s| {
                     let name = name.unwrap_or_else(|| s.project.free_track_name());
-                    s.project.add_track(&name)
+                    let new = s.project.add_track(&name)?;
+                    s.project.tracks[new].stereo = stereo;
+                    Ok(new)
                 })?;
                 self.rack = self::Rack::Track;
             }
@@ -2211,12 +2193,21 @@ impl Studio {
                     self.windows_go(&was, &now);
                 }
             }
-            RenameScript { name } => {
-                let name = name.unwrap_or_default();
-                self.change("", |s| {
-                    s.project.rename_script_track(&name);
-                    Ok(())
-                })?;
+            TrackStereo { on, track } => {
+                self.not_master(track.as_deref())?;
+                self.on_track("stereo", track.as_deref(), |t| t.stereo = on)?;
+            }
+            HearReferences { on, track } => {
+                self.not_master(track.as_deref())?;
+                self.on_track("hear", track.as_deref(), |t| t.hear_references = on)?;
+            }
+            ShowReferences { on, track } => {
+                let of = self.lane(track.as_deref())?;
+                // As with the height: Undo leaves it as it is.
+                if let Some(s) = &mut self.session {
+                    s.project.tracks[of].references_folded = !on;
+                }
+                self.dirty = Some(Instant::now());
             }
             RemoveTrack => {
                 let track = self.track;
@@ -2256,12 +2247,8 @@ impl Studio {
                 self.on_track("effects", track.as_deref(), |t| t.effects_on = on)?;
             }
             TrackHeight { to, track, all } => {
-                match self.whose(track.as_deref().filter(|_| !all))? {
-                    _ if all => self.set_heights(|_, _| Some(to)),
-                    Strip::Track(w) => self.set_heights(|i, _| (i == w).then_some(to)),
-                    Strip::Script => self.set_script_height(to),
-                    Strip::Master => return Err(text::NOT_MASTER.into()),
-                }
+                let which = self.lane(track.as_deref().filter(|_| !all))?;
+                self.set_heights(|i, _| (all || i == which).then_some(to));
             }
 
             TracksTaller { by } => self.set_heights(|_, h| Some(Some(h * by.max(0.01)))),
@@ -2363,7 +2350,14 @@ impl Studio {
             }
             PlaceMarker { from, to, carry } => {
                 let mark = self.mark.ok_or(text::NO_MARKER)?;
-                self.place_marker("", mark, (from, to), carry)?;
+                self.place_marker("", mark, (from, to), carry, None)?;
+            }
+            MoveMarker { track } => {
+                let mark = self.mark.ok_or(text::NO_MARKER)?;
+                let to = self.lane(Some(&track))?;
+                let m = self.marker().ok_or(text::NO_MARKER)?;
+                let there = (m.start, m.end);
+                self.place_marker("", mark, there, true, Some(to))?;
             }
             RemoveMarker => {
                 let mark = self.mark.ok_or(text::NO_MARKER)?;
@@ -2542,6 +2536,13 @@ impl Studio {
     }
 
     fn import(&mut self, path: &Path, track: Option<&str>, at: Option<f64>) -> Result<(), String> {
+        if sheet::is_sheet(path) {
+            let many = self.change("", |s| s.add_script(path))?;
+            self.need_sounds();
+            self.arrange();
+            self.say(text::lines_added(many));
+            return Ok(());
+        }
         let lane = self.lane(track)?;
         let at = at.unwrap_or(self.head).max(0.0);
         let new = self.change("", |s| {
@@ -2551,6 +2552,13 @@ impl Studio {
         self.need_sounds();
         self.arrange();
         self.choose(new, 0);
+        let mono = self.track_now().filter(|t| !t.stereo);
+        let two = self
+            .clip()
+            .is_some_and(|c| c.sound.audio.channels.len() > 1);
+        if let Some(name) = mono.filter(|_| two).map(|t| t.name.clone()) {
+            self.say(text::heard_as_one(&name));
+        }
         Ok(())
     }
 
@@ -2565,8 +2573,7 @@ impl Studio {
         let (markers, clips) = p.report();
         Some(StudioState {
             project: s.file.clone(),
-            script: s.sheet.clone(),
-            script_track: p.script_track(),
+            scripts: s.sheets(),
             saved: self.dirty.is_none(),
             marker: self.marker().map(|m| m.file.clone()),
             clip: self.sheet().map(|c| c.name.clone()),
@@ -2599,7 +2606,6 @@ impl Studio {
             busy: self.busy.map(Into::into),
             error: self.error.clone().or(self.trouble.clone()),
             master: p.master.clone(),
-            references: p.references.clone(),
             tracks: p.tracks.clone(),
             presets: p.presets.iter().map(|p| p.name.clone()).collect(),
             markers,
@@ -2621,12 +2627,14 @@ fn edges(c: &[f32]) -> (f32, f32) {
         .fold((0.0f32, 0.0f32), |(a, b), s| (a.min(*s), b.max(*s)))
 }
 
-/// When the project and its spreadsheet were saved.
-fn stamp(session: &Session) -> Option<(SystemTime, Option<SystemTime>)> {
+/// When the project and its spreadsheets were saved.
+type Stamp = (SystemTime, Vec<Option<SystemTime>>);
+
+fn stamp(session: &Session) -> Option<Stamp> {
     let saved = |p: &Path| std::fs::metadata(p).ok()?.modified().ok();
     Some((
         saved(&session.file)?,
-        session.sheet.as_deref().and_then(saved),
+        session.sheets().iter().map(|s| saved(s)).collect(),
     ))
 }
 
@@ -2665,7 +2673,7 @@ mod tests {
         };
         (s.session, s.sounds) = (Some(session), sounds);
         s.arrange();
-        if s.project().is_some_and(|p| p.script.is_some()) {
+        if s.project().is_some_and(|p| !p.scripts.is_empty()) {
             s.go(0);
         }
         (dir, s)
@@ -2679,19 +2687,19 @@ mod tests {
         );
         assert!(s.clips.is_empty());
         assert_eq!(s.room.unwrap().long, 2.0, "room for the longest");
-        s.take_in(voice(3.0), HZ, None).unwrap();
+        s.take_in(vec![voice(3.0)], HZ, None).unwrap();
         let long = |s: &Studio, i: usize| s.clips[i].end() - s.clips[i].start();
         // All of it, as it came.
         assert!((long(&s, 0) - 3.0).abs() < 1e-6);
         assert_eq!(s.clips[0].start(), 0.0);
         assert_eq!(s.mark, Some(0), "and nothing goes on by itself");
         s.go(1);
-        s.take_in(voice(2.0), HZ, None).unwrap();
+        s.take_in(vec![voice(2.0)], HZ, None).unwrap();
         assert!((s.clips[1].start() - s.clips[0].end() - GAP).abs() < 1e-6);
 
         // Doing the first again, longer, moves the second along.
         s.go(0);
-        s.take_in(voice(5.0), HZ, None).unwrap();
+        s.take_in(vec![voice(5.0)], HZ, None).unwrap();
         assert!((s.clips[1].start() - s.clips[0].end() - GAP).abs() < 1e-6);
         assert_eq!(s.sheet().unwrap().take, Some(2));
 
@@ -2718,7 +2726,7 @@ mod tests {
     #[test]
     fn without_a_script_clips_are_free() {
         let (dir, mut s) = studio("free", "");
-        s.take_in(voice(4.0), HZ, None).unwrap();
+        s.take_in(vec![voice(4.0)], HZ, None).unwrap();
         let mine = s.marker().unwrap();
         assert_eq!(mine.file, "rec_1.wav");
         s.head = 1.0;
@@ -2731,12 +2739,12 @@ mod tests {
         assert!(s.room_for(false).unwrap().at > s.clips[1].end());
         let two = s.change("", |s| s.project.add_track("Two")).unwrap();
         s.track = two;
-        s.take_in(voice(3.0), HZ, Some(2.0)).unwrap();
+        s.take_in(vec![voice(3.0)], HZ, Some(2.0)).unwrap();
         let c = s.clip().unwrap();
         assert!((c.start() - 2.0).abs() < 1e-6 && c.lane == 1);
         // What came before the place it was asked at is cut away.
         s.head = 9.0;
-        s.take_in(voice(2.0), HZ, Some(8.9)).unwrap();
+        s.take_in(vec![voice(2.0)], HZ, Some(8.9)).unwrap();
         let c = s.clip().unwrap();
         assert!((c.start() - 9.0).abs() < 1e-6 && (c.end() - 10.9).abs() < 1e-6);
         s.step(true).unwrap();
@@ -2815,7 +2823,7 @@ mod tests {
         let (dir, mut s) = studio("copies", "File,Text\nORC/a,One\n");
         assert_eq!(s.copy(false), Err(text::NO_RECORDING.into()));
         assert_eq!(s.paste(), Err(text::NOTHING_COPIED.into()));
-        s.take_in(voice(2.0), 48_000, None).unwrap();
+        s.take_in(vec![voice(2.0)], 48_000, None).unwrap();
         let (a, b) = s.clip().map(|c| (c.start(), c.end())).unwrap();
         // Half of it, and silence in its place.
         s.selection = Some((a, a + (b - a) / 2.0));

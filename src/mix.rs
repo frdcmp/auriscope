@@ -37,6 +37,8 @@ pub struct Recipe {
     edit: Edit,
     chain: Vec<Effect>,
     rate: u32,
+    /// On a track of one channel, all of it is in one.
+    mono: bool,
 }
 
 impl Recipe {
@@ -56,11 +58,18 @@ impl Recipe {
             edit,
             chain: chain.filter(on).cloned().collect(),
             rate: project.sample_rate,
+            mono: project.track_of(clip).is_some_and(|t| !t.stereo),
         })
     }
 
     pub fn make(&self, audio: &DecodedAudio) -> Result<Vec<Vec<f32>>> {
-        let cut = self.edit.render(&audio.channels, audio.sample_rate());
+        let mut cut = self.edit.render(&audio.channels, audio.sample_rate());
+        if self.mono && cut.len() > 1 {
+            let by = 1.0 / cut.len() as f32;
+            let frames = 0..cut[0].len();
+            let one = frames.map(|i| cut.iter().map(|ch| ch[i]).sum::<f32>() * by);
+            cut = vec![one.collect()];
+        }
         let cut = at_rate(&cut, audio.sample_rate(), self.rate)?;
         effects::apply(&self.chain, cut, self.rate)
     }

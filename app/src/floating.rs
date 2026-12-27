@@ -295,7 +295,6 @@ fn inside(
     let e = shell.effect(&at, cx)?;
     let project = shell.studio.read(cx).project()?;
     let rate = f64::from(project.sample_rate);
-    let script_name = project.script_track();
     let (name, colour) = match &f.whose {
         Whose::Track(name) => {
             let t = project.track(name)?;
@@ -305,7 +304,6 @@ fn inside(
             let of = project.track_of(project.clip(name)?);
             (name.as_str(), track::colour(of))
         }
-        Whose::Script => (script_name.as_str(), theme::ink()),
         Whose::Master => (auriscope::project::MASTER, theme::accent()),
     };
     window.set_window_title(&format!("{} — {name}", e.kind.label));

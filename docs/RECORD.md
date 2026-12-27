@@ -1,15 +1,15 @@
 # The Studio: recording, editing and mixing
 
-The Studio is a multitrack editor: tracks, each with its own effects, and **markers**. A
-marker is a stretch of the timeline with the name of a file, and exporting makes those files
-out of the tracks you choose. Everything in it can be done by a person and, at the same
-time, by a program: an agent sets the session up, plays, records, puts effects and exports in
-the window the person is looking at.
+The Studio is a multitrack editor: audio tracks, of one channel or two, each with its own
+effects and its own **markers**. A marker is a stretch of a track with the name of a file: a
+block to record in, and what an export makes a file of. Everything in it can be done by a
+person and, at the same time, by a program: an agent sets the session up, plays, records, puts
+effects and exports in the window the person is looking at.
 
-A script, in Excel or CSV, makes a session by itself: a track for each folder, a marker for
-each line, with its reference in it. **How** the lines are recorded, in what order, what is
-done again, is not Auriscope's business: it is the person's, or the agent's
-that leads them.
+A script, in Excel or CSV, makes a session by itself: a track for each folder, that is for
+each character, and on it a marker for each line, with its reference under it. **How** the
+lines are recorded, in what order, what is done again, is not Auriscope's business: it is the
+person's, or the agent's that leads them.
 
 ```bash
 auriscope LINES.xlsx                       # the Studio, on a script
@@ -49,11 +49,15 @@ with the same name beside it, made the first time:
 
 - each line is a marker, on the track named as its folder: `ORC/Fight_1.wav` is recorded on
   the track *ORC*. Move it to another track and it stays there;
-- a reference is its line's: it is drawn in the block, in the script's track, and goes where
-  the line goes. **Shift+R** plays it (`ctl play_clip Reference/ORC/Fight_1`). The
-  script's track is an audio track like the others, with mute, solo, volume and effects, and
-  what it sounds like is the references. It starts muted: unmute it (`ctl mute_track off
-  script`) to hear them along with the rest. Then they are in the mix that is exported too.
+- a reference goes with its line. It is seen under the clips of the track, where the line is,
+  and **Shift+R** plays it (`ctl play_clip Reference/ORC/Fight_1`). It is muted at first: the
+  **M** beside it (`ctl hear_references on [TRACK]`) lets it be heard with the rest, and then
+  it is in the mix that is exported too. The track's effects and volume don't touch it. The
+  ear by the track's name folds it away (`ctl show_references off`).
+
+**More than one script** can be in a project: *Lines from a script…*, under the **+** of the
+tracks, or `ctl import MORE.xlsx`. Its lines come after all there is, and a character that has
+a track already goes on that one.
 
 Save the spreadsheet while the Studio is open and the markers follow: a new row appears, a
 changed text is changed, a removed row takes its marker away, unless something was
@@ -79,10 +83,9 @@ the window open too, which follows at once, and Undo goes back to how it was. A 
 said by name, by the window and by `project check`.
 
 ```toml
-format = 2
+format = 3
 sample_rate = 48000
-script = "../Orc voices.xlsx"   # left out: no script
-script_track = "Orcs, day 2"    # the name of its track; left out: the script's
+scripts = ["../Orc voices.xlsx"]   # left out: no script
 ripple = true                   # what gets longer moves what comes after
 
 [master]                        # volume_db, pan, [[master.effect]]
@@ -97,6 +100,8 @@ semitones = -5
 [[track]]
 name = "Orc"
 colour = "#62d08c"
+stereo = false                  # one channel; true: two
+hear_references = false         # with the rest
 volume_db = -1.5                # -60 to 12
 pan = 0.0                       # -1 left, 1 right
 mute = false
@@ -134,7 +139,7 @@ end = 13.76
 track = "Orc"                   # where it is recorded
 ```
 
-Of a line of the script the marker also has `line` (its name there), `text`, `direction`,
+Of a line of a script the marker also has `script`, `line` (its name there), `text`, `direction`,
 `min_secs` and `max_secs`: they are copied from the spreadsheet, so change them there. `file` is yours:
 rename it and the line is still the same line.
 
@@ -176,12 +181,20 @@ anywhere, on another screen too, and open as many as you want. It stays for its 
 master, whatever is chosen in the Studio.
 
 In the middle the tracks. Drag the lower edge of one, by its name, to make it taller or lower;
-with Ctrl all of them go with it, and twice on it brings it back. The first is the script's, and has the name of its file (**Markers**
-in a project without one): a block for each marker, with its name and its text. It stays in
-sight while the others scroll, and its lower edge can be pulled as well. What is not recorded
-yet has a dashed block on its own track: press it, and **R** records it. Press the name of the
-script's track to change it, and the button beside it to open
-**the script's window** (`ctl script_panel on`): the chosen line in large letters with how to
+with Ctrl all of them go with it, and twice on it brings it back. The **+** over them adds one:
+
+- **mono**, one ring by its name: it records one channel, the one the voice is in or the one
+  chosen under the microphone, and what it plays is one, also of a stereo file;
+- **stereo**, two rings: it records two channels, and its clips keep theirs.
+
+Press the rings to change it at any time (`ctl track_channels stereo`): no recording is
+touched. A sound dropped on an empty track makes it what the sound is.
+
+On top of each track are its markers, with the name and the text. What is not recorded yet has
+a dashed block under it: press it, and **R** records it. Drag a marker to another track and
+what is under it goes along (`ctl move_marker TRACK`).
+
+**Script**, at the top, opens the script's window (`ctl script_panel on`): the chosen line in large letters with how to
 say it, its reference to listen to, the button that records it, the line before and the one
 after, its takes, and the list of all the lines, with a green dot where something is recorded.
 

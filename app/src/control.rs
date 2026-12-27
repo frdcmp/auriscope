@@ -240,14 +240,27 @@ pub enum Command {
     },
     AddTrack {
         name: Option<String>,
+        stereo: bool,
+    },
+    /// Of one channel, or of two.
+    TrackStereo {
+        on: bool,
+        track: Option<String>,
+    },
+    /// What the lines of a track are to sound like, heard with the rest.
+    HearReferences {
+        on: bool,
+        track: Option<String>,
+    },
+    /// And seen under its clips.
+    ShowReferences {
+        on: bool,
+        track: Option<String>,
     },
     RenameTrack {
         name: String,
     },
-    /// The track of the markers. No name: as the script is called.
-    RenameScript {
-        name: Option<String>,
-    },
+
     RemoveTrack,
     /// To another place of the list, from 1.
     MoveTrack {
@@ -360,6 +373,10 @@ pub enum Command {
         to: f64,
         /// With what is under it.
         carry: bool,
+    },
+    /// To another track, with what is under it.
+    MoveMarker {
+        track: String,
     },
     /// Only the marker: what is under it stays.
     RemoveMarker,
@@ -479,7 +496,6 @@ pub struct ExportState {
 pub enum Whose {
     Track(String),
     Clip(String),
-    Script,
     Master,
 }
 
@@ -495,9 +511,8 @@ pub struct Shown {
 pub struct StudioState {
     pub project: PathBuf,
     /// The spreadsheet it follows.
-    pub script: Option<PathBuf>,
-    /// The name of the track its lines are on.
-    pub script_track: String,
+    /// Its spreadsheets.
+    pub scripts: Vec<PathBuf>,
     /// The file on disk is as it is here.
     pub saved: bool,
     pub marker: Option<String>,
@@ -521,8 +536,7 @@ pub struct StudioState {
     pub busy: Option<String>,
     pub error: Option<String>,
     pub master: Track,
-    /// The track of the script, for what is heard of it.
-    pub references: Track,
+
     pub tracks: Vec<Track>,
     pub presets: Vec<String>,
     pub markers: Vec<MarkerReport>,
@@ -613,18 +627,20 @@ Projects  new_project [NAME] [rate=HZ]                close | save
           sample_rate HZ       of the project, at any time: its recordings stay
                                as they are. With none open, of the next ones
           template FILE.xlsx   import FILE [TRACK [SECONDS]]
-Tracks    track NAME|N         add_track [NAME]      rename_track NAME
-          rename_script [NAME] the track of the markers; none: as the script is
+                               (a sound; or another script: its lines come after)
+Tracks    track NAME|N         add_track [NAME] [mono|stereo]
+          rename_track NAME    track_channels mono|stereo [TRACK]
+          hear_references on|off [TRACK]             show_references on|off [TRACK]
           remove_track         move_track N          fader DB [TRACK]
           pan -1..1 [TRACK]    solo on|off [TRACK]   mute_track on|off [TRACK]
           track_effects on|off [TRACK]               track_colour RRGGBB [TRACK]
           track_height PIXELS|auto [TRACK|all]       tracks_taller FACTOR
-                    
           track_alone          the chosen one tall, the others low; again: as before
-Effects   rack track|clip|script|master, then the commands for effects above
+Effects   rack track|clip|master, then the commands for effects above
           keep_preset NAME     show_effect N|none    hide_effect N
 Markers   marker FILE|N|next|previous                add_marker [FILE]
-          rename_marker FILE   remove_marker         place_marker FROM TO [carry]
+                    rename_marker FILE   remove_marker         place_marker FROM TO [carry]
+          move_marker TRACK    with what is under it
 Clips     clip NAME|N|next|previous                  move_clip SECONDS [TRACK]
           rename NAME          duplicate             remove_clip
           mute_clip on|off     arrange               ripple on|off
@@ -640,14 +656,13 @@ Window    tool move|select|split                     snap on|off
 Keys      key COMMAND KEY...|none|default            key all default
 Export    export [OPTIONS]     export_options OPTIONS                stop_export
 
-A marker is a stretch of the timeline with the name of a file: exporting makes
-that file of the tracks that are chosen. The lines of a script are markers, with
+A track is an audio track, of one channel or two. A marker is a stretch of it with
+the name of a file: exporting makes that file of the tracks that are chosen. The lines of a script are markers, with
 their text, and `clip` is null until one is recorded. What a line is to
-sound like is its `reference`: `play_clip Reference/ORC/Halt` plays it. They are
-on the track of the script, which is muted at first: `mute_track off script`.
+sound like is its `reference`: `play_clip Reference/ORC/Halt` plays it. It is seen
+under the clips of its track, and heard with the rest after `hear_references on`.
 
-TRACK is a name; left out, the selected one; `script` is the track of the script,
-`master` the master. OPTIONS:
+TRACK is a name; left out, the selected one; `master` is the master. OPTIONS:
 
 {WORDS}
 
@@ -840,11 +855,36 @@ pub fn parse(words: &[String]) -> Result<Command> {
         "track" => Command::Track {
             which: word(1)?.into(),
         },
-        "add_track" => Command::AddTrack { name: more(1) },
+        // `stereo` or `mono` after the name, or alone.
+        "add_track" => {
+            let kind = |i: usize| words.get(i).map(String::as_str);
+            let last = words.len() - 1;
+            let said = last > 0 && matches!(kind(last), Some("mono" | "stereo"));
+            Command::AddTrack {
+                name: more(1).filter(|_| last > usize::from(said)),
+                stereo: said && kind(last) == Some("stereo"),
+            }
+        }
+        "track_channels" => Command::TrackStereo {
+            on: match word(1)? {
+                "mono" => false,
+                "stereo" => true,
+                other => bail!("{other}: mono or stereo"),
+            },
+            track: more(2),
+        },
+        "hear_references" => Command::HearReferences {
+            on: on(1)?,
+            track: more(2),
+        },
+        "show_references" => Command::ShowReferences {
+            on: on(1)?,
+            track: more(2),
+        },
         "rename_track" => Command::RenameTrack {
             name: word(1)?.into(),
         },
-        "rename_script" => Command::RenameScript { name: more(1) },
+
         "remove_track" => Command::RemoveTrack,
         "move_track" => Command::MoveTrack { to: count(1)? },
         "fader" => Command::Fader {
@@ -886,9 +926,9 @@ pub fn parse(words: &[String]) -> Result<Command> {
             of: match word(1)? {
                 "track" => Rack::Track,
                 "clip" => Rack::Clip,
-                "script" => Rack::Script,
+
                 "master" => Rack::Master,
-                other => bail!("{other}: track, clip, script or master"),
+                other => bail!("{other}: track, clip or master"),
             },
         },
         "hide_effect" => Command::HideEffect { number: count(1)? },
@@ -939,6 +979,9 @@ pub fn parse(words: &[String]) -> Result<Command> {
                 Some("carry") => true,
                 Some(other) => bail!("{other}: carry, or nothing"),
             },
+        },
+        "move_marker" => Command::MoveMarker {
+            track: word(1)?.into(),
         },
         "remove_marker" => Command::RemoveMarker,
         "take" => Command::Take { number: count(1)? },
