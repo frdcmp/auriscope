@@ -1873,30 +1873,27 @@ impl Shell {
                             cx,
                         ))
                     })
-                    .when(has, |h| {
-                        let shown = !t.references_folded;
-                        let suite = self.suite.clone();
-                        let command = Command::ShowReferences {
-                            on: !shown,
-                            track: track.clone(),
-                        };
-                        h.child(lit(
-                            press::button(("show-references", i))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Ear)
-                                .tooltip(text::SHOW_REFERENCES)
-                                .on_click(move |_, _, cx| suite.press(command.clone(), cx)),
-                            shown,
-                        ))
-                    })
                     .child(channels(&self.suite, i, t)),
             )
             // A low one has only its name.
             .when(high >= LOW, |v| {
                 v.child(
                     h_flex()
-                        .child(h_flex().gap_1().children(self.switches(i, t)))
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .children(self.switches(i, t))
+                                .when(has, |h| {
+                                    let shown = !t.references_folded;
+                                    let command = Command::ShowReferences {
+                                        on: !shown,
+                                        track: track.clone(),
+                                    };
+                                    let id = ("references", i);
+                                    let accent = theme::accent();
+                                    h.child(switch(&suite, id, "REF", shown, accent, command))
+                                }),
+                        )
                         .child(div().flex_1())
                         .child(
                             div()

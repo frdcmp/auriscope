@@ -485,7 +485,6 @@ pub const TRACK_EDGE: &str = "Drag: taller or lower. Ctrl: all of them. Twice: a
 pub fn refers(secs: f64) -> String {
     format!("reference {secs:.1} s")
 }
-pub const SHOW_REFERENCES: &str = "Show what its lines are to sound like, or fold it away";
 pub const MONO: &str = "Mono: it records one channel. Press for stereo";
 pub const STEREO: &str = "Stereo: it records two channels. Press for mono";
 pub const MASTER_MONO: &str = "What comes out is mono: left and right together. Press for stereo";

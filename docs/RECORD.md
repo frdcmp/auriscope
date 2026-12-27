@@ -52,8 +52,8 @@ opens that project.
   left by itself, so the lines of two characters are at the same time: solo one to hear it alone;
 - a reference goes with its line. It is copied into the project, once however many lines have
   it. It is seen under the clips of the track, where the line is,
-  and pressing its name, or **Shift+R**, plays it (`ctl play_clip Reference/ORC/Fight_1`). It is never in the mix. The
-  ear by the track's name folds it away (`ctl show_references off`).
+  and pressing its name, or **Shift+R**, plays it (`ctl play_clip Reference/ORC/Fight_1`). It is never in the mix. **REF**,
+  by the track's M, S and FX, folds it away (`ctl show_references off`).
 
 **The name of a marker is its own on its track**: *IT* and *FR* can both have a `Halt.wav`. A
 command, or `markers=` of an export, tells them apart as `IT/Halt.wav` and `FR/Halt.wav`, and when
