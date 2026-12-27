@@ -48,7 +48,8 @@ volumes and cuts are in the project. It is only read, never written. Its project
 with the same name beside it, made the first time:
 
 - each line is a marker, on the track named as its folder: `ORC/Fight_1.wav` is recorded on
-  the track *ORC*. Move it to another track and it stays there;
+  the track *ORC*. Move it to another track and it stays there. Each track starts from the
+  left by itself, so the lines of two characters are at the same time: solo one to hear it alone;
 - a reference goes with its line. It is seen under the clips of the track, where the line is,
   and **Shift+R** plays it (`ctl play_clip Reference/ORC/Fight_1`). It is muted at first: the
   **M** beside it (`ctl hear_references on [TRACK]`) lets it be heard with the rest, and then
@@ -56,8 +57,8 @@ with the same name beside it, made the first time:
   ear by the track's name folds it away (`ctl show_references off`).
 
 **More than one script** can be in a project: *Lines from a script…*, under the **+** of the
-tracks, or `ctl import MORE.xlsx`. Its lines come after all there is, and a character that has
-a track already goes on that one.
+tracks, or `ctl import MORE.xlsx`. A character that has a track already
+goes on that one, after what is there.
 
 Save the spreadsheet while the Studio is open and the markers follow: a new row appears, a
 changed text is changed, a removed row takes its marker away, unless something was
@@ -116,14 +117,14 @@ on = false                      # there, and not heard
 wet = 0.12
 
 [[clip]]                        # a sound on a track
-name = "ORC/Die"
+name = "Orc_0001"
 track = "Orc"
 start = 12.5                    # seconds
 take = 1                        # which of its recordings, from 1
 [[clip.effect]]                 # of this clip alone, before the track's
 type = "normalize"
 [[clip.recording]]
-file = "audio/ORC/Die.take1.wav"
+file = "audio/Orc_0001.wav"
 [[clip.recording.piece]]        # no pieces: all of it
 from = 0.84                     # this part of the recording, in seconds
 to = 2.1
@@ -153,7 +154,9 @@ the same ones as words, and the project remembers them.
 
 It is a grid. On one side the channels: the **Master**, which is what is heard when it plays,
 and each track by itself, muted or not. On the other the markers. Every channel that is ticked
-with every marker that is ticked is a file, where there is something to hear; beside each
+with every marker that is ticked is a file, where there is something to hear. A marker is of its
+track: its file has what is on that track, and not what the others have at the same time, but
+for tracks that go `together`; beside each
 marker is how many. Instead of the markers it can be the whole project, or the
 selection. As it comes, it is the Master with every marker: the files of the script, with their
 names.
@@ -164,7 +167,7 @@ names.
 | `together=on` | the tracks mixed in one file, through the master, and not one each |
 | `markers=A,B` | only these; `markers=all` |
 | `range=` | `markers`; `project`, from the start to the last sound; `1.5-12`, these seconds |
-| `folder=`, `name=` | where; and the name of each file, with `{marker}`, `{track}` and `{project}` in it. Left out, `{marker}` when there is one channel and `{track}/{marker}` when there are more |
+| `folder=`, `name=` | where; and the name of each file, with `{marker}`, `{track}` and `{project}` in it. Left out, `{marker}`; with the master and tracks as well, `{track}/{marker}` |
 | `format=`, `bits=`, `quality=` | `wav`, `mp3`, `flac`, `ogg`, or `name`: as each marker's name says; `16`, `24`, `32f`; `best`, `good`, `small` |
 | `rate=`, `channels=` | in Hz, or `project`; `same`, `mono`, `stereo` |
 | `effects=`, `faders=`, `master=`, `tail=` | `on` or `off`: the effects; volume and pan; the master, which a track by itself never has; what echoes after the end |
@@ -200,7 +203,8 @@ after, its takes, and the list of all the lines, with a green dot where somethin
 
 **R** records, and **R** again stops: where the chosen marker is, on its track; with none, at the
 playhead on the chosen track, and it gets a marker of its own. What comes is put on the
-track as it is. The marker takes its length, and with **Ripple** what comes after makes room.
+track as it is, in a file with the name of the track and a number that was never used:
+`audio/Guard_0032.wav`. The marker takes its length, and with **Ripple** what comes after makes room.
 Recorded again, the takes stay one beside the other, to choose from. Without a script the
 other tracks are heard meanwhile, and what is recorded lands where it was said.
 
@@ -218,9 +222,9 @@ other tracks are heard meanwhile, and what is recorded lands where it was said.
 | **Ctrl+D**, **Shift+M** | duplicate, mute the clip |
 | **M**, **S**, **T** | mute, solo the track; add one |
 | **Insert**, **J** | a marker around the selection, or the clip; snap |
-| **G**, **H**, wheel | zoom out, in. **F**: everything. **Alt+S**, **Shift+E**: the selection, the clip |
+| **G**, **H**, Ctrl and the wheel | zoom out, in. **F**: everything. **Alt+S**, **Shift+E**: the selection, the clip |
 | **Shift+H**, **Shift+G**, **Z** | taller, lower tracks; the chosen one tall and the others low, and back |
-| Shift and the wheel, Alt and the wheel | along; up and down the tracks |
+| The wheel, Alt and the wheel | along; up and down the tracks |
 | **Ctrl+Z**, **Ctrl+Shift+Z** | undo, redo |
 | **Ctrl+S**, **Ctrl+E**, **Ctrl+,** | save now, export, settings |
 
@@ -287,7 +291,7 @@ track and where it is. `auriscope-cli project check` answers the same without a 
 { "project": "…/Orc voices.auri", "script": "…/Orc voices.xlsx",
   "markers": [ { "file": "ORC/Fight_1.wav", "track": "ORC", "line": "ORC/Fight_1.wav",
                  "text": "Get them!", "direction": "Furious", "min_secs": 0.5, "max_secs": 1.1,
-                 "span": [0.0, 0.93], "clip": "ORC/Fight_1" } ],
-  "clips": [ { "name": "ORC/Fight_1", "track": "ORC", "takes": 2, "take": 2,
-               "file": "audio/ORC/Fight_1.take2.wav", "span": [0.0, 0.93] } ] }
+                 "span": [0.0, 0.93], "clip": "ORC_0001" } ],
+  "clips": [ { "name": "ORC_0001", "track": "ORC", "takes": 2, "take": 2,
+               "file": "audio/ORC_0002.wav", "span": [0.0, 0.93] } ] }
 ```

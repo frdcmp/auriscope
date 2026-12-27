@@ -304,6 +304,15 @@ impl Clip {
         self.takes.get(self.take?.checked_sub(1)?)
     }
 
+    /// What it is called where it is seen: as its recording, or as somebody has
+    /// named it.
+    pub fn shown(&self) -> String {
+        let stem = |t: &Take| Some(t.file.file_stem()?.to_string_lossy().into_owned());
+        let own = self.takes.iter().filter_map(stem).any(|n| n == self.name);
+        let now = self.chosen().filter(|_| own).and_then(stem);
+        now.unwrap_or_else(|| self.name.clone())
+    }
+
     pub fn chosen_mut(&mut self) -> Option<&mut Take> {
         self.takes.get_mut(self.take?.checked_sub(1)?)
     }
@@ -624,10 +633,13 @@ impl Project {
         ends.map(|s| s.1).fold(0.0, f64::max)
     }
 
-    /// Where something new goes, after everything there is.
-    fn next_place(&self) -> f64 {
-        let ends = self.markers.iter().map(|m| m.end);
-        match ends.fold(self.end(), f64::max) {
+    /// Where something new goes on a track, after everything there is on it.
+    /// Each track goes by itself, from the start.
+    fn next_place(&self, track: &str) -> f64 {
+        let markers = self.markers.iter().filter(|m| same(&m.track, track));
+        let clips = (0..self.clips.len()).filter(|i| same(&self.clips[*i].track, track));
+        let ends = clips.filter_map(|i| self.span(i)).map(|s| s.1);
+        match markers.map(|m| m.end).chain(ends).fold(0.0, f64::max) {
             0.0 => 0.0,
             end => end + GAP,
         }
@@ -656,12 +668,14 @@ impl Project {
         self.markers.iter().position(|m| m.is(name))
     }
 
-    /// The clips that belong to a marker: those with most of them in it, on
-    /// any track.
+    /// The clips that belong to a marker: those of its track with most of them
+    /// in it.
     pub fn under(&self, marker: usize) -> Vec<usize> {
         let m = &self.markers[marker];
         let of = |i: &usize| {
-            let Some((a, b)) = self.span(*i) else {
+            let there = self.span(*i);
+            let there = there.filter(|_| same(&self.clips[*i].track, &m.track));
+            let Some((a, b)) = there else {
                 return false;
             };
             shared((a, b), (m.start, m.end)) > (b - a) * 0.5
@@ -685,8 +699,8 @@ impl Project {
         all.max_by(|a, b| a.1.total_cmp(&b.1)).map(|a| a.0)
     }
 
-    /// The marker a clip belongs to: of its track, before those of another, and
-    /// the one it fits best.
+    /// The marker a clip belongs to: of those of its track, the one it fits
+    /// best.
     pub fn marker_of(&self, clip: usize) -> Option<usize> {
         let there = self.span(clip)?;
         let track = &self.clips[clip].track;
@@ -696,11 +710,11 @@ impl Project {
             let both = shared(there, (m.start, m.end));
             both / (there.1.max(m.end) - there.0.min(m.start)).max(1e-9)
         };
+        let all = all.filter(|(_, m)| same(&m.track, track));
         let all = all.map(|(i, m)| (i, fits(m)));
-        let own = |i: usize| same(&self.markers[i].track, track);
         let most = all
             .filter(|m| m.1 > 1e-6)
-            .max_by(|a, b| own(a.0).cmp(&own(b.0)).then(a.1.total_cmp(&b.1)));
+            .max_by(|a, b| a.1.total_cmp(&b.1));
         most.map(|m| m.0)
     }
 
@@ -750,13 +764,6 @@ impl Project {
         Ok(())
     }
 
-    /// What is under it on its own track.
-    fn own_under(&self, marker: usize) -> Vec<usize> {
-        let track = &self.markers[marker].track;
-        let own = |i: &usize| same(&self.clips[*i].track, track);
-        self.under(marker).into_iter().filter(own).collect()
-    }
-
     /// Somewhere else, or longer or shorter; to this `track`, if any. `carry`:
     /// with what is under it.
     pub fn place_marker(
@@ -768,7 +775,7 @@ impl Project {
     ) {
         let by = a - self.markers[marker].start;
         if carry {
-            for i in self.own_under(marker) {
+            for i in self.under(marker) {
                 self.clips[i].start = (self.clips[i].start + by).max(0.0);
                 if let Some(track) = track {
                     track.clone_into(&mut self.clips[i].track);
@@ -790,21 +797,25 @@ impl Project {
 
     // ---- what follows from a change ------------------------------------------
 
-    /// Everything from `before` on moves, when what ended there ends later.
-    fn make_room(&mut self, before: f64, end: f64) {
+    /// Everything on a track from `before` on moves, when what ended there ends
+    /// later.
+    fn make_room(&mut self, track: &str, before: f64, end: f64) {
         let there = |t: f64| t >= before - 1e-6;
         let clips = self.clips.iter().filter(|c| c.chosen().is_some());
-        let starts = clips.map(|c| c.start);
-        let starts = starts.chain(self.markers.iter().map(|m| m.start));
+        let clips = clips.filter(|c| same(&c.track, track));
+        let markers = self.markers.iter().filter(|m| same(&m.track, track));
+        let starts = clips.map(|c| c.start).chain(markers.map(|m| m.start));
         let next = starts.filter(|t| there(*t)).fold(f64::INFINITY, f64::min);
         let by = end + (next - before).min(GAP) - next;
         if by <= 1e-9 || !by.is_finite() {
             return;
         }
-        for c in self.clips.iter_mut().filter(|c| there(c.start)) {
+        let clips = self.clips.iter_mut().filter(|c| same(&c.track, track));
+        for c in clips.filter(|c| there(c.start)) {
             c.start += by;
         }
-        for m in self.markers.iter_mut().filter(|m| there(m.start)) {
+        let markers = self.markers.iter_mut().filter(|m| same(&m.track, track));
+        for m in markers.filter(|m| there(m.start)) {
             m.start += by;
             m.end += by;
         }
@@ -845,7 +856,11 @@ impl Project {
                 false => self.span(i).unwrap_or_default(),
             };
             if end - start > had + 1e-9 {
-                self.make_room(start + had, end);
+                let track = match marker {
+                    true => self.markers[i].track.clone(),
+                    false => self.clips[i].track.clone(),
+                };
+                self.make_room(&track, start + had, end);
             }
         }
     }
@@ -853,12 +868,7 @@ impl Project {
     /// The edges of a marker that were those of its sounds are again.
     fn follow_edges(&mut self, marker: usize, before: &Self, was: usize) {
         let old: Vec<usize> = before.under(was);
-        // What is on other tracks has its own length.
         let own = &before.markers[was].track;
-        let old: Vec<usize> = old
-            .into_iter()
-            .filter(|i| same(&before.clips[*i].track, own))
-            .collect();
         let theirs = |i: &usize| {
             let c = &self.clips[*i];
             match before.clip(&c.name) {
@@ -893,14 +903,15 @@ impl Project {
         }
     }
 
-    /// All the markers with what is under them, one after the other in the
-    /// order of the list; then the clips that are under none.
+    /// On each track, from the start: its markers with what is under them, one
+    /// after the other in the order of the list; then its clips under none.
     pub fn arrange(&mut self) {
         let under: Vec<_> = (0..self.markers.len()).map(|m| self.under(m)).collect();
         let mut done = vec![false; self.clips.len()];
-        let mut at = 0.0;
+        let mut ends = vec![0.0; self.tracks.len()];
         for (m, clips) in under.into_iter().enumerate() {
-            let by = at - self.markers[m].start;
+            let track = self.track(&self.markers[m].track).unwrap_or(0);
+            let by = ends[track] - self.markers[m].start;
             self.markers[m].start += by;
             self.markers[m].end += by;
             let mut end = self.markers[m].end;
@@ -910,12 +921,13 @@ impl Project {
                     end = end.max(self.span(i).map_or(0.0, |s| s.1));
                 }
             }
-            at = end + GAP;
+            ends[track] = end + GAP;
         }
         for i in 0..self.clips.len() {
             if !done[i] && self.span(i).is_some() {
-                self.clips[i].start = at;
-                at += self.long(i) + GAP;
+                let track = self.track(&self.clips[i].track).unwrap_or(0);
+                self.clips[i].start = ends[track];
+                ends[track] += self.long(i) + GAP;
             }
         }
     }
@@ -931,9 +943,16 @@ impl Project {
         Ok(())
     }
 
-    /// Takes a clip out; the files stay on disk.
+    /// Takes a clip out; the files stay on disk. The marker with its
+    /// name, that it got when it was recorded where there was none, goes with it.
     pub fn remove_clip(&mut self, clip: usize) {
-        self.clips.remove(clip);
+        let marker = self.marker_of(clip);
+        let name = self.clips.remove(clip).name;
+        let own = |m: &Marker| !m.is_line() && same(m.id(), &name);
+        let own = marker.filter(|m| own(&self.markers[*m]) && self.clip_of(*m).is_none());
+        if let Some(m) = own {
+            self.markers.remove(m);
+        }
     }
 
     /// Another one like it, right after it. Its number.
@@ -1080,9 +1099,10 @@ impl Project {
             m.direction.clone_from(&line.direction);
             (m.min_secs, m.max_secs) = (line.min_secs, line.max_secs);
             if new {
-                // After all there is, also what was not looked at yet.
-                let ends = old.iter().map(|m| m.end + GAP);
-                m.start = ends.fold(self.next_place(), f64::max);
+                // After all there is on its track, also what was not looked at yet.
+                let there = old.iter().filter(|o| same(&o.track, &m.track));
+                let ends = there.map(|m| m.end + GAP);
+                m.start = ends.fold(self.next_place(&m.track), f64::max);
                 m.end = m.start + w.secs.unwrap_or_else(|| m.expected());
             }
             m.reference = match (&line.reference, w.secs) {
@@ -1416,14 +1436,13 @@ impl Session {
         if long == 0 {
             bail!("nothing was heard");
         }
-        let id = self.project.clips[clip].name.clone();
-        let folder = self.folder();
-        // A number never used, whatever the project remembers.
-        let file = (1..)
-            .map(|n| PathBuf::from(format!("{AUDIO}/{id}.take{n}.wav")))
-            .find(|f| !folder.join(f).exists())
-            .context("no free name for the recording")?;
-        let to = folder.join(&file);
+        let c = &self.project.clips[clip];
+        let name = match c.takes.is_empty() {
+            true => c.name.clone(),
+            false => self.recording_name(&c.track),
+        };
+        let file = PathBuf::from(format!("{AUDIO}/{name}.wav"));
+        let to = self.folder().join(&file);
         if let Some(dir) = to.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
         }
@@ -1438,15 +1457,23 @@ impl Session {
         Ok(())
     }
 
-    /// An empty clip to record into. Its number.
-    pub fn record(&mut self, marker: Option<usize>, track: &str, start: f64) -> Result<usize> {
-        let p = &mut self.project;
-        let name = match marker {
-            Some(m) => p.clip_name(p.markers[m].id()),
-            None => p.free_name("rec"),
+    /// `Guard_0032`: the name of the track, and a number never used, whatever the
+    /// project remembers.
+    fn recording_name(&self, track: &str) -> String {
+        let (p, base) = (&self.project, plain(track));
+        let free = |n: &String| {
+            let file = format!("{AUDIO}/{n}.wav");
+            p.clip(n).is_none() && p.marker(n).is_none() && !self.folder().join(file).exists()
         };
-        p.clips.push(Clip::new(name, track, start));
-        Ok(p.clips.len() - 1)
+        let mut all = (1..).map(|n| format!("{base}_{n:04}"));
+        all.find(free).unwrap_or(base)
+    }
+
+    /// An empty clip to record into. Its number.
+    pub fn record(&mut self, track: &str, start: f64) -> usize {
+        let name = self.recording_name(track);
+        self.project.clips.push(Clip::new(name, track, start));
+        self.project.clips.len() - 1
     }
 
     /// Puts a sound file on a track. The clip's number.
@@ -1603,7 +1630,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clip_belongs_to_a_marker_of_its_own_track_first() {
+    fn a_clip_belongs_to_a_marker_of_its_own_track() {
         let mut p = Project::new();
         p.add_track("ORC").unwrap();
         p.add_track("Guard").unwrap();
@@ -1624,7 +1651,7 @@ mod tests {
             });
         }
         let of: Vec<_> = (0..3).map(|c| p.marker_of(c)).collect();
-        assert_eq!(of, [Some(0), Some(1), Some(1)]);
+        assert_eq!(of, [Some(0), Some(1), None]);
         // A longer one over the same seconds does not take it.
         p.add_marker("scene", "Guard", (0.0, 60.0)).unwrap();
         assert_eq!(p.marker_of(1), Some(1));
@@ -1677,7 +1704,7 @@ track = 'Orc'
         let (at, track) = (before.markers[marker].start, &before.markers[marker].track);
         let clip = match before.clip_of(marker) {
             Some(c) => c,
-            None => s.record(Some(marker), track, at).unwrap(),
+            None => s.record(track, at),
         };
         s.add_take(clip, &[voice.to_vec()], RATE).unwrap();
         s.project.fit_marker(marker, clip);
@@ -1690,7 +1717,7 @@ track = 'Orc'
         let csv = dir.join("lines.csv");
         write_wav_i16(&dir.join("like.wav"), RATE, &[voice()]).unwrap();
         let sheet = |text: &str| std::fs::write(&csv, text).unwrap();
-        sheet("File,Text,Reference\nORC/a,One,like.wav\nELF/b.mp3,Two,\nc,Three,\n");
+        sheet("File,Text,Reference\nORC/a,One,like.wav\nELF/b.mp3,Two,\nc,Three,\nORC/z,Last,\n");
         let mut s = Session::open(&csv).unwrap();
         let tracks: Vec<_> = s.project.tracks.iter().map(|t| t.name.clone()).collect();
         assert_eq!(tracks, ["ORC", "ELF", FIRST_TRACK]);
@@ -1718,14 +1745,41 @@ track = 'Orc'
         let a = &s.project.markers[0];
         assert!((a.end - a.start - 2.0).abs() < 0.01);
         assert!(s.project.clip_of(0).is_none());
-        assert!((s.project.markers[1].start - a.end - GAP).abs() < 1e-9);
+        // Each track goes by itself.
+        assert!((s.project.markers[3].start - a.end - GAP).abs() < 1e-9);
+        assert_eq!([1, 2].map(|i| s.project.markers[i].start), [0.0; 2]);
         say(&mut s, 0, &voice());
         assert!((s.project.markers[0].end - 2.0).abs() < 0.01);
         // Said much longer, the next ones make room.
         let long: Vec<f32> = voice().repeat(4);
         say(&mut s, 0, &long);
+        // Each is a file of its own, with the name of the track.
+        let c = &s.project.clips[0];
+        let files: Vec<_> = c.takes.iter().map(|t| t.file.clone()).collect();
+        assert_eq!(
+            files,
+            ["audio/ORC_0001.wav", "audio/ORC_0002.wav"].map(PathBuf::from)
+        );
+        assert_eq!((&*c.name, &*c.shown()), ("ORC_0001", "ORC_0002"));
         let m = &s.project.markers;
-        assert!((m[1].start - m[0].end - GAP).abs() < 1e-6);
+        assert!((m[3].start - m[0].end - GAP).abs() < 1e-6);
+        assert_eq!(m[1].start, 0.0, "nothing moves on the others");
+        let mut p = s.project.clone();
+        p.markers[1].start += 9.0;
+        p.markers[1].end += 9.0;
+        p.arrange();
+        assert!((p.markers[1].start, p.markers[2].start) == (0.0, 0.0));
+        assert!((p.markers[3].start - s.project.markers[3].start).abs() < 1e-9);
+        let had = s.project.markers.clone();
+        // What was recorded where there was no marker goes with its own.
+        let clip = s.record("ELF", 20.0);
+        assert_eq!(s.project.clips[clip].name, "ELF_0001");
+        s.add_take(clip, &[voice()], RATE).unwrap();
+        s.project
+            .add_marker("ELF_0001", "ELF", (20.0, 22.0))
+            .unwrap();
+        s.project.remove_clip(clip);
+        assert_eq!(s.project.markers, had);
         say(&mut s, 1, &voice());
         assert!(s.project.clip_of(2).is_none());
 
@@ -1770,7 +1824,7 @@ track = 'Orc'
         assert_eq!(all[2..], [of("ORC/a_2.wav", "ORC"), of("CAT/c.wav", "CAT")]);
         assert_eq!(s.project.tracks.len(), 3, "who is in both has one track");
         let m = &s.project.markers;
-        assert!(m.windows(2).all(|m| m[1].start > m[0].end));
+        assert!(m[2].start > m[0].end && m[1].start == 0.0 && m[3].start == 0.0);
         s.save().unwrap();
         let again = Session::open(&s.file).unwrap();
         assert_eq!((names(&again), again.sheets().len()), (all, 2));

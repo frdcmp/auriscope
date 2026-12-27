@@ -555,7 +555,7 @@ impl Shell {
         }
         let d = e.delta.pixel_delta(px(40.0));
         let (dx, dy) = (f32::from(d.x), f32::from(d.y));
-        if e.modifiers.shift || dx.abs() > dy.abs() {
+        if !e.modifiers.secondary(cx) {
             let by = if dx.abs() > dy.abs() { dx } else { dy };
             return self.pan(px(-by), cx);
         }

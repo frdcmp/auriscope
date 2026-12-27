@@ -119,7 +119,7 @@ range=project            all of it; range=FROM-TO: only these seconds
 markers=A,B              only these; markers=all
 folder=PATH              from the project's folder; left out, export
 name=PATTERN             of each file, with {marker}, {track} and {project} in it;
-                         left out, {marker}; of many channels {track}/{marker}
+                         left out, {marker}; with Master and tracks {track}/{marker}
 format=wav|mp3|flac|ogg  format=name: as each marker's name says
 bits=16|24|32f           of WAV and FLAC
 quality=best|good|small  of MP3 and OGG
@@ -267,7 +267,8 @@ impl Export {
         let of = self.channels(project);
         match (self.range, &*of) {
             _ if !self.name.is_empty() => self.name.clone(),
-            (Range::Markers, [] | [_]) => "{marker}".into(),
+            // A marker is of one track: only the mix can have it as well.
+            (Range::Markers, all) if all.len() < 2 || !all[0].mixed => "{marker}".into(),
             (Range::Markers, _) => "{track}/{marker}".into(),
             (_, []) => "{project}".into(),
             (_, [one]) if one.mixed => "{project}".into(),
@@ -276,7 +277,9 @@ impl Export {
     }
 
     /// The files it would make: every channel with every marker, where there is
-    /// something to hear. `name` is the project's.
+    /// something to hear. A marker is of its track: what other tracks have at
+    /// that time is not in its file, but for tracks that are put together.
+    /// `name` is the project's.
     pub fn files(&self, project: &Project, name: &str) -> Vec<Planned> {
         // The references too, when they are heard.
         let project = &project.sounding();
@@ -304,11 +307,17 @@ impl Export {
         let pattern = self.pattern(project);
         let mut files = Vec::new();
         for channel in &channels {
-            let on = |c: &&(usize, usize, f64, f64)| channel.tracks.contains(&c.1);
-            let on: Vec<_> = clips.iter().filter(on).collect();
+            let together = channel.mixed && channel.name == MIX;
             for (marker, from, to) in &stretches {
-                let there = |c: &&&(usize, usize, f64, f64)| c.2 < to - 1e-6 && c.3 > from + 1e-6;
-                let heard: Vec<usize> = on.iter().filter(there).map(|c| c.0).collect();
+                let mut channel = channel.clone();
+                if let Some(m) = marker.filter(|_| !together) {
+                    let own = project.track(&project.markers[m].track);
+                    channel.tracks.retain(|t| Some(*t) == own);
+                }
+                let on = |c: &&(usize, usize, f64, f64)| channel.tracks.contains(&c.1);
+                let on = clips.iter().filter(on);
+                let there = |c: &&(usize, usize, f64, f64)| c.2 < to - 1e-6 && c.3 > from + 1e-6;
+                let heard: Vec<usize> = on.filter(there).map(|c| c.0).collect();
                 if heard.is_empty() {
                     continue;
                 }
@@ -318,7 +327,7 @@ impl Export {
                 let named = filled(&pattern, id, &fit(&channel.name), name);
                 files.push(Planned {
                     name: format!("{}.{}", named.trim_matches(['/', ' ']), format.ending()),
-                    channel: channel.clone(),
+                    channel,
                     marker: *marker,
                     span: (*from, *to),
                     clips: heard,
@@ -652,7 +661,7 @@ mod tests {
         assert!((clips[0].lufs.unwrap() + 16.0).abs() < 0.1);
 
         // As loud as its peaks allow, and it says so.
-        let held = export("markers=a tracks=two lufs=-3 peak=-6").unwrap();
+        let held = export("markers=a tracks=one lufs=-3 peak=-6").unwrap();
         assert_eq!(held.len(), 1);
         assert!((held[0].true_peak_dbtp + 6.0).abs() < 0.1 && held[0].note.is_some());
 
@@ -677,7 +686,7 @@ mod tests {
         assert!((back.info.duration_secs() - 3.0).abs() < 0.001);
         assert!(other.set_rate(4_000).is_err());
 
-        // The grid: `b` is from 1 to 3, where both tracks sound; `a` from 0 to 2.
+        // The grid: `b` is on Two from 1 to 3, `a` on One from 0 to 2.
         let names = |words: &str| {
             let words: Vec<String> = words.split_whitespace().map(Into::into).collect();
             let with = Export::default().with(&words, &s.project).unwrap();
@@ -689,11 +698,18 @@ mod tests {
         };
         assert_eq!(
             names("tracks=master,One,Two markers=b").0,
-            ["Master/b.wav", "One/b.wav", "Two/b.wav"]
+            ["Master/b.wav", "Two/b.wav"]
         );
         assert_eq!(names("tracks=all together=on").0, ["a.wav", "b.wav"]);
         assert_eq!(names("tracks=all range=0-0.5").0, ["P One.wav"]);
-        assert!(names("tracks=all name={marker}").1);
+        assert_eq!(
+            names("tracks=all"),
+            (vec!["a.wav".into(), "b.wav".into()], false)
+        );
+        assert!(names("tracks=master,One name={marker}").1);
+        // At the same time, on two tracks: each is alone in its file.
+        let alone = Export::default().files(&s.project, "P");
+        assert_eq!(alone.iter().map(|f| f.clips.len()).max(), Some(1));
         assert_eq!(names("name={project}_{marker}").0, ["P_a.wav", "P_b.wav"]);
         assert!(names("tracks=").0.is_empty() && names("markers=").0.is_empty());
 

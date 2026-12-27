@@ -543,13 +543,13 @@ impl Shell {
         }
         self.studio.update(cx, |s, cx| {
             let total = s.total * RATE;
-            if e.modifiers.shift || dx.abs() > dy.abs() {
-                let by = if dx.abs() > dy.abs() { dx } else { dy };
-                s.view = s.view.moved(secs(s.view, b, -by) * RATE, total);
-            } else {
+            if e.modifiers.secondary(cx) {
                 let t = time_at(s.view, b, e.position.x) * RATE;
                 let at = ((t - s.view.start) / s.view.len()).clamp(0.0, 1.0);
                 s.view = s.view.zoomed(f64::from(-dy * 0.005).exp(), at, total);
+            } else {
+                let by = if dx.abs() > dy.abs() { dx } else { dy };
+                s.view = s.view.moved(secs(s.view, b, -by) * RATE, total);
             }
             cx.notify();
         });
@@ -798,7 +798,7 @@ impl Shell {
             Rack::Clip => None,
         };
         let whose = match &rack {
-            Rack::Clip => s.sheet().map(|c| c.name.clone()),
+            Rack::Clip => s.sheet().map(|c| c.shown()),
             _ => channel.as_ref().map(|t| t.name.clone()),
         };
         let colour = match rack {

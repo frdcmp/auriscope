@@ -219,8 +219,8 @@ Text is set in [Inter](https://rsms.me/inter/) and [JetBrains Mono](https://www.
 | `/` | Loop | `Del` | Delete (`Shift`: and close the gap) |
 | `G` `H` | Zoom out, in (`F`: everything) | `1` `2` `3` | Move, select, split |
 | `Esc` | Drop the selection | `Alt+X` | Split at the playhead |
-| wheel | Zoom at the pointer | `M` `S` | Mute, solo the track |
-| `Shift`+wheel | Along the file | `Insert` | Add a marker |
+| wheel | Along the file | `M` `S` | Mute, solo the track |
+| `Ctrl`+wheel | Zoom at the pointer | `Insert` | Add a marker |
 | drag | Select | `↑` `↓` | The marker before, after |
 
 They are like Cubase's, and each can be changed in the settings (`Ctrl+,`).

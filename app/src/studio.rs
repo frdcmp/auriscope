@@ -1065,10 +1065,9 @@ impl Studio {
         p.marker_at(t, track)
     }
 
-    /// The playhead; what is playing goes on from there. The track stays.
-    pub fn seek(&mut self, t: f64) {
-        let t = t.clamp(0.0, self.total);
-        self.head = t;
+    /// What there is under the playhead, on the chosen track.
+    fn choose_here(&mut self) {
+        let t = self.head;
         let under = self.under(t, self.track);
         if let Some((of, piece)) = under.map(|c| (c.of, c.edit.piece_at(c.within(t)))) {
             self.choose(of, piece.unwrap_or(0));
@@ -1078,6 +1077,13 @@ impl Studio {
             (self.mark, self.cur) = (None, None);
             self.arrange();
         }
+    }
+
+    /// The playhead; what is playing goes on from there. The track stays.
+    pub fn seek(&mut self, t: f64) {
+        let t = t.clamp(0.0, self.total);
+        self.head = t;
+        self.choose_here();
         if let (Some(p), Some(e)) = (&mut self.playing, &self.engine) {
             *p = Playing {
                 back: t,
@@ -1428,7 +1434,12 @@ impl Studio {
     /// Where a recording asked for now goes.
     fn room_for(&self, again: bool) -> Option<Room> {
         let project = self.project()?;
-        if let Some((mark, m)) = self.mark.zip(self.marker()) {
+        // One that waits for it under the playhead is meant, chosen or not.
+        let waits = |m: &usize| project.clip_of(*m).is_none();
+        let mark = self
+            .mark
+            .or_else(|| self.marker_here(self.head).filter(waits));
+        if let Some((mark, m)) = mark.and_then(|i| Some((i, project.markers.get(i)?))) {
             let of = project.clip_of(mark);
             if of.is_none() || m.is_line() || again {
                 return Some(Room {
@@ -1584,7 +1595,7 @@ impl Studio {
             let track = s.project.tracks[room.lane].name.clone();
             let of = match room.of {
                 Some(of) => of,
-                None => s.record(room.marker, &track, room.at)?,
+                None => s.record(&track, room.at),
             };
             s.add_take(of, &samples, hz)?;
             let c = &mut s.project.clips[of];
@@ -2172,7 +2183,11 @@ impl Studio {
             self::Command::Track { which } => match self.whose(Some(&which))? {
                 None => self.rack = self::Rack::Master,
                 Some(i) => {
-                    self.track = i;
+                    if i != self.track {
+                        // What is chosen of another is not of this one.
+                        self.track = i;
+                        self.choose_here();
+                    }
                     self.off_master();
                 }
             },
@@ -2728,7 +2743,7 @@ mod tests {
         let (dir, mut s) = studio("free", "");
         s.take_in(vec![voice(4.0)], HZ, None).unwrap();
         let mine = s.marker().unwrap();
-        assert_eq!(mine.file, "rec_1.wav");
+        assert_eq!(mine.file, "Track_1_0001.wav");
         s.head = 1.0;
         s.split().unwrap();
         assert_eq!((s.clips.len(), s.cur), (2, Some(1)));
@@ -2843,6 +2858,8 @@ mod tests {
     #[test]
     fn the_playhead_does_not_change_track() {
         let (dir, mut s) = studio("lanes", "File,Text\nORC/a,One\nELF/b,Two\n");
+        // Each track starts from the left: the second one later, here.
+        s.place_marker("", 1, (20.0, 22.0), true, None).unwrap();
         let of = |s: &Studio, m: usize| s.project().unwrap().markers[m].start + 0.1;
         let (orc, elf) = (of(&s, 0), of(&s, 1));
         assert_eq!((s.track, s.mark), (0, Some(0)));

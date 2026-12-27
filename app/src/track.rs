@@ -425,7 +425,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
             lane: c.lane,
             from,
             to,
-            name: sheet.name.clone(),
+            name: sheet.shown(),
             rate: (own != project.sample_rate).then(|| text::brought(own, project.sample_rate)),
             colour: colour(Some(track)),
             current,
@@ -534,12 +534,11 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     })
 }
 
-/// Its name on its track, which need not be said again.
+/// The file it becomes, without the folder when that is its track's name.
 fn short(m: &auriscope::project::Marker) -> &str {
-    let id = m.id();
-    let own = id.split_once('/');
+    let own = m.file.split_once('/');
     own.filter(|(f, _)| f.eq_ignore_ascii_case(&m.track))
-        .map_or(id, |(_, name)| name)
+        .map_or(&m.file, |(_, name)| name)
 }
 
 /// Of the dot of a line of the script.
