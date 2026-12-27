@@ -247,6 +247,17 @@ pub enum Command {
         name: Option<String>,
         stereo: bool,
     },
+    /// For other tracks to go through. `of`: this one goes to it, and stays the
+    /// chosen one.
+    AddGroup {
+        name: Option<String>,
+        of: Option<String>,
+    },
+    /// Where a track goes: a group, or the master.
+    Output {
+        to: String,
+        track: Option<String>,
+    },
     /// Of one channel, or of two.
     TrackStereo {
         on: bool,
@@ -696,6 +707,7 @@ Tracks    track NAME|N         add_track [NAME] [mono|stereo]
           remove_track         move_track N          fader DB [TRACK]
           pan -1..1 [TRACK]    solo on|off [TRACK]   mute_track on|off [TRACK]
           (track_channels mono master: what comes out is one channel)
+          add_group [NAME]     output GROUP|master [TRACK]
           track_effects on|off [TRACK]               track_colour RRGGBB [TRACK]
           track_height PIXELS|auto [TRACK|all]       tracks_taller FACTOR
           track_alone          the chosen one tall, the others low; again: as before
@@ -735,6 +747,10 @@ the name of a file: exporting makes that file of the tracks that are chosen. The
 their text, and `clip` is null until one is recorded. What a line is to
 sound like is its `reference`: `play_clip Reference/ORC/Halt` plays it. It is seen
 under the clips of its track, and is not in the mix.
+
+A track goes to the master, or to a group (`output`), and a group to another group or
+the master. A group is a track with no clips: it has the effects, fader, pan, mute and
+solo of a track, by its name, for all that goes to it.
 
 TRACK is a name; left out, the selected one; `master` is the master. OPTIONS:
 
@@ -950,6 +966,14 @@ pub fn parse(words: &[String]) -> Result<Command> {
                 stereo: said && kind(last) == Some("stereo"),
             }
         }
+        "add_group" => Command::AddGroup {
+            name: more(1),
+            of: None,
+        },
+        "output" => Command::Output {
+            to: word(1)?.into(),
+            track: more(2),
+        },
         "track_channels" => Command::TrackStereo {
             on: match word(1)? {
                 "mono" => false,

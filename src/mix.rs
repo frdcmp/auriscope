@@ -3,7 +3,7 @@
 //! Each clip is made ready ahead: cut, brought to the project's rate, with its
 //! own effects and those of its track that need a whole sound. The rest is
 //! done as it plays: the other effects of the track, its volume and pan, the
-//! master. An exported mix comes from the same [`Mixer`], so it is what was
+//! groups it goes through, the master. An exported mix comes from the same [`Mixer`], so it is what was
 //! heard.
 
 use std::collections::VecDeque;
@@ -93,6 +93,10 @@ struct Lane {
     gain: (f32, f32),
     chain: Vec<Effect>,
     clips: Vec<Placed>,
+    /// What comes out is one channel: left and right together.
+    mono: bool,
+    /// The group it goes to; none: the master.
+    to: Option<usize>,
 }
 
 /// What is to be heard, all of it. It never changes: a new one takes its place.
@@ -100,6 +104,8 @@ struct Lane {
 pub struct Program {
     rate: u32,
     lanes: Vec<Lane>,
+    /// The lanes as they are mixed: a group after all that goes to it.
+    order: Vec<usize>,
     master: (f32, f32),
     chain: Vec<Effect>,
     /// What comes out is one channel: left and right together.
@@ -121,20 +127,47 @@ pub fn faders(volume_db: f32, pan: f32) -> (f32, f32) {
     (a.cos() * by, a.sin() * by)
 }
 
-/// The tracks that are heard when it plays: those that are not muted, or alone.
+/// The tracks that are heard when it plays, and the groups they go through:
+/// those that are not muted, or alone. A group that is alone is heard with all
+/// that goes to it.
 pub fn audible(project: &Project) -> Vec<usize> {
-    let solo = project.tracks.iter().any(|t| t.solo);
-    let on = |i: &usize| match &project.tracks[*i] {
-        t if solo => t.solo,
-        t => !t.mute,
+    let all = 0..project.tracks.len();
+    let of = |i: usize| &project.tracks[i];
+    if !project.tracks.iter().any(|t| t.solo) {
+        let on = |i: &usize| !of(*i).mute && project.above(*i).iter().all(|g| !of(*g).mute);
+        return all.filter(on).collect();
+    }
+    let own = |i: &usize| {
+        let mut above = project.above(*i).into_iter();
+        of(*i).solo || !of(*i).mute && above.any(|g| of(g).solo)
     };
-    (0..project.tracks.len()).filter(on).collect()
+    let own: Vec<usize> = all.clone().filter(own).collect();
+    let through: Vec<usize> = own.iter().flat_map(|i| project.above(*i)).collect();
+    all.filter(|i| own.contains(i) || through.contains(i))
+        .collect()
+}
+
+/// What is heard of a group by itself: the group, and what goes to it.
+pub fn group_alone(project: &Project, group: usize) -> Vec<usize> {
+    let mut p = project.clone();
+    let below = p.below(group);
+    for (i, t) in p.tracks.iter_mut().enumerate() {
+        t.solo &= below.contains(&i);
+    }
+    p.tracks[group].mute = false;
+    p.tracks[group].output.clear();
+    let on = audible(&p).into_iter();
+    let mut all: Vec<_> = on.filter(|i| below.contains(i)).collect();
+    all.push(group);
+    all.sort_unstable();
+    all
 }
 
 /// What of a project is heard.
 #[derive(Debug, Clone)]
 pub struct Heard {
-    /// These tracks, muted or not; none: those that are not muted, or alone.
+    /// These tracks, muted or not; none: those that are not muted, or alone. One
+    /// whose group is not of them goes to the master.
     pub tracks: Option<Vec<usize>>,
     /// Without any effect.
     pub dry: bool,
@@ -170,7 +203,14 @@ impl Program {
         for (i, t) in project.tracks.iter().enumerate() {
             let heard = tracks.contains(&i);
             let chain = live(rest_of(t));
-            let tail = frame(effects::tail_secs(&chain));
+            let above = project
+                .above(i)
+                .into_iter()
+                .take_while(|g| tracks.contains(g));
+            let above: Vec<usize> = above.collect();
+            let after = above.iter().map(|g| live(project.tracks[*g].chain()));
+            let after: f64 = after.map(|c| effects::tail_secs(&c)).sum();
+            let tail = frame(effects::tail_secs(&chain) + after);
             let mut clips = Vec::new();
             for (k, c) in project.clips.iter().enumerate() {
                 if c.mute || project.track(&c.track) != Some(i) {
@@ -196,8 +236,13 @@ impl Program {
                 gain,
                 chain,
                 clips,
+                mono: t.group && !t.stereo,
+                to: above.first().copied(),
             });
         }
+        // The more groups after it, the sooner.
+        let mut order: Vec<usize> = (0..lanes.len()).collect();
+        order.sort_by_key(|i| std::cmp::Reverse(project.above(*i).len()));
         let m = &project.master;
         let (master, chain) = match how.master {
             true => (faders(m.volume_db, m.pan), live(m.chain())),
@@ -207,6 +252,7 @@ impl Program {
         Self {
             rate,
             lanes,
+            order,
             master,
             chain,
             mono: how.master && !m.stereo,
@@ -325,14 +371,21 @@ struct Strip {
     name: String,
     live: Vec<Live>,
     gain: (f32, f32),
+    /// How far left and right are from each other: 0, they are one.
+    wide: f32,
+}
+
+fn width(mono: bool) -> f32 {
+    if mono { 0.0 } else { 1.0 }
 }
 
 impl Strip {
-    fn new(name: &str, chain: &[Effect], gain: (f32, f32), rate: f64) -> Self {
+    fn new(name: &str, chain: &[Effect], gain: (f32, f32), mono: bool, rate: f64) -> Self {
         Self {
             name: name.to_owned(),
             live: chain.iter().filter_map(|e| Live::new(e, rate, 2)).collect(),
             gain,
+            wide: width(mono),
         }
     }
 
@@ -341,11 +394,11 @@ impl Strip {
         let same = self.live.len() == chain.len()
             && self.live.iter_mut().zip(chain).all(|(l, e)| l.turn(e));
         if !same {
-            self.live = Self::new("", chain, (0.0, 0.0), rate).live;
+            self.live = Self::new("", chain, (0.0, 0.0), false, rate).live;
         }
     }
 
-    fn run(&mut self, buf: &mut [Vec<f32>], n: usize, to: (f32, f32)) {
+    fn run(&mut self, buf: &mut [Vec<f32>], n: usize, to: (f32, f32), mono: bool) {
         self.live.iter_mut().for_each(|l| l.run(buf, n));
         // From the volume it had to the new one, or it would click.
         for (ch, from, to) in [(0, self.gain.0, to.0), (1, self.gain.1, to.1)] {
@@ -355,6 +408,22 @@ impl Strip {
             }
         }
         self.gain = to;
+        self.narrow(buf, n, width(mono));
+    }
+
+    /// Left and right are made one, or two again, along a block: or it would click.
+    fn narrow(&mut self, buf: &mut [Vec<f32>], n: usize, to: f32) {
+        let from = std::mem::replace(&mut self.wide, to);
+        if (from, to) == (1.0, 1.0) {
+            return;
+        }
+        let (left, right) = buf.split_at_mut(1);
+        let both = left[0][..n].iter_mut().zip(&mut right[0][..n]);
+        for (i, (l, r)) in both.enumerate() {
+            let wide = from + (to - from) * (i + 1) as f32 / n as f32;
+            let (mid, side) = ((*l + *r) * 0.5, (*l - *r) * 0.5 * wide);
+            (*l, *r) = (mid + side, mid - side);
+        }
     }
 }
 
@@ -364,26 +433,24 @@ pub struct Mixer {
     program: Arc<Program>,
     lanes: Vec<Strip>,
     master: Strip,
-    /// How far left and right are from each other: 0, they are one.
-    wide: f32,
     /// Where it is; another place is a jump, and what rings stops.
     at: Option<u64>,
-    buf: Vec<Vec<f32>>,
+    /// What is in each lane, left and right.
+    bufs: Vec<Vec<Vec<f32>>>,
 }
 
 impl Mixer {
     pub fn new(desk: Desk) -> Self {
         let program = desk.now();
         let rate = f64::from(program.rate);
-        let strip = |l: &Lane| Strip::new(&l.name, &l.chain, l.gain, rate);
+        let strip = |l: &Lane| Strip::new(&l.name, &l.chain, l.gain, l.mono, rate);
         Self {
             lanes: program.lanes.iter().map(strip).collect(),
-            master: Strip::new("", &program.chain, program.master, rate),
-            wide: width(&program),
+            master: Strip::new("", &program.chain, program.master, program.mono, rate),
             program,
             desk,
             at: None,
-            buf: vec![Vec::new(); 2],
+            bufs: Vec::new(),
         }
     }
 
@@ -398,35 +465,13 @@ impl Mixer {
             let known = old.iter().position(|s| s.name == l.name);
             let mut strip = match known {
                 Some(i) => old.swap_remove(i),
-                None => Strip::new(&l.name, &l.chain, l.gain, rate),
+                None => Strip::new(&l.name, &l.chain, l.gain, l.mono, rate),
             };
             strip.follow(&l.chain, rate);
             self.lanes.push(strip);
         }
         self.master.follow(&now.chain, rate);
         self.program = now;
-    }
-}
-
-fn width(program: &Program) -> f32 {
-    if program.mono { 0.0 } else { 1.0 }
-}
-
-impl Mixer {
-    /// Left and right are made one, or two again, along a block: or it would click.
-    fn narrow(&mut self, out: &mut [Vec<f32>], n: usize) {
-        let (from, to) = (self.wide, width(&self.program));
-        self.wide = to;
-        if (from, to) == (1.0, 1.0) {
-            return;
-        }
-        let (left, right) = out.split_at_mut(1);
-        let both = left[0][..n].iter_mut().zip(&mut right[0][..n]);
-        for (i, (l, r)) in both.enumerate() {
-            let wide = from + (to - from) * (i + 1) as f32 / n as f32;
-            let (mid, side) = ((*l + *r) * 0.5, (*l - *r) * 0.5 * wide);
-            (*l, *r) = (mid + side, mid - side);
-        }
     }
 }
 
@@ -454,37 +499,46 @@ impl Source for Mixer {
         let mut loud = Loud {
             at,
             to,
-            peaks: Vec::with_capacity(self.lanes.len() + 1),
+            peaks: vec![[0.0; 2]; self.lanes.len() + 1],
         };
         let at = at as usize;
         out.iter_mut().for_each(|o| o[..n].fill(0.0));
-        for (strip, lane) in self.lanes.iter_mut().zip(&self.program.lanes) {
-            for b in &mut self.buf {
-                b.clear();
-                b.resize(n, 0.0);
-            }
+        self.bufs.resize(self.lanes.len(), vec![Vec::new(); 2]);
+        for b in self.bufs.iter_mut().flatten() {
+            b.clear();
+            b.resize(n, 0.0);
+        }
+        for &i in &self.program.order {
+            let lane = &self.program.lanes[i];
+            // With what the lanes that go to it have put there.
+            let mut buf = std::mem::take(&mut self.bufs[i]);
             for clip in &lane.clips {
                 let long = clip.sound.first().map_or(0, Vec::len);
                 let (from, to) = (at.max(clip.at), (at + n).min(clip.at + long));
                 if from >= to {
                     continue;
                 }
-                for (side, b) in self.buf.iter_mut().enumerate() {
+                for (side, b) in buf.iter_mut().enumerate() {
                     let ch = &clip.sound[side.min(clip.sound.len() - 1)];
                     let src = &ch[from - clip.at..to - clip.at];
                     let dst = &mut b[from - at..to - at];
                     dst.iter_mut().zip(src).for_each(|(d, s)| *d += s);
                 }
             }
-            strip.run(&mut self.buf, n, lane.gain);
-            loud.peaks.push(peaks(&self.buf, n));
-            for (o, b) in out.iter_mut().zip(&self.buf) {
+            self.lanes[i].run(&mut buf, n, lane.gain, lane.mono);
+            loud.peaks[i] = peaks(&buf, n);
+            let into = match lane.to {
+                Some(g) => &mut self.bufs[g],
+                None => &mut *out,
+            };
+            for (o, b) in into.iter_mut().zip(&buf) {
                 o.iter_mut().zip(b).for_each(|(o, b)| *o += b);
             }
+            self.bufs[i] = buf;
         }
-        self.master.run(out, n, self.program.master);
-        self.narrow(out, n);
-        loud.peaks.push(peaks(out, n));
+        self.master
+            .run(out, n, self.program.master, self.program.mono);
+        loud.peaks[self.lanes.len()] = peaks(out, n);
         self.desk.note(loud);
     }
 }
@@ -547,6 +601,54 @@ mod tests {
         assert!(right[0][i].abs() < 1e-5 && right[1][i].abs() > 0.0);
         p.clips[1].mute = true;
         assert!(heard(&p)[1][i].abs() < 1e-6);
+    }
+
+    #[test]
+    fn groups_are_heard_with_what_goes_to_them() {
+        let mut p = project();
+        let all = p.add_group("All").unwrap();
+        let some = p.add_group("Some").unwrap();
+        p.route(0, "Some").unwrap();
+        p.route(some, "all").unwrap();
+        let i = RATE / 4;
+        let x = tone(1.0)[0][i];
+        let first = |p: &Project| heard(p)[0][i];
+        assert!((first(&p) - x).abs() < 1e-5);
+        // One after the other, in the order they go and not in the list's.
+        (p.tracks[all].volume_db, p.tracks[some].volume_db) = (-6.0, -6.0);
+        assert!((first(&p) - x * db_to_amp(-12.0)).abs() < 1e-5);
+        p.tracks[all].stereo = false;
+        p.tracks[some].pan = -1.0;
+        let out = heard(&p);
+        assert!((out[0][i] - out[1][i]).abs() < 1e-6 && out[0][i] != 0.0);
+        (p.tracks[all].stereo, p.tracks[some].pan) = (true, 0.0);
+
+        assert_eq!(audible(&p), [0, 1, 2, 3]);
+        p.tracks[all].mute = true;
+        assert_eq!(audible(&p), [1]);
+        assert_eq!(group_alone(&p, all), [0, 2, 3]);
+        assert_eq!(group_alone(&p, some), [0, 3]);
+        p.tracks[all].mute = false;
+        p.tracks[some].solo = true;
+        assert_eq!(audible(&p), [0, 2, 3]);
+        p.tracks[some].solo = false;
+        p.tracks[1].solo = true;
+        assert_eq!(audible(&p), [1]);
+        p.tracks[1].solo = false;
+
+        // By itself it does not go through its groups.
+        let x = tone(1.0);
+        let how = Heard {
+            tracks: Some(vec![0]),
+            ..Heard::all(false)
+        };
+        let out = Program::new(&p, |_| Some(x.clone()), &how).render(0.0, 1.0);
+        assert!((out[0][i] - x[0][i]).abs() < 1e-5);
+        // An echo of a group rings after the end.
+        let end = heard(&p)[0].len();
+        p.tracks[all].effects = crate::effects::Preset::find("echo").unwrap().effects;
+        p.tracks[all].effects.retain(|e| !e.whole());
+        assert!(heard(&p)[0].len() > end);
     }
 
     #[test]

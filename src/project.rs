@@ -169,8 +169,15 @@ pub struct Track {
     /// `#62d08c`
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub colour: String,
+    /// Other tracks go through it, and nothing is on it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub group: bool,
+    /// The group it goes to; empty: the master.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output: String,
     /// Two channels: it records both, and its clips keep theirs. Otherwise it
-    /// records one, and what it plays is one. Of the master: what comes out.
+    /// records one, and what it plays is one. Of a group and of the master: what
+    /// comes out.
     #[serde(default)]
     pub stereo: bool,
     #[serde(default)]
@@ -200,6 +207,8 @@ impl Track {
         Self {
             name: name.into(),
             colour: colour.into(),
+            group: false,
+            output: String::new(),
             stereo: false,
             volume_db: 0.0,
             pan: 0.0,
@@ -475,10 +484,6 @@ impl Project {
             }
         }
         self.master.check().context(MASTER)?;
-
-        if let Some(e) = self.master.effects.iter().find(|e| e.whole()) {
-            bail!("{}", not_on_master(e.kind.label));
-        }
         for (i, t) in self.tracks.iter().enumerate() {
             t.check().with_context(|| format!("track “{}”", t.name))?;
             if t.name.trim().is_empty() || same(&t.name, MASTER) {
@@ -488,6 +493,7 @@ impl Project {
                 bail!("two tracks are called “{}”", t.name);
             }
         }
+        self.check_groups()?;
         for (i, c) in self.clips.iter().enumerate() {
             let check = || -> Result<()> {
                 check_id(&c.name)?;
@@ -527,6 +533,78 @@ impl Project {
         Ok(())
     }
 
+    // ---- groups ------------------------------------------------------------
+
+    /// What can't be of a group, and where the tracks go.
+    pub fn check_groups(&self) -> Result<()> {
+        let groups = self.tracks.iter().filter(|t| t.group);
+        for t in groups.clone().chain([&self.master]) {
+            if let Some(e) = t.effects.iter().find(|e| e.whole()) {
+                bail!("{}", not_on_group(e.kind.label));
+            }
+        }
+        for t in groups {
+            let clip = self.clips.iter().any(|c| same(&c.track, &t.name));
+            if clip || self.markers.iter().any(|m| same(&m.track, &t.name)) {
+                bail!("{}", nothing_on_group(&t.name));
+            }
+        }
+        for (i, t) in self.tracks.iter().enumerate() {
+            let to = self.output(i);
+            if !t.output.is_empty() && !to.is_some_and(|g| self.tracks[g].group) {
+                bail!("“{}” goes to “{}”, that is not a group", t.name, t.output);
+            }
+            // As many steps as there are tracks: it goes round.
+            if self.above(i).len() >= self.tracks.len() {
+                bail!("“{}” would go into itself", t.name);
+            }
+        }
+        Ok(())
+    }
+
+    /// The group a track goes to; none: the master.
+    pub fn output(&self, track: usize) -> Option<usize> {
+        let to = &self.tracks.get(track)?.output;
+        self.track(to).filter(|_| !to.is_empty())
+    }
+
+    /// The groups it goes through, one after the other.
+    pub fn above(&self, track: usize) -> Vec<usize> {
+        let next = std::iter::successors(self.output(track), |g| self.output(*g));
+        next.take(self.tracks.len()).collect()
+    }
+
+    /// All that goes through a group, other groups too.
+    pub fn below(&self, group: usize) -> Vec<usize> {
+        let through = |i: &usize| self.above(*i).contains(&group);
+        (0..self.tracks.len()).filter(through).collect()
+    }
+
+    /// Adds a group; its number.
+    pub fn add_group(&mut self, name: &str) -> Result<usize> {
+        let new = self.add_track(name)?;
+        let t = &mut self.tracks[new];
+        (t.group, t.stereo) = (true, true);
+        Ok(new)
+    }
+
+    /// Where a track goes: a group, or the master.
+    pub fn route(&mut self, track: usize, to: &str) -> Result<()> {
+        let to = match same(to, MASTER) {
+            true => String::new(),
+            false => {
+                let g = self.track(to).filter(|g| self.tracks[*g].group);
+                let g = g.with_context(|| format!("no group is called “{to}”"))?;
+                if g == track || self.below(track).contains(&g) {
+                    bail!("“{}” would go into itself", self.tracks[track].name);
+                }
+                self.tracks[g].name.clone()
+            }
+        };
+        self.tracks[track].output = to;
+        self.check_groups()
+    }
+
     // ---- tracks ------------------------------------------------------------
 
     pub fn track(&self, name: &str) -> Option<usize> {
@@ -551,8 +629,9 @@ impl Project {
         Ok(self.tracks.len() - 1)
     }
 
-    pub fn free_track_name(&self) -> String {
-        let named = (1..).map(|n| format!("Track {n}"));
+    /// `like`: `Track`, `Group`.
+    pub fn free_track_name(&self, like: &str) -> String {
+        let named = (1..).map(|n| format!("{like} {n}"));
         let mut free = named.filter(|n| self.track(n).is_none());
         free.next().unwrap_or_default()
     }
@@ -582,6 +661,10 @@ impl Project {
                 *t = to.to_owned();
             }
         });
+        let into = self.tracks.iter_mut().map(|t| &mut t.output);
+        for o in into.filter(|o| same(o, &from)) {
+            *o = to.to_owned();
+        }
         let chosen = self.export.tracks.iter_mut();
         for t in chosen.filter(|t| same(t, &from)) {
             *t = to.to_owned();
@@ -595,15 +678,28 @@ impl Project {
         Ok(())
     }
 
-    /// Takes a track out, with its clips and markers.
+    /// Takes a track out, with its clips and markers. What went to a group goes
+    /// where the group did.
     pub fn remove_track(&mut self, track: usize) -> Result<()> {
-        if self.tracks.len() < 2 {
+        if self.only_track(track) {
             bail!("it is the only track");
         }
-        let gone = self.tracks.remove(track).name;
+        let gone = self.tracks.remove(track);
+        for t in &mut self.tracks {
+            if same(&t.output, &gone.name) {
+                t.output = gone.output.clone();
+            }
+        }
+        let gone = gone.name;
         self.clips.retain(|c| !same(&c.track, &gone));
         self.markers.retain(|m| !same(&m.track, &gone));
         Ok(())
+    }
+
+    /// There is no other for clips.
+    pub fn only_track(&self, track: usize) -> bool {
+        let mut others = self.tracks.iter().enumerate();
+        !self.tracks[track].group && !others.any(|(i, t)| i != track && !t.group)
     }
 
     /// The effects of a track, of a clip, by its place, or of the master.
@@ -1229,8 +1325,14 @@ impl Default for Project {
     }
 }
 
-pub fn not_on_master(effect: &str) -> String {
-    format!("{effect} needs a whole sound: put it on a track or a clip, not on the master")
+pub fn not_on_group(effect: &str) -> String {
+    format!(
+        "{effect} needs a whole sound: put it on an audio track or a clip, not on a group or the master"
+    )
+}
+
+pub fn nothing_on_group(name: &str) -> String {
+    format!("“{name}” is a group: clips and markers go on audio tracks")
 }
 
 impl Project {
@@ -1541,6 +1643,14 @@ impl Session {
             let reference = known[&name].clone();
             lines.push(Wanted { line, reference });
         }
+        for w in &lines {
+            let folder = w.line.file.split_once('/').map_or(FIRST_TRACK, |f| f.0);
+            let home = Some(w.line.track.as_str()).filter(|t| !t.is_empty());
+            let on = self.project.track(home.unwrap_or(folder));
+            if let Some(t) = on.map(|t| &self.project.tracks[t]).filter(|t| t.group) {
+                bail!("{}", nothing_on_group(&t.name));
+            }
+        }
         Ok(Incoming {
             outcome: self.project.clone().take_lines(&lines),
             sheet,
@@ -1784,6 +1894,11 @@ impl Session {
 
     /// Puts a sound file on a track. The clip's number.
     pub fn import(&mut self, path: &Path, track: &str, start: f64) -> Result<usize> {
+        if let Some(t) = self.project.track(track)
+            && self.project.tracks[t].group
+        {
+            bail!("{}", nothing_on_group(track));
+        }
         let audio = decode_file(path, &|_| {})?;
         let stem = plain(&path.file_stem().unwrap_or_default().to_string_lossy());
         let mut copies = Copies::default();
@@ -1918,6 +2033,49 @@ mod tests {
         (0..RATE as usize * 2)
             .map(|i| if on(i) { wave(i) } else { 0.0 })
             .collect()
+    }
+
+    #[test]
+    fn tracks_go_to_groups_and_nothing_is_on_one() {
+        let mut p = Project::new();
+        for t in ["A", "B"] {
+            p.add_track(t).unwrap();
+        }
+        let (voices, all) = (p.add_group("Voices").unwrap(), p.add_group("All").unwrap());
+        p.route(0, "voices").unwrap();
+        p.route(voices, "All").unwrap();
+        assert_eq!(
+            (p.above(0), p.below(all)),
+            (vec![voices, all], vec![0, voices])
+        );
+        let back = Project::parse(&toml::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back, p);
+
+        // Not round, not to a track, and nothing on it.
+        assert!(p.clone().route(all, "Voices").is_err());
+        assert!(p.clone().route(all, "All").is_err());
+        assert!(p.clone().route(0, "B").is_err());
+        let mut on = p.clone();
+        on.add_marker("x", "Voices", (0.0, 1.0)).unwrap();
+        assert!(on.check().is_err());
+        let mut whole = p.clone();
+        let kind = crate::effects::TABLE
+            .iter()
+            .find(|k| k.key == "pitch")
+            .unwrap();
+        whole.tracks[voices].effects.push(Effect::new(kind));
+        assert!(whole.check().is_err());
+
+        p.rename_track(voices, "People").unwrap();
+        assert_eq!(p.tracks[0].output, "People");
+        p.remove_track(voices).unwrap();
+        assert_eq!(p.tracks[0].output, "All");
+        p.route(0, "master").unwrap();
+        assert_eq!(p.output(0), None);
+        // A group is no other track for clips.
+        p.remove_track(1).unwrap();
+        assert!(p.remove_track(0).is_err());
+        p.check().unwrap();
     }
 
     #[test]

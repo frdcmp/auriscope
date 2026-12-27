@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::db_to_amp;
 use crate::analysis::stats::compute_stats;
 use crate::audio::{Bits, DecodedAudio, Format, Quality, at_rate, decode_file, encode};
-use crate::mix::{Heard, Program, Ready, Recipe, audible};
+use crate::mix::{Heard, Program, Ready, Recipe, audible, group_alone};
 use crate::project::{MASTER, Marker, Project};
 use crate::take::check_id;
 
@@ -151,7 +151,7 @@ impl Export {
             };
             match key {
                 "tracks" if value == "all" => {
-                    let on = project.tracks.iter().filter(|t| !t.mute);
+                    let on = project.tracks.iter().filter(|t| !t.mute && !t.group);
                     self.tracks = on.map(|t| t.name.clone()).collect();
                 }
                 "tracks" => {
@@ -246,15 +246,27 @@ impl Export {
         let each = project.tracks.iter().enumerate();
         let chosen: Vec<_> = each.filter(|(_, t)| self.has(&t.name)).collect();
         if self.together && chosen.len() > 1 {
+            // As they are heard: with their groups, and what goes to those chosen.
+            let of = |i: usize| match project.tracks[i].group {
+                true => group_alone(project, i),
+                false => vec![i],
+            };
+            let mut tracks: Vec<_> = chosen.iter().flat_map(|(i, _)| of(*i)).collect();
+            tracks.extend(tracks.clone().into_iter().flat_map(|i| project.above(i)));
+            tracks.sort_unstable();
+            tracks.dedup();
             all.push(Channel {
                 name: MIX.into(),
-                tracks: chosen.iter().map(|(i, _)| *i).collect(),
+                tracks,
                 mixed: true,
             });
         } else {
             all.extend(chosen.into_iter().map(|(i, t)| Channel {
                 name: t.name.clone(),
-                tracks: vec![i],
+                tracks: match t.group {
+                    true => group_alone(project, i),
+                    false => vec![i],
+                },
                 mixed: false,
             }));
         }
@@ -265,10 +277,16 @@ impl Export {
     /// no more in it than what tells one from the other.
     pub fn pattern(&self, project: &Project) -> String {
         let of = self.channels(project);
+        let group = |c: &Channel| {
+            project
+                .track(&c.name)
+                .is_some_and(|t| project.tracks[t].group)
+        };
+        let many = |c: &Channel| c.mixed || group(c);
         match (self.range, &*of) {
             _ if !self.name.is_empty() => self.name.clone(),
-            // A marker is of one track: only the mix can have it as well.
-            (Range::Markers, all) if all.len() < 2 || !all[0].mixed => "{marker}".into(),
+            // A marker is of one track: only a mix, or a group, can have it as well.
+            (Range::Markers, all) if all.len() < 2 || !all.iter().any(many) => "{marker}".into(),
             (Range::Markers, _) => "{track}/{marker}".into(),
             (_, []) => "{project}".into(),
             (_, [one]) if one.mixed => "{project}".into(),
@@ -310,7 +328,8 @@ impl Export {
                 let mut channel = channel.clone();
                 if let Some(m) = marker.filter(|_| !together) {
                     let own = project.track(&project.markers[m].track);
-                    channel.tracks.retain(|t| Some(*t) == own);
+                    let through = |t: usize| project.tracks[t].group;
+                    channel.tracks.retain(|t| Some(*t) == own || through(*t));
                 }
                 let on = |c: &&(usize, usize, f64, f64)| channel.tracks.contains(&c.1);
                 let on = clips.iter().filter(on);
@@ -714,6 +733,28 @@ mod tests {
         assert_eq!(back.sample_rate(), 44_100);
         assert!((back.info.duration_secs() - 3.0).abs() < 0.001);
         assert!(other.set_rate(4_000).is_err());
+
+        // A group has what goes to it, through its own fader.
+        let mut p = s.project.clone();
+        p.add_group("Both").unwrap();
+        p.tracks[2].volume_db = -6.0;
+        p.route(0, "Both").unwrap();
+        let peak = |words: &str| {
+            let words: Vec<String> = words.split_whitespace().map(Into::into).collect();
+            let with = Export::default().with(&words, &p).unwrap();
+            let made = run(s.folder(), "G", &p, &with, &Progress::default()).unwrap();
+            assert_eq!(made.len(), 1, "{words:?}");
+            made[0].true_peak_dbtp
+        };
+        let (alone, group) = (peak("tracks=One markers=a"), peak("tracks=Both markers=a"));
+        assert!((alone - 6.0 - group).abs() < 0.1, "{alone} {group}");
+        assert!((peak("markers=a") - group).abs() < 0.1);
+        let with = Export::default().with(&["tracks=all".into()], &p).unwrap();
+        assert_eq!(with.tracks, ["One", "Two"]);
+        let both = Export::default()
+            .with(&["tracks=One,Both".into()], &p)
+            .unwrap();
+        assert_eq!(both.pattern(&p), "{track}/{marker}");
 
         // The grid: `b` is on Two from 1 to 3, `a` on One from 0 to 2.
         let names = |words: &str| {

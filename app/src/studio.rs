@@ -20,10 +20,10 @@ use auriscope::audio::input::Input;
 use auriscope::audio::{DecodedAudio, Engine, FileInfo, decode_file};
 use auriscope::edit::{Edit, MAX_GAIN, MIN_GAIN, SHORTEST, STRIP_STEP};
 use auriscope::export::{self, Made, Progress};
-use auriscope::mix::{Desk, Heard, Program, Ready, Recipe};
+use auriscope::mix::{Desk, Heard, Program, Ready, Recipe, audible};
 use auriscope::project::{
     self, Changed, Clip as Sheet, EXTENSION, GAP, HEIGHT, Incoming, MASTER, Marker, Project, Rack,
-    Session, Snapshot, Start, Track, VOLUME, not_on_master,
+    Session, Snapshot, Start, Track, VOLUME, nothing_on_group,
 };
 use auriscope::take::{Measure, voice_channel};
 use auriscope::{effects, sheet};
@@ -937,7 +937,8 @@ impl Studio {
             s.project = first.clone();
         }
         let before = s.project.clone();
-        let done = match how(s) {
+        let done = how(s).and_then(|done| s.project.check_groups().map(|()| done));
+        let done = match done {
             Ok(done) => done,
             Err(e) => {
                 s.project = was;
@@ -1492,10 +1493,6 @@ impl Studio {
             if let Some(Err(e)) = rack::change(command, chain) {
                 bail!(e);
             }
-            let whole = s.project.master.effects.iter().find(|e| e.whole());
-            if let Some(e) = whole {
-                bail!(not_on_master(e.kind.label));
-            }
             Ok(())
         });
         if done.is_ok()
@@ -1633,6 +1630,11 @@ impl Studio {
             Phase::Testing(_) => return Ok(()),
             Phase::Idle => {}
         }
+        let to = self.room_for(again).zip(self.project());
+        let to = to.and_then(|(r, p)| p.tracks.get(r.lane));
+        if let Some(t) = to.filter(|t| t.group) {
+            return Err(nothing_on_group(&t.name));
+        }
         if self.mic.is_err() {
             self.open_mic();
         }
@@ -1680,8 +1682,9 @@ impl Studio {
         if let Some(of) = room.of {
             others.clips[of].mute = true;
         }
+        let on = audible(&others);
         let later =
-            |c: &Clip| c.end() > room.at && !others.clips[c.of].mute && !others.tracks[c.lane].mute;
+            |c: &Clip| c.end() > room.at && !others.clips[c.of].mute && on.contains(&c.lane);
         let any = self.clips.iter().any(later);
         if !any || project.ripple || !self.prefs.hear_others {
             return false;
@@ -1867,7 +1870,8 @@ impl Studio {
                     c.mute = i != alone;
                 }
                 for t in &mut project.tracks {
-                    (t.solo, t.mute) = (false, Some(&t.name) != track.as_ref());
+                    let other = !t.group && Some(&t.name) != track.as_ref();
+                    (t.solo, t.mute) = (false, other);
                 }
             }
             self.put(&project);
@@ -2204,6 +2208,15 @@ impl Studio {
 
     // ---- how tall the tracks are -------------------------------------------------------
 
+    /// What is in the rack is done as it plays: nothing there has the whole sound.
+    pub fn flows(&self) -> bool {
+        match self.rack {
+            Rack::Master => true,
+            Rack::Track => self.track_now().is_some_and(|t| t.group),
+            Rack::Clip => false,
+        }
+    }
+
     /// Another track is chosen: it is the one whose effects are seen.
     pub fn off_master(&mut self) {
         if self.rack == Rack::Master {
@@ -2413,12 +2426,36 @@ impl Studio {
             },
             AddTrack { name, stereo } => {
                 self.track = self.change("", |s| {
-                    let name = name.unwrap_or_else(|| s.project.free_track_name());
+                    let name = name.unwrap_or_else(|| s.project.free_track_name(text::TRACK));
                     let new = s.project.add_track(&name)?;
                     s.project.tracks[new].stereo = stereo;
                     Ok(new)
                 })?;
                 self.rack = self::Rack::Track;
+            }
+            AddGroup { name, of } => {
+                let of = of.map(|t| self.lane(Some(&t))).transpose()?;
+                let new = self.change("", |s| {
+                    let p = &mut s.project;
+                    let name = name.unwrap_or_else(|| p.free_track_name(text::GROUP));
+                    let new = p.add_group(&name)?;
+                    if let Some(t) = of {
+                        // Between it and where it went.
+                        let was = p.tracks[t].output.clone();
+                        p.tracks[new].output = was;
+                        p.route(t, &name)?;
+                    }
+                    Ok(new)
+                })?;
+                if of.is_none() {
+                    self.track = new;
+                    self.rack = self::Rack::Track;
+                    self.choose_here();
+                }
+            }
+            Output { to, track } => {
+                let of = self.lane(track.as_deref())?;
+                self.change("", |s| s.project.route(of, &to))?;
             }
             RenameTrack { name } => {
                 let at = (self::Rack::Track, self.track);

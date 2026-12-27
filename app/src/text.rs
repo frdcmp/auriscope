@@ -286,7 +286,7 @@ pub const PEAK: &str = "Peak";
 pub const INSERTS: &str = "Inserts";
 pub const FIND_EFFECT: &str = "Find an effect";
 pub const NO_SUCH_EFFECT: &str = "No effect like that";
-pub const NOT_ON_MASTER: &str = "Only on a track or a clip: it needs the whole sound";
+pub const NOT_ON_MASTER: &str = "Only on an audio track or a clip: it needs the whole sound";
 pub const ADD_INSERT: &str = "+ Add an effect";
 pub const PEAK_HINT: &str = "The loudest since it plays; click to start again";
 
@@ -448,6 +448,16 @@ pub const ADD_STEREO: &str = "Audio track, stereo";
 pub const ADD_SCRIPT: &str = "Lines from a script…";
 pub const SCRIPT: &str = "Script";
 pub const ADD_KIND: &str = "Add a track, or the lines of a script";
+pub const ADD_GROUP: &str = "Group track";
+pub const GROUP: &str = "Group";
+pub const INPUT: &str = "Input";
+pub const NEW_GROUP: &str = "New group";
+pub const NO_INPUT: &str = "Nothing yet. Choose this group as the output of a track.";
+pub const REMOVE_GROUP_IS: &str =
+    "Its tracks stay, and go to the group's own output instead. Undo brings it back.";
+pub fn goes_to(group: &str) -> String {
+    format!("→ {group}")
+}
 
 /// What became of a script that was imported.
 pub fn lines_taken(of: &auriscope::project::Outcome) -> String {

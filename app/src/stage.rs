@@ -3,7 +3,7 @@
 
 use auriscope::analysis::amp_to_db;
 use auriscope::audio::input;
-use auriscope::project::{MASTER, Marker, Rack, Track, VOLUME, bare};
+use auriscope::project::{MASTER, Marker, Project, Rack, Track, VOLUME, bare};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -23,7 +23,7 @@ use crate::control::{Command, Said, Tool};
 use crate::floating::power;
 use crate::rack::Knob;
 use crate::side::{adds, chain_menu, chain_name, choice, heading};
-use crate::studio::{Clip, Grip, Phase, RATE, Studio, pulled};
+use crate::studio::{Clip, Grip, Level, Phase, RATE, Studio, pulled};
 use crate::suite::Suite;
 use crate::track::{
     self, Edge, Hold, RULER, flag_at, hold, lane_at, lanes, reference_at, secs, time_at,
@@ -35,7 +35,7 @@ use crate::{keys, press, text, theme, views};
 fn channels(suite: &Suite, i: usize, t: &Track) -> impl IntoElement + use<> {
     let suite = suite.clone();
     let stereo = t.stereo;
-    let tip = match (i == OUT, stereo) {
+    let tip = match (i == OUT || t.group, stereo) {
         (false, true) => text::STEREO,
         (false, false) => text::MONO,
         (true, true) => text::MASTER_STEREO,
@@ -72,8 +72,12 @@ fn channels(suite: &Suite, i: usize, t: &Track) -> impl IntoElement + use<> {
 }
 
 /// Takes the track out, but asks first.
-fn remove_track(suite: &Suite, name: &str, inside: (usize, usize)) -> impl IntoElement + use<> {
-    let (suite, name) = (suite.clone(), name.to_owned());
+fn remove_track(suite: &Suite, t: &Track, inside: (usize, usize)) -> impl IntoElement + use<> {
+    let (suite, name) = (suite.clone(), t.name.clone());
+    let says = match t.group {
+        true => text::REMOVE_GROUP_IS.to_owned(),
+        false => text::goes_with_it(inside),
+    };
     // Of this track: of another it is not open any more.
     Popover::new(SharedString::from(format!("remove-track {name}")))
         .trigger(
@@ -95,11 +99,7 @@ fn remove_track(suite: &Suite, name: &str, inside: (usize, usize)) -> impl IntoE
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(text::remove_track(&name)),
                 )
-                .child(
-                    div()
-                        .text_color(theme::soft())
-                        .child(text::goes_with_it(inside)),
-                )
+                .child(div().text_color(theme::soft()).child(says.clone()))
                 .child(
                     h_flex()
                         .mt_1()
@@ -127,6 +127,112 @@ fn remove_track(suite: &Suite, name: &str, inside: (usize, usize)) -> impl IntoE
         })
 }
 
+fn number(ink: gpui_kit::Hsla) -> gpui_kit::Div {
+    div()
+        .font_family(theme::MONO)
+        .text_size(px(11.))
+        .text_color(ink)
+}
+
+/// The meter of the master or of a group, with the most it has been.
+fn meter_row(level: Level, stereo: bool) -> gpui_kit::Div {
+    let top = amp_to_db(level.top);
+    let over = match top > 0.0 {
+        true => theme::red(),
+        false => theme::dim(),
+    };
+    h_flex()
+        .min_w_0()
+        .px_3()
+        .gap_3()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(px(36.))
+                .child(views::out(level, stereo)),
+        )
+        .child(
+            number(over)
+                .w(px(48.))
+                .text_right()
+                .child(text::decibels(top)),
+        )
+}
+
+/// Where a track goes, to be chosen; and of a group what goes to it.
+fn route(suite: &Suite, p: &Project, track: usize) -> impl IntoElement + use<> {
+    let suite = suite.clone();
+    let Some(t) = p.tracks.get(track) else {
+        return v_flex();
+    };
+    let name = t.name.clone();
+    let to = p.output(track);
+    let now = to.map_or(MASTER, |g| &p.tracks[g].name).to_owned();
+    // Not into itself, by any way.
+    let below = p.below(track);
+    let into = |(i, g): (usize, &Track)| {
+        let fits = g.group && i != track && !below.contains(&i);
+        fits.then(|| (g.name.clone(), Some(i) == to))
+    };
+    let groups: Vec<_> = p.tracks.iter().enumerate().filter_map(into).collect();
+    let from: Vec<_> = (0..p.tracks.len())
+        .filter(|i| p.output(*i) == Some(track))
+        .map(|i| p.tracks[i].name.clone())
+        .collect();
+    let line = |what: &'static str| {
+        h_flex().gap_2().text_size(px(12.5)).child(
+            div()
+                .w(px(48.))
+                .flex_none()
+                .text_color(theme::dim())
+                .child(what),
+        )
+    };
+    let menu = press::button("track-output")
+        .small()
+        .flex_1()
+        .min_w_0()
+        .label(now)
+        .dropdown_caret(true)
+        .dropdown_menu(move |menu, _, _| {
+            let one = |to: String, is: bool| {
+                let (suite, track) = (suite.clone(), Some(name.clone()));
+                let item = press::item(to.clone(), true).checked(is);
+                item.on_click(move |_, _, cx| {
+                    let (to, track) = (to.clone(), track.clone());
+                    suite.press(Command::Output { to, track }, cx);
+                })
+            };
+            let menu = menu
+                .check_side(Side::Right)
+                .item(one(MASTER.into(), to.is_none()));
+            let menu = groups
+                .iter()
+                .fold(menu, |menu, (g, is)| menu.item(one(g.clone(), *is)));
+            let (suite, of) = (suite.clone(), Some(name.clone()));
+            let new = press::item(text::NEW_GROUP, true).on_click(move |_, _, cx| {
+                let of = of.clone();
+                suite.press(Command::AddGroup { name: None, of }, cx);
+            });
+            menu.separator().item(new)
+        });
+    v_flex()
+        .gap_1p5()
+        .when(t.group, |v| {
+            let from = match from.is_empty() {
+                true => div().text_color(theme::dim()).child(text::NO_INPUT),
+                false => div().child(from.join(", ")),
+            };
+            v.child(
+                line(text::INPUT)
+                    .items_start()
+                    .child(from.flex_1().min_w_0()),
+            )
+        })
+        .child(line(text::OUTPUT).child(menu))
+}
+
 /// The bar that scrolls the tracks: how wide.
 const BAR: f32 = 12.0;
 
@@ -135,6 +241,14 @@ fn bar(lanes: &track::Lanes, high: f32) -> (f32, f32) {
     let room = (high - track::RULER).max(1.0);
     let part = room / (room + lanes.over());
     (room, (room * part).max(32.0).min(room))
+}
+
+/// The track under the pointer, when a clip or a marker can be on it.
+fn audio_at(s: &Studio, b: gpui_kit::Bounds<Pixels>, y: Pixels) -> Option<usize> {
+    let lane = lane_at(s, b, y)?;
+    s.project()
+        .is_some_and(|p| !p.tracks[lane].group)
+        .then_some(lane)
 }
 
 /// How near a snap is felt, in pixels.
@@ -546,7 +660,7 @@ impl Shell {
                     Edge::To => ((a, settled(t, &[0.0], &stops, near)), false),
                 };
                 // By its body, to another track as well.
-                let lane = lane_at(s, b, e.position.y).filter(|_| carry);
+                let lane = audio_at(s, b, e.position.y).filter(|_| carry);
                 self.studio.update(cx, |s, cx| {
                     if let Err(e) = s.place_marker(key, *of, to, carry, lane) {
                         s.say(e);
@@ -568,7 +682,7 @@ impl Shell {
                 let long = was.end() - was.start();
                 let to = settled(t - *into, &[0.0, long], &stops(s, Some(was.of)), near);
                 // A line stays on its row while the pointer is off the tracks.
-                let lane = lane_at(s, b, e.position.y).unwrap_or(was.lane);
+                let lane = audio_at(s, b, e.position.y).unwrap_or(was.lane);
                 self.studio.update(cx, |s, cx| {
                     if let Err(e) = s.move_clip(key, was.of, to, Some(lane)) {
                         s.say(e);
@@ -668,6 +782,37 @@ impl Shell {
             s.scroll = (s.scroll - by).clamp(0.0, lanes(s, space).over());
             cx.notify();
         });
+    }
+
+    /// In the lanes of the groups: how loud what goes through them is.
+    fn meters(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let s = self.studio.read(cx);
+        let tracks = &s.project()?.tracks;
+        if !tracks.iter().any(|t| t.group) {
+            return None;
+        }
+        let lanes = lanes(s, f32::from(self.track.get().size.height));
+        let each = tracks.iter().enumerate().filter(|(_, t)| t.group);
+        let each = each.map(|(i, t)| {
+            let level = s.level_of(Some(i));
+            meter_row(level, t.stereo)
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(lanes.top(i) - s.scroll))
+                .h(px(lanes.high(i).min(track::GROUP) - 1.0))
+        });
+        let each: Vec<_> = each.collect();
+        Some(
+            div()
+                .absolute()
+                .top(px(RULER))
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .overflow_hidden()
+                .children(each),
+        )
     }
 
     /// How far down the tracks are, at their right; none when all are in sight.
@@ -1009,6 +1154,7 @@ impl Shell {
                                     )
                                     .relative()
                                     .child(track::track(&self.studio, self.track.clone()))
+                                    .children(self.meters(cx))
                                     .children(self.naming(cx))
                                     .children(self.scroller(cx)),
                             ),
@@ -1105,16 +1251,21 @@ impl Shell {
         });
         let any = !effects.is_empty();
         let master = rack == Rack::Master;
+        let flows = s.flows();
+        let route = match rack {
+            Rack::Track => project.map(|p| route(suite, p, s.track)),
+            _ => None,
+        };
         let inserts: Vec<_> = effects
             .iter()
             .enumerate()
             .map(|(i, e)| insert(suite, i + 1, e, open[i], on))
             .collect();
         let free = (effects.len() + 1..=SLOTS.max(effects.len() + 1))
-            .map(|n| slot(n, n == effects.len() + 1, master, cx));
+            .map(|n| slot(n, n == effects.len() + 1, flows, cx));
         let free: Vec<_> = free.collect();
         let strip = channel.map(|t| self.channel(&t, master, colour, cx));
-        let chains = chain_menu(suite, "rack-chains", any, master, cx);
+        let chains = chain_menu(suite, "rack-chains", any, flows, cx);
         let part = || {
             v_flex()
                 .px_3()
@@ -1131,18 +1282,21 @@ impl Shell {
             .border_r_1()
             .border_color(theme::line())
             .child(
-                part().child(h_flex().gap_1().children(racks)).child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().w(px(4.)).h(px(18.)).rounded(px(2.)).bg(colour))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(whose.unwrap_or_else(|| text::NO_CLIP.into())),
-                        ),
-                ),
+                part()
+                    .child(h_flex().gap_1().children(racks))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().w(px(4.)).h(px(18.)).rounded(px(2.)).bg(colour))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(whose.unwrap_or_else(|| text::NO_CLIP.into())),
+                            ),
+                    )
+                    .children(route),
             )
             .child(
                 v_flex()
@@ -1375,12 +1529,23 @@ impl Shell {
                         suite.press(Command::AddTrack { name: None, stereo }, cx);
                     })
                 };
+                let to = suite.clone();
+                let group = press::item(text::ADD_GROUP, true).on_click(move |_, _, cx| {
+                    to.press(
+                        Command::AddGroup {
+                            name: None,
+                            of: None,
+                        },
+                        cx,
+                    );
+                });
                 let shell = shell.clone();
                 let script = press::item(text::ADD_SCRIPT, true).on_click(move |_, _, cx| {
                     shell.update(cx, |this, cx| this.ask_sounds(cx)).ok();
                 });
                 menu.item(one(text::ADD_MONO, false))
                     .item(one(text::ADD_STEREO, true))
+                    .item(group)
                     .separator()
                     .item(script)
             });
@@ -1420,15 +1585,8 @@ impl Shell {
         let s = self.studio.read(cx);
         let t = &s.project()?.master;
         let (now, level) = (s.rack == Rack::Master, s.level_of(None));
-        let top = amp_to_db(level.top);
         let suite = self.suite.clone();
         let [_, _, effects] = self.switches(OUT, t);
-        let number = |ink| {
-            div()
-                .font_family(theme::MONO)
-                .text_size(px(11.))
-                .text_color(ink)
-        };
         let name = v_flex()
             .id("master-name")
             .w(px(NAMES))
@@ -1471,30 +1629,7 @@ impl Shell {
                 let of = Rack::Master;
                 suite.press(Command::Rack { of }, cx);
             });
-        let over = if top > 0.0 {
-            theme::red()
-        } else {
-            theme::dim()
-        };
-        let meter = h_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .px_3()
-            .gap_3()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(36.))
-                    .child(views::out(level, t.stereo)),
-            )
-            .child(
-                number(over)
-                    .w(px(48.))
-                    .text_right()
-                    .child(text::decibels(top)),
-            );
+        let meter = meter_row(level, t.stereo).flex_1().h_full();
         Some(
             h_flex()
                 .h(px(MASTER_HIGH))
@@ -1591,7 +1726,9 @@ impl Shell {
                 .into_any_element(),
         };
         let s = self.studio.read(cx);
-        let only = s.project().is_none_or(|p| p.tracks.len() < 2);
+        let only = s.project().is_none_or(|p| p.only_track(i));
+        let into = s.project().and_then(|p| p.tracks.get(p.output(i)?));
+        let into = into.map(|g| (g.name.clone(), track::colour(Some(g))));
         let has = s.references.iter().any(|r| r.1.lane == i);
         let track = Some(t.name.clone());
         let inside = s.project().map_or((0, 0), |p| {
@@ -1627,9 +1764,17 @@ impl Shell {
                     .text_size(px(13.5))
                     .font_weight(FontWeight::MEDIUM)
                     .child(name)
+                    .when(t.group, |h| {
+                        h.child(
+                            Icon::new(IconName::Layers)
+                                .size(px(13.))
+                                .flex_none()
+                                .text_color(track::colour(Some(t))),
+                        )
+                    })
                     .child(div().flex_1())
                     .when(now && !only, |h| {
-                        h.child(remove_track(&self.suite, &t.name, inside))
+                        h.child(remove_track(&self.suite, t, inside))
                     })
                     .when(has, |h| {
                         let shown = !t.references_folded;
@@ -1665,6 +1810,13 @@ impl Shell {
                         ),
                 )
             })
+            .children(into.filter(|_| high >= LOW + 22.0).map(|(name, colour)| {
+                div()
+                    .text_size(px(11.5))
+                    .text_color(colour)
+                    .truncate()
+                    .child(text::goes_to(&name))
+            }))
             .overflow_hidden()
             .child(self.edge(i, high, cx))
             .on_click(move |_, _, cx| {

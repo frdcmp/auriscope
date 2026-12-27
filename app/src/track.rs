@@ -87,17 +87,27 @@ pub struct Lanes {
     room: f32,
 }
 
+/// How tall a group is at first: there is only a meter in it.
+pub const GROUP: f32 = 62.0;
+
 impl Lanes {
     /// In this much room. Those nobody gave a height to share it, as if all of
     /// them did: one that is pulled does not move the others' edges but down.
     /// Those that have `more` in them take what they need.
     pub fn new(tracks: &[Track], more: impl Fn(usize) -> bool, room: f32) -> Self {
         let room = room.max(1.0);
-        let usual = (room / tracks.len().max(1) as f32).clamp(LANE.0, LANE.1);
+        let groups = tracks.iter().filter(|t| t.group).count();
+        let left = room - groups as f32 * GROUP;
+        let audio = (tracks.len() - groups).max(1) as f32;
+        let usual = (left / audio).clamp(LANE.0, LANE.1);
         let mut edges = vec![0.0];
         let mut at = 0.0;
         for (i, t) in tracks.iter().enumerate() {
-            let usual = if more(i) { usual.max(REFERRED) } else { usual };
+            let usual = match () {
+                () if t.group => GROUP,
+                () if more(i) => usual.max(REFERRED),
+                () => usual,
+            };
             at += t.height.unwrap_or(usual);
             edges.push(at);
         }
@@ -297,6 +307,8 @@ struct Scene {
     marks: Vec<Mark>,
     live: Option<Live>,
     landing: Vec<Landed>,
+    /// Which lanes are groups.
+    groups: Vec<bool>,
     selection: Option<(f32, f32)>,
     head: f32,
 }
@@ -445,7 +457,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     let parts = (0..lanes.len())
         .map(|i| parts(s, i, lanes.high(i)))
         .collect();
-    let alone = project.tracks.iter().any(|t| t.solo);
+    let audible = auriscope::mix::audible(project);
     let mark = |c: &Clip| {
         let (from, to) = (place(c.start()), place(c.end()));
         if !seen(from, to) {
@@ -462,7 +474,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
             rate: (own != project.sample_rate).then(|| text::own_rate(own)),
             colour: colour(Some(track)),
             current,
-            quiet: sheet.mute || if alone { !track.solo } else { track.mute },
+            quiet: sheet.mute || !audible.contains(&c.lane),
             pieces: sound(c, view, (x, w), current.then_some(s.piece)),
         })
     };
@@ -471,6 +483,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     let redone = s.room.filter(|_| recording).and_then(|r| r.of);
     let there = s.clips.iter().filter(|c| Some(c.of) != redone);
     let (top, under): (Vec<_>, Vec<_>) = there.partition(|c| Some(c.of) == s.cur);
+    let groups = project.tracks.iter().map(|t| t.group).collect();
     let marks = under.into_iter().chain(top).filter_map(mark).collect();
     let live = s.room.map(|r| {
         let (name, long) = match &s.phase {
@@ -559,6 +572,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
         marks,
         live,
         landing,
+        groups,
         selection: s.selection.map(|(a, b)| (place(a), place(b))),
         head: place(s.head),
     })
@@ -617,6 +631,9 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
                     (top(lane) + from, tall)
                 };
                 for (lane, parts) in scene.parts.iter().enumerate() {
+                    if scene.groups[lane] {
+                        window.paint_quad(fill(of(top(lane), high(lane)), theme::panel()));
+                    }
                     if lane == scene.track {
                         let all = of(top(lane), high(lane));
                         window.paint_quad(fill(all, theme::ink().opacity(0.025)));
@@ -928,5 +945,10 @@ mod tests {
         let at = [0.0, 149.0, 150.0, 549.0, 550.0, 700.0];
         let at = at.map(|y| l.at(y));
         assert_eq!(at, [Some(0), Some(0), Some(1), Some(1), Some(2), None]);
+        // A group is low, and the others share the rest.
+        p.tracks[1].height = None;
+        p.add_group("g").unwrap();
+        let l = Lanes::new(&p.tracks, |_| false, 450.0 + GROUP);
+        assert_eq!([l.high(0), l.high(3), l.over()], [150.0, GROUP, 0.0]);
     }
 }

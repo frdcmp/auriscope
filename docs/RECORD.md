@@ -131,6 +131,8 @@ volume_db = 0.0
 name = "Orc"
 colour = "#62d08c"
 stereo = false                  # one channel; true: two
+group = false                   # true: other tracks go through it, and nothing is on it
+output = "Voices"               # the group it goes to; left out: the master
 volume_db = -1.5                # -60 to 12
 pan = 0.0                       # -1 left, 1 right
 mute = false
@@ -171,7 +173,7 @@ Of a line of a script the marker also has `line` (its name there), `text`, `dire
 `min_secs`, `max_secs` and `reference`. Rename the `file` and it is still the same line.
 
 The master mixes everything as it plays, so effects that need a whole sound (normalize,
-pitch, speed, stretch, drive, double, reverse) go on tracks and clips.
+pitch, speed, stretch, drive, double, reverse) go on audio tracks and clips. The same is true of groups.
 
 ## Exporting
 
@@ -189,7 +191,7 @@ names.
 
 | | |
 | :--- | :--- |
-| `tracks=Master,A,B` | the channels, each with its own files; `tracks=all`: every track that is not muted |
+| `tracks=Master,A,B` | the channels, each with its own files: a track by itself, a group with all that goes to it; `tracks=all`: every track that is not muted, without the groups |
 | `together=on` | the tracks mixed in one file, through the master, and not one each |
 | `markers=A,B` | only these; `markers=all` |
 | `range=` | `markers`; `project`, from the start to the last sound; `1.5-12`, these seconds |
@@ -225,6 +227,13 @@ effects, its fader and its pan. Its meter is what comes out, with the highest pe
 first, and with one (`ctl track_channels mono master`) left and right are put together after everything
 else, and so are the files exported through it. The tracks stay as they are: a mono voice with
 a stereo reverb on it is stereo until there.
+
+A **group** (the **+**, *Group track*; `ctl add_group NAME`) is a track for other tracks to go
+through, as in Cubase: it has their effects, fader, pan, mute and solo in one place, and no clips.
+Every track goes to the Master, that is the last group, until *Output*, under its name at the left,
+says another (`ctl output GROUP|master [TRACK]`); *New group* there makes one and puts the track in it. A
+group can go to another group. Solo one and all that goes to it is heard; remove it and
+its tracks go to its own output instead. Effects that need a whole sound can't be on it, as on the Master.
 
 On top of each track are its markers, with the name and the text. What is not recorded yet has
 a dashed block under it: press it, and **R** records it. Drag a marker to another track and
