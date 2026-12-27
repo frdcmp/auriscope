@@ -98,7 +98,12 @@ fn says(s: &Studio) -> AnyElement {
             .text_size(px(12.5))
             .text_color(theme::dim())
             .child(file_name(&line.file).text_color(theme::ink()))
-            .children(length.map(|l| div().flex_none().child(l))),
+            .children(length.map(|l| div().flex_none().child(l)))
+            .children(
+                line.reference
+                    .as_ref()
+                    .map(|r| div().flex_none().child(text::refers(r.secs))),
+            ),
     )
     .child(
         v_flex()
@@ -132,7 +137,7 @@ fn controls(shell: &Shell, s: &Studio) -> impl IntoElement + use<> {
         which: which.into(),
     };
     let reference = s.project().zip(s.mark).and_then(|(p, m)| p.reference(m));
-    let reference = reference.map(str::to_owned);
+
     let (has, playing) = (s.recorded().is_some(), s.is_playing());
     let clip = s.sheet().filter(|_| has);
     let takes = clip.map_or(0, |c| c.takes.len());
@@ -211,7 +216,7 @@ fn controls(shell: &Shell, s: &Studio) -> impl IntoElement + use<> {
                     shell.key(
                         "line-reference",
                         IconName::Ear,
-                        text::PLAY_REFERENCE,
+                        keys::tip(text::PLAY_REFERENCE, "play_reference"),
                         false,
                         Command::PlayClip {
                             which: reference.clone(),

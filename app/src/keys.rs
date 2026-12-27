@@ -110,6 +110,12 @@ pub const ALL: &[Shortcut] = {
             "Play the clip without effects",
             &["o"],
         ),
+        key(
+            Transport,
+            "play_reference",
+            "Play the reference of the line",
+            &["shift-r"],
+        ),
         key(Transport, "loop", "Loop", &["/"]),
         key(
             Transport,
@@ -260,6 +266,10 @@ pub fn does(id: &str, suite: &Suite, cx: &App) -> Does {
         "record_again" => Some(Record { again: true }),
         "play_clip" => Some(PlayClip { which: None }),
         "play_dry" => Some(PlayDry),
+        "play_reference" => {
+            let of = s.project().zip(s.mark).and_then(|(p, m)| p.reference(m));
+            of.map(|name| PlayClip { which: Some(name) })
+        }
         "stop_returns" => Some(StopReturns {
             on: !s.prefs.stop_returns,
         }),
@@ -286,15 +296,15 @@ pub fn does(id: &str, suite: &Suite, cx: &App) -> Does {
         "snap" => Some(Snap { on: !s.snap }),
         "ripple" => s.project().map(|p| Ripple { on: !p.ripple }),
         "add_track" => Some(AddTrack { name: None }),
-        "mute_track" => s.track_now().map(|t| MuteTrack {
+        "mute_track" => s.strip_now().map(|t| MuteTrack {
             on: !t.mute,
             track: None,
         }),
-        "solo_track" => s.track_now().map(|t| Solo {
+        "solo_track" => s.strip_now().map(|t| Solo {
             on: !t.solo,
             track: None,
         }),
-        "track_effects" => s.track_now().map(|t| TrackEffects {
+        "track_effects" => s.strip_now().map(|t| TrackEffects {
             on: !t.effects_on,
             track: None,
         }),

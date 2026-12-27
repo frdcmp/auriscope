@@ -7,8 +7,8 @@ time, by a program: an agent sets the session up, plays, records, puts effects a
 the window the person is looking at.
 
 A script, in Excel or CSV, makes a session by itself: a track for each folder, a marker for
-each line, and the references on a track of their own. **How** the lines are recorded, in what
-order, what is done again, is not Auriscope's business: it is the person's, or the agent's
+each line, with its reference in it. **How** the lines are recorded, in what order, what is
+done again, is not Auriscope's business: it is the person's, or the agent's
 that leads them.
 
 ```bash
@@ -49,9 +49,11 @@ with the same name beside it, made the first time:
 
 - each line is a marker, on the track named as its folder: `ORC/Fight_1.wav` is recorded on
   the track *ORC*. Move it to another track and it stays there;
-- the references are clips on a track like any other, *Reference*, each where its line is
-  and called `Reference/ORC/Fight_1`. It starts muted, so it is not in the mix nor in what is
-  exported. A clip played by itself is heard all the same.
+- a reference is its line's: it is drawn in the block, in the script's track, and goes where
+  the line goes. **Shift+R** plays it (`ctl play_clip Reference/ORC/Fight_1`). The
+  script's track is an audio track like the others, with mute, solo, volume and effects, and
+  what it sounds like is the references. It starts muted: unmute it (`ctl mute_track off
+  script`) to hear them along with the rest. Then they are in the mix that is exported too.
 
 Save the spreadsheet while the Studio is open and the markers follow: a new row appears, a
 changed text is changed, a removed row takes its marker away, unless something was
@@ -176,7 +178,9 @@ master, whatever is chosen in the Studio.
 In the middle the tracks. Drag the lower edge of one, by its name, to make it taller or lower;
 with Ctrl all of them go with it, and twice on it brings it back. The first is the script's, and has the name of its file (**Markers**
 in a project without one): a block for each marker, with its name and its text. It stays in
-sight while the others scroll. Press its name to change it, and the button beside it to open
+sight while the others scroll, and its lower edge can be pulled as well. What is not recorded
+yet has a dashed block on its own track: press it, and **R** records it. Press the name of the
+script's track to change it, and the button beside it to open
 **the script's window** (`ctl script_panel on`): the chosen line in large letters with how to
 say it, its reference to listen to, the button that records it, the line before and the one
 after, its takes, and the list of all the lines, with a green dot where something is recorded.
@@ -191,6 +195,7 @@ other tracks are heard meanwhile, and what is recorded lands where it was said.
 | :--- | :--- |
 | **R** or **\*** | record, and stop (Space stops too) |
 | **Space**, **0** | play from the playhead, or the selection, and stop; stop. **Shift+Space**: the clip, by itself |
+| **Shift+R** | the reference of the line |
 | **O**, **/** | the clip without effects; over and over |
 | **↑ ↓** or **Shift+B**, **Shift+N** | the marker before, after. **B**, **N**: the clip |
 | **Home** or **,**, **End**, **L** | the start, the end, the start of the selection or clip |

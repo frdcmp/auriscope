@@ -45,7 +45,7 @@ const COLUMNS: [(&str, bool, &str); 6] = [
     (
         "Reference",
         false,
-        "An audio file to imitate: it is put on a track of its own. Its path starts from the folder of this spreadsheet: references/halt.wav",
+        "An audio file to imitate: it is seen and heard with its line. Its path starts from the folder of this spreadsheet: references/halt.wav",
     ),
     (
         "Min seconds",

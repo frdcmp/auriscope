@@ -282,6 +282,7 @@ pub enum Command {
         track: Option<String>,
         all: bool,
     },
+
     /// All of them, by this much.
     TracksTaller {
         by: f32,
@@ -478,6 +479,7 @@ pub struct ExportState {
 pub enum Whose {
     Track(String),
     Clip(String),
+    Script,
     Master,
 }
 
@@ -519,6 +521,8 @@ pub struct StudioState {
     pub busy: Option<String>,
     pub error: Option<String>,
     pub master: Track,
+    /// The track of the script, for what is heard of it.
+    pub references: Track,
     pub tracks: Vec<Track>,
     pub presets: Vec<String>,
     pub markers: Vec<MarkerReport>,
@@ -615,8 +619,9 @@ Tracks    track NAME|N         add_track [NAME]      rename_track NAME
           pan -1..1 [TRACK]    solo on|off [TRACK]   mute_track on|off [TRACK]
           track_effects on|off [TRACK]               track_colour RRGGBB [TRACK]
           track_height PIXELS|auto [TRACK|all]       tracks_taller FACTOR
+                    
           track_alone          the chosen one tall, the others low; again: as before
-Effects   rack track|clip|master, then the commands for effects above
+Effects   rack track|clip|script|master, then the commands for effects above
           keep_preset NAME     show_effect N|none    hide_effect N
 Markers   marker FILE|N|next|previous                add_marker [FILE]
           rename_marker FILE   remove_marker         place_marker FROM TO [carry]
@@ -637,10 +642,12 @@ Export    export [OPTIONS]     export_options OPTIONS                stop_export
 
 A marker is a stretch of the timeline with the name of a file: exporting makes
 that file of the tracks that are chosen. The lines of a script are markers, with
-their text, and `clip` is null until one is recorded. Their references are the
-clips Reference/NAME, on a muted track: `play_clip Reference/ORC/Halt`.
+their text, and `clip` is null until one is recorded. What a line is to
+sound like is its `reference`: `play_clip Reference/ORC/Halt` plays it. They are
+on the track of the script, which is muted at first: `mute_track off script`.
 
-TRACK is a name; left out, the selected one; `master` is the master. OPTIONS:
+TRACK is a name; left out, the selected one; `script` is the track of the script,
+`master` the master. OPTIONS:
 
 {WORDS}
 
@@ -868,6 +875,7 @@ pub fn parse(words: &[String]) -> Result<Command> {
             all: words.get(2).is_some_and(|w| w == "all"),
             track: more(2),
         },
+
         "tracks_taller" => Command::TracksTaller { by: num(1)? as f32 },
         "track_alone" => Command::TrackAlone,
         "track_colour" => Command::TrackColour {
@@ -878,8 +886,9 @@ pub fn parse(words: &[String]) -> Result<Command> {
             of: match word(1)? {
                 "track" => Rack::Track,
                 "clip" => Rack::Clip,
+                "script" => Rack::Script,
                 "master" => Rack::Master,
-                other => bail!("{other}: track, clip or master"),
+                other => bail!("{other}: track, clip, script or master"),
             },
         },
         "hide_effect" => Command::HideEffect { number: count(1)? },

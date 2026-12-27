@@ -278,6 +278,8 @@ impl Export {
     /// The files it would make: every channel with every marker, where there is
     /// something to hear. `name` is the project's.
     pub fn files(&self, project: &Project, name: &str) -> Vec<Planned> {
+        // The references too, when they are heard.
+        let project = &project.sounding();
         let there = |i: usize| {
             let c = &project.clips[i];
             let (a, b) = project.span(i).filter(|_| !c.mute)?;
@@ -437,6 +439,7 @@ pub fn run(
     progress: &Progress,
 ) -> Result<Vec<Made>> {
     with.check()?;
+    let project = &project.sounding();
     let files = with.files(project, name);
     if files.is_empty() {
         bail!("there is nothing to export: no sound on the channels and markers that are chosen");

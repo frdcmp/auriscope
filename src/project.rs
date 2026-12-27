@@ -38,7 +38,9 @@ const FORMAT: u32 = 2;
 pub const GAP: f64 = 0.4;
 pub const FIRST_TRACK: &str = "Track 1";
 pub const MASTER: &str = "Master";
-/// The track of what the lines of a script are to sound like.
+/// The track of the script, for who asks for it by name.
+pub const SCRIPT: &str = "Script";
+/// What the lines of a script are to sound like is called this, and the line.
 pub const REFERENCE: &str = "Reference";
 
 pub const VOLUME: (f32, f32) = (-60.0, 12.0);
@@ -49,8 +51,10 @@ const COLOURS: [&str; 8] = [
     "#62d08c", "#c792ea", "#6eaafa", "#f5be5a", "#7fd1d8", "#f08a8a", "#a8c46a", "#e79ac7",
 ];
 
-/// Of the references: they are not part of what is made.
-const GREY: &str = "#8a93a3";
+/// Names that no track of the person's can have.
+fn kept(name: &str) -> bool {
+    same(name, MASTER) || same(name, SCRIPT)
+}
 
 fn yes() -> bool {
     true
@@ -95,6 +99,7 @@ pub struct Project {
     /// What the track of the markers is called, when it is not the script's name.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub script_track: String,
+
     /// A clip that gets longer moves the ones after it.
     #[serde(default)]
     pub ripple: bool,
@@ -103,6 +108,10 @@ pub struct Project {
     pub export: Export,
     #[serde(default = "master")]
     pub master: Track,
+    /// The same track, for what is heard of it: the references. Muted until
+    /// somebody wants them with the others.
+    #[serde(default = "references", skip_serializing_if = "are_usual")]
+    pub references: Track,
     #[serde(default, rename = "preset", skip_serializing_if = "Vec::is_empty")]
     pub presets: Vec<Preset>,
     #[serde(default, rename = "track")]
@@ -115,6 +124,17 @@ pub struct Project {
 
 fn master() -> Track {
     Track::new(MASTER, "")
+}
+
+fn references() -> Track {
+    Track {
+        mute: true,
+        ..Track::new("", "")
+    }
+}
+
+fn are_usual(t: &Track) -> bool {
+    *t == references()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -231,6 +251,18 @@ pub struct Marker {
     pub min_secs: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_secs: Option<f64>,
+    /// What it is to sound like.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<Reference>,
+}
+
+/// A sound to imitate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reference {
+    /// From the project's folder.
+    pub file: PathBuf,
+    pub secs: f64,
 }
 
 /// One recording of a clip, and how it is cut.
@@ -326,6 +358,8 @@ pub enum Rack {
     #[default]
     Track,
     Clip,
+    /// The references.
+    Script,
     Master,
 }
 
@@ -361,6 +395,7 @@ impl Project {
             sample_rate: usual_rate(),
             script: None,
             script_track: String::new(),
+            references: references(),
             ripple: false,
             export: Export::default(),
             master: master(),
@@ -391,12 +426,13 @@ impl Project {
     pub fn check(&self) -> Result<()> {
         check_rate(self.sample_rate)?;
         self.master.check().context(MASTER)?;
+        self.references.check().context(SCRIPT)?;
         if let Some(e) = self.master.effects.iter().find(|e| e.whole()) {
             bail!("{}", not_on_master(e.kind.label));
         }
         for (i, t) in self.tracks.iter().enumerate() {
             t.check().with_context(|| format!("track “{}”", t.name))?;
-            if t.name.trim().is_empty() || same(&t.name, MASTER) {
+            if t.name.trim().is_empty() || kept(&t.name) {
                 bail!("a track can't be called “{}”", t.name);
             }
             if self.tracks[..i].iter().any(|o| same(&o.name, &t.name)) {
@@ -473,7 +509,7 @@ impl Project {
     /// Adds a track; its number.
     pub fn add_track(&mut self, name: &str) -> Result<usize> {
         let name = name.trim();
-        if name.is_empty() || same(name, MASTER) || self.track(name).is_some() {
+        if name.is_empty() || kept(name) || self.track(name).is_some() {
             bail!("a track can't be called “{name}”, or there is one already");
         }
         let free = |c: &&&str| self.tracks.iter().all(|t| t.colour != **c);
@@ -503,7 +539,7 @@ impl Project {
     pub fn rename_track(&mut self, track: usize, to: &str) -> Result<()> {
         let to = to.trim();
         let other = self.track(to).is_some_and(|t| t != track);
-        if to.is_empty() || same(to, MASTER) || other {
+        if to.is_empty() || kept(to) || other {
             bail!("a track can't be called “{to}”, or there is one already");
         }
         let from = std::mem::replace(&mut self.tracks[track].name, to.to_owned());
@@ -545,6 +581,7 @@ impl Project {
         Some(match rack {
             Rack::Track => chain_of!(self.tracks.get_mut(i)?),
             Rack::Clip => chain_of!(self.clips.get_mut(i)?),
+            Rack::Script => chain_of!(&mut self.references),
             Rack::Master => chain_of!(&mut self.master),
         })
     }
@@ -843,17 +880,6 @@ impl Project {
             if near(start, old.0) { new.0 } else { start },
             if near(end, old.1) { new.1 } else { end },
         );
-        let by = from - start;
-        if near(to - end, by) && by.abs() > 1e-9 {
-            // All of it went somewhere else: its reference goes with it.
-            let refers = before.clip(&reference_name(&before.markers[was].line));
-            if let Some(b) = refers.filter(|b| before.under(was).contains(b))
-                && let Some(i) = self.clip(&before.clips[b].name)
-                && self.clips[i].start == before.clips[b].start
-            {
-                self.clips[i].start = (self.clips[i].start + by).max(0.0);
-            }
-        }
         if to > from {
             (self.markers[marker].start, self.markers[marker].end) = (from, to);
         }
@@ -995,6 +1021,7 @@ impl Project {
             max_secs: m.max_secs,
             span: (m.start, m.end),
             clip: self.clip_of(i).map(|c| self.clips[c].name.clone()),
+            reference: self.reference(i),
         };
         self.markers.iter().enumerate().map(one).collect()
     }
@@ -1009,7 +1036,6 @@ impl Project {
     /// is gone stays, under a marker like any other.
     fn follow(&mut self, lines: &[Wanted]) {
         let mut old = std::mem::take(&mut self.markers);
-        let had = self.tracks.len();
         for w in lines {
             let line = &w.line;
             let known = old
@@ -1039,13 +1065,19 @@ impl Project {
                 m.start = self.next_place();
                 m.end = m.start + w.secs.unwrap_or_else(|| m.expected());
             }
-            self.refer(&m, w);
+            m.reference = match (&line.reference, w.secs) {
+                (Some(file), Some(secs)) => Some(Reference {
+                    file: file.clone(),
+                    secs,
+                }),
+                _ => None,
+            };
             self.markers.push(m);
         }
         for mut m in old {
             if m.is_line() {
-                self.drop_reference(&m.line);
                 m.line.clear();
+                m.reference = None;
                 self.markers.push(m);
                 let last = self.markers.len() - 1;
                 if self.clip_of(last).is_none() {
@@ -1055,57 +1087,6 @@ impl Project {
                 self.markers.push(m);
             }
         }
-        // The first time, under the tracks that are recorded.
-        let refers = self.tracks.iter().position(|t| same(&t.name, REFERENCE));
-        if let Some(i) = refers.filter(|i| *i >= had) {
-            let track = self.tracks.remove(i);
-            self.tracks.push(track);
-        }
-    }
-
-    /// The clip with the reference of a line: where the line is, the first
-    /// time; after that it stays where it was put.
-    fn refer(&mut self, m: &Marker, w: &Wanted) {
-        let (Some(file), Some(secs)) = (&w.line.reference, w.secs) else {
-            return self.drop_reference(&m.line);
-        };
-        let take = Take {
-            file: file.clone(),
-            secs,
-            pieces: Vec::new(),
-        };
-        let name = reference_name(&m.line);
-        if let Some(c) = self.clip(&name).map(|i| &mut self.clips[i]) {
-            if c.chosen().is_none_or(|t| t.file != take.file) {
-                (c.takes, c.take) = (vec![take], Some(1));
-            }
-            return;
-        }
-        // Where the others are, whatever that track is called now.
-        let other = |c: &&Clip| c.name.starts_with(&reference_name(""));
-        let track = match self.clips.iter().find(other) {
-            Some(c) => c.track.clone(),
-            None => {
-                // Not in the mix: it is there to be listened to.
-                let new = self.track(REFERENCE).is_none();
-                let name = self.track_called(REFERENCE);
-                if let Some(t) = self.track(&name).filter(|_| new) {
-                    self.tracks[t].mute = true;
-                    self.tracks[t].colour = GREY.into();
-                }
-                name
-            }
-        };
-        self.clips.push(Clip {
-            takes: vec![take],
-            take: Some(1),
-            ..Clip::new(name, &track, m.start)
-        });
-    }
-
-    fn drop_reference(&mut self, line: &str) {
-        let name = reference_name(line);
-        self.clips.retain(|c| !same(&c.name, &name));
     }
 }
 
@@ -1120,11 +1101,69 @@ pub fn not_on_master(effect: &str) -> String {
 }
 
 impl Project {
-    /// The clip of what a line is to sound like, when there is one.
-    pub fn reference(&self, marker: usize) -> Option<&str> {
-        let m = self.markers.get(marker).filter(|m| m.is_line())?;
-        let i = self.clip(&reference_name(&m.line))?;
-        Some(&self.clips[i].name)
+    /// What the lines are to sound like, as clips to be listened to: each with
+    /// its marker, and where that is. They are in no track, nor in the mix.
+    pub fn references_as_clips(&self) -> Vec<(usize, Clip)> {
+        let one = |(i, m): (usize, &Marker)| {
+            let r = m.reference.as_ref()?;
+            let take = Take {
+                file: r.file.clone(),
+                secs: r.secs,
+                pieces: Vec::new(),
+            };
+            let clip = Clip {
+                takes: vec![take],
+                take: Some(1),
+                ..Clip::new(reference_name(&m.line), REFERENCE, m.start)
+            };
+            Some((i, clip))
+        };
+        self.markers.iter().enumerate().filter_map(one).collect()
+    }
+
+    /// The project with the references as clips after its own, on their track.
+    pub fn with_references(&self) -> Self {
+        let mut all = self.clone();
+        // No track of the person's is called nothing: once is enough.
+        if self.tracks.iter().any(|t| t.name.is_empty()) {
+            return all;
+        }
+        all.tracks.push(self.references.clone());
+        let clips = self.references_as_clips().into_iter().map(|(_, c)| Clip {
+            track: String::new(),
+            ..c
+        });
+        all.clips.extend(clips);
+        all
+    }
+
+    /// Whether the references are heard with the tracks.
+    pub fn hears_references(&self) -> bool {
+        let r = &self.references;
+        let solo = r.solo || self.tracks.iter().any(|t| t.solo);
+        let there = self.markers.iter().any(|m| m.reference.is_some());
+        there && if solo { r.solo } else { !r.mute }
+    }
+
+    /// All that is heard of it when it plays, and that is mixed.
+    pub fn sounding(&self) -> Self {
+        match self.hears_references() {
+            true => self.with_references(),
+            false => self.clone(),
+        }
+    }
+
+    /// What there is to load, from the project's folder.
+    pub fn files(&self) -> Vec<&PathBuf> {
+        let takes = self.clips.iter().filter_map(Clip::chosen).map(|t| &t.file);
+        let refers = self.markers.iter().filter_map(|m| m.reference.as_ref());
+        takes.chain(refers.map(|r| &r.file)).collect()
+    }
+
+    /// What the reference of a line is called, when there is one.
+    pub fn reference(&self, marker: usize) -> Option<String> {
+        let m = self.markers.get(marker)?;
+        m.reference.as_ref().map(|_| reference_name(&m.line))
     }
 }
 
@@ -1154,6 +1193,8 @@ pub struct MarkerReport {
     pub span: (f64, f64),
     /// The clip with its recording; none: it is still to be recorded.
     pub clip: Option<String>,
+    /// What it is to sound like: `play_clip` plays it.
+    pub reference: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1576,8 +1617,20 @@ track = 'Orc'
         sheet("File,Text,Reference\nORC/a,One,like.wav\nELF/b.mp3,Two,\nc,Three,\n");
         let mut s = Session::open(&csv).unwrap();
         let tracks: Vec<_> = s.project.tracks.iter().map(|t| t.name.clone()).collect();
-        assert_eq!(tracks, ["ORC", "ELF", FIRST_TRACK, REFERENCE]);
-        assert!(s.project.tracks[3].mute);
+        assert_eq!(tracks, ["ORC", "ELF", FIRST_TRACK]);
+        // The reference is the line's, and in no track.
+        assert_eq!(s.project.reference(0).as_deref(), Some("Reference/ORC/a"));
+        assert_eq!(s.project.reference(1), None);
+        let heard = s.project.with_references();
+        assert_eq!((heard.clips.len(), heard.tracks.len()), (1, 4));
+        assert!((heard.end() - 2.0).abs() < 0.01 && s.project.end() == 0.0);
+        // Not in the mix until its track is.
+        assert_eq!(s.project.sounding(), s.project);
+        s.project.references.mute = false;
+        assert_eq!(s.project.sounding().sounding().clips.len(), 1);
+        s.project.tracks[0].solo = true;
+        assert_eq!(s.project.sounding(), s.project);
+        (s.project.tracks[0].solo, s.project.references.mute) = (false, true);
         assert_eq!(s.project.script_track(), "lines");
         s.project.rename_script_track(" Orcs, day 2 ");
         assert_eq!(s.project.script_track(), "Orcs, day 2");
@@ -1588,11 +1641,7 @@ track = 'Orc'
         // As long as the reference, that is where the line will be.
         let a = &s.project.markers[0];
         assert!((a.end - a.start - 2.0).abs() < 0.01);
-        assert_eq!(s.project.under(0), [0]);
-        assert!(
-            s.project.clip_of(0).is_none(),
-            "the reference is no recording"
-        );
+        assert!(s.project.clip_of(0).is_none());
         assert!((s.project.markers[1].start - a.end - GAP).abs() < 1e-9);
         say(&mut s, 0, &voice());
         assert!((s.project.markers[0].end - 2.0).abs() < 0.01);
@@ -1615,7 +1664,7 @@ track = 'Orc'
         assert_eq!(of(&s, "Better").text, "One!");
         assert!(!of(&s, "ELF/b").is_line() && of(&s, "d").is_line());
         assert!(s.project.marker("c").is_none());
-        assert!(s.project.clip("Reference/ORC/a").is_none());
+        assert!(s.project.markers.iter().all(|m| m.reference.is_none()));
 
         // Who else writes the file is not written over.
         let text = std::fs::read_to_string(&s.file).unwrap();

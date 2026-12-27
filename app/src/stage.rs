@@ -2,7 +2,7 @@
 //! clips under the pointer, and the deck at the bottom.
 
 use auriscope::audio::input;
-use auriscope::project::{MASTER, Marker, Rack, Track, VOLUME};
+use auriscope::project::{MASTER, Marker, Rack, SCRIPT, Track, VOLUME};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -23,7 +23,7 @@ use crate::rack::Knob;
 use crate::side::{add_menu, choice, heading, preset_menu, slid};
 use crate::studio::{Clip, Grip, Phase, RATE, Studio, pulled};
 use crate::suite::Suite;
-use crate::track::{self, Edge, FLAGS, Hold, RULER, flag_at, hold, lane_at, lanes, secs, time_at};
+use crate::track::{self, Edge, Hold, RULER, flag_at, hold, lane_at, lanes, secs, time_at};
 use crate::window::{CLICK, Held, Shell};
 use crate::{keys, text, theme, views};
 
@@ -38,7 +38,8 @@ pub enum Pull {
     /// The lower edge of a track, by its number: how tall it was, and where the
     /// pointer took it. `all`: the others are made as tall.
     Height {
-        lane: usize,
+        /// None: the track of the script.
+        lane: Option<usize>,
         high: f32,
         at: Pixels,
         all: bool,
@@ -78,6 +79,8 @@ pub enum Pull {
 
 /// A track lower than this has no room for its buttons.
 pub const LOW: f32 = 60.0;
+/// From here on there is room to say how many markers there are, too.
+const COUNTED: f32 = 76.0;
 /// What there is of a track to take it by, to make it taller.
 const EDGE: f32 = 6.0;
 
@@ -236,6 +239,7 @@ impl Shell {
         let tool = s.tool;
         self.studio.update(cx, |s, cx| {
             s.track = lane;
+            s.off_script();
             if let Some((c, h)) = &held {
                 let piece = match h {
                     Hold::Piece(p, _) => *p,
@@ -304,11 +308,19 @@ impl Shell {
                 all,
             }) => {
                 // With all of them, those over it get taller as well.
-                let of = if *all { *lane + 1 } else { 1 };
+                let of = match lane {
+                    Some(lane) if *all => *lane + 1,
+                    _ => 1,
+                };
                 let to = *high + f32::from(e.position.y - *at) / of as f32;
                 let (lane, all) = (*lane, *all);
                 self.studio.update(cx, |s, cx| {
-                    s.set_heights(|i, _| (all || i == lane).then_some(Some(to)));
+                    match lane {
+                        None => s.set_script_height(Some(to)),
+                        Some(lane) => {
+                            s.set_heights(|i, _| (all || i == lane).then_some(Some(to)));
+                        }
+                    }
                     cx.notify();
                 });
             }
@@ -435,11 +447,20 @@ impl Shell {
     }
 
     /// Twice, and it is as tall as it was at first.
-    fn hold_edge(&mut self, lane: usize, high: f32, e: &MouseDownEvent, cx: &mut Context<Self>) {
+    fn hold_edge(
+        &mut self,
+        lane: Option<usize>,
+        high: f32,
+        e: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
         let all = e.modifiers.control || e.modifiers.platform;
         if e.click_count > 1 {
             self.studio.update(cx, |s, cx| {
-                s.set_heights(|i, _| (all || i == lane).then_some(None));
+                match lane {
+                    None => s.set_script_height(None),
+                    Some(lane) => s.set_heights(|i, _| (all || i == lane).then_some(None)),
+                }
                 cx.notify();
             });
             return;
@@ -718,16 +739,18 @@ impl Shell {
         let there = s.racked().is_some();
         let open: Vec<_> = (1..=effects.len()).map(|n| s.floats(n)).collect();
         let channel: Option<Track> = match rack {
-            Rack::Track => s.track_now().cloned(),
+            Rack::Track | Rack::Script => s.strip_now().cloned(),
             Rack::Master => project.map(|p| p.master.clone()),
             Rack::Clip => None,
         };
         let whose = match &rack {
             Rack::Clip => s.sheet().map(|c| c.name.clone()),
+            Rack::Script => project.map(|p| p.script_track()),
             _ => channel.as_ref().map(|t| t.name.clone()),
         };
         let colour = match rack {
             Rack::Master => theme::accent(),
+            Rack::Script => theme::ink(),
             _ => track::colour(s.track_now()),
         };
         let clip = (rack == Rack::Clip).then(|| self.clip_card(s));
@@ -737,7 +760,9 @@ impl Shell {
             (Rack::Master, MASTER),
         ]
         .map(|(of, name)| {
-            let is = of == rack;
+            // That of the script is a track too.
+            let is = of == rack || (of == Rack::Track && rack == Rack::Script);
+            let of = if is { rack.clone() } else { of };
             choice(
                 suite,
                 format!("rack-{name}"),
@@ -759,7 +784,10 @@ impl Shell {
             .map(|(i, e)| insert(suite, i + 1, e, open[i], on))
             .collect();
         let bars = channel.map(|t| {
-            let who = t.name.clone();
+            let who = match rack {
+                Rack::Script => SCRIPT.to_owned(),
+                _ => t.name.clone(),
+            };
             v_flex()
                 .gap_2()
                 .child(slid(&fader(t.volume_db), Held::Fader(who.clone()), cx))
@@ -889,11 +917,15 @@ impl Shell {
         let (scroll, now) = (s.scroll, s.track);
         let script = s.project().map_or(String::new(), |p| p.script_track());
         let shown = s.script_open;
+        let tall = track::flags(s);
+        let refers = !s.references.is_empty();
+        let own = s.project().map(|p| p.references.clone()).filter(|_| refers);
+        let on_script = s.rack == Rack::Script;
         let count = text::markers(s.project().map_or(0, |p| p.markers.len()));
         let each: Vec<_> = tracks
             .iter()
             .enumerate()
-            .map(|(i, t)| self.name(i, t, i == now, lanes.high(i), cx))
+            .map(|(i, t)| self.name(i, t, i == now && !on_script, lanes.high(i), cx))
             .collect();
         let add = |id, command| {
             let button = act(&self.suite, id, text::ADD, "", command);
@@ -924,13 +956,26 @@ impl Shell {
             // The track of the script: over the others, and it stays there.
             .child(
                 v_flex()
-                    .h(px(FLAGS))
+                    .id("track-script")
+                    .h(px(tall))
                     .flex_none()
                     .relative()
                     .pl_3()
                     .pr_2()
                     .py_1()
-                    .bg(theme::card())
+                    .gap_1p5()
+                    .bg(if on_script {
+                        theme::raised()
+                    } else {
+                        theme::card()
+                    })
+                    .on_click({
+                        let suite = self.suite.clone();
+                        move |_, _, cx| {
+                            let which = SCRIPT.to_owned();
+                            suite.press(Command::Track { which }, cx);
+                        }
+                    })
                     .border_b_1()
                     .border_color(theme::line())
                     .child(
@@ -975,13 +1020,27 @@ impl Shell {
                                     ),
                             ),
                     )
-                    .child(
-                        div()
-                            .px_1p5()
-                            .text_size(px(12.))
-                            .text_color(theme::dim())
-                            .child(count),
-                    ),
+                    .overflow_hidden()
+                    .when(tall >= track::FLAGS.0, |v| match &own {
+                        Some(t) => v.child(self.switches("script", SCRIPT, t)),
+                        None => v.child(
+                            div()
+                                .px_1p5()
+                                .text_size(px(12.))
+                                .text_color(theme::dim())
+                                .child(count.clone()),
+                        ),
+                    })
+                    .when(own.is_some() && tall >= COUNTED, |v| {
+                        v.child(
+                            div()
+                                .px_1p5()
+                                .text_size(px(12.))
+                                .text_color(theme::dim())
+                                .child(count.clone()),
+                        )
+                    })
+                    .child(self.edge(None, tall, cx)),
             )
             .child(
                 div()
@@ -989,6 +1048,91 @@ impl Shell {
                     .min_h_0()
                     .overflow_hidden()
                     .child(v_flex().mt(px(-scroll)).children(each)),
+            )
+    }
+
+    /// The lower edge of a track, to pull.
+    fn edge(
+        &self,
+        lane: Option<usize>,
+        high: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = lane.map_or(0, |l| l + 1);
+        div()
+            .id(("track-edge", id))
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(px(EDGE))
+            .occlude()
+            .cursor_row_resize()
+            .hover(|d| d.bg(theme::accent().opacity(0.6)))
+            .tooltip(|window, cx| Tooltip::new(text::TRACK_EDGE).build(window, cx))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.hold_edge(lane, high, e, cx);
+                }),
+            )
+    }
+
+    /// Mute, solo and effects of a track, and its volume. `who` is its name.
+    fn switches(&self, of: &str, who: &str, t: &Track) -> impl IntoElement + use<> {
+        let track = || Some(who.to_owned());
+        let small = |id: &str, label: &'static str, tip, on: bool, colour, command: Command| {
+            let suite = self.suite.clone();
+            Button::new(SharedString::from(format!("{id}-{of}")))
+                .xsmall()
+                .label(label)
+                .tooltip(tip)
+                .when(on, |b| b.bg(colour).text_color(theme::on_accent()))
+                .on_click(move |_, _, cx| suite.press(command.clone(), cx))
+        };
+        h_flex()
+            .gap_1()
+            .child(small(
+                "mute",
+                "M",
+                keys::tip(text::MUTE_TRACK, "mute_track"),
+                t.mute,
+                theme::warn(),
+                Command::MuteTrack {
+                    on: !t.mute,
+                    track: track(),
+                },
+            ))
+            .child(small(
+                "solo",
+                "S",
+                keys::tip(text::SOLO, "solo_track"),
+                t.solo,
+                theme::good(),
+                Command::Solo {
+                    on: !t.solo,
+                    track: track(),
+                },
+            ))
+            .child(small(
+                "fx",
+                "FX",
+                keys::tip(text::TRACK_EFFECTS, "track_effects"),
+                t.effects_on && !t.effects.is_empty(),
+                theme::accent(),
+                Command::TrackEffects {
+                    on: !t.effects_on,
+                    track: track(),
+                },
+            ))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .font_family(theme::MONO)
+                    .text_size(px(11.))
+                    .text_color(theme::dim())
+                    .child(format!("{:+.1}", t.volume_db).replace('-', "−")),
             )
     }
 
@@ -1001,16 +1145,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let suite = self.suite.clone();
-        let who = || Some(t.name.clone());
-        let small = |id: &str, label: &'static str, tip, on: bool, colour, command: Command| {
-            let suite = self.suite.clone();
-            Button::new(SharedString::from(format!("{id}-{i}")))
-                .xsmall()
-                .label(label)
-                .tooltip(tip)
-                .when(on, |b| b.bg(colour).text_color(theme::on_accent()))
-                .on_click(move |_, _, cx| suite.press(command.clone(), cx))
-        };
         let which = (i + 1).to_string();
         let name = match now {
             true => self.typed(What::Track, t.name.clone(), cx),
@@ -1070,73 +1204,10 @@ impl Shell {
             )
             // A low one has only its name.
             .when(high >= LOW, |v| {
-                v.child(
-                    h_flex()
-                        .gap_1()
-                        .child(small(
-                            "mute",
-                            "M",
-                            keys::tip(text::MUTE_TRACK, "mute_track"),
-                            t.mute,
-                            theme::warn(),
-                            Command::MuteTrack {
-                                on: !t.mute,
-                                track: who(),
-                            },
-                        ))
-                        .child(small(
-                            "solo",
-                            "S",
-                            keys::tip(text::SOLO, "solo_track"),
-                            t.solo,
-                            theme::good(),
-                            Command::Solo {
-                                on: !t.solo,
-                                track: who(),
-                            },
-                        ))
-                        .child(small(
-                            "fx",
-                            "FX",
-                            keys::tip(text::TRACK_EFFECTS, "track_effects"),
-                            t.effects_on && !t.effects.is_empty(),
-                            theme::accent(),
-                            Command::TrackEffects {
-                                on: !t.effects_on,
-                                track: who(),
-                            },
-                        ))
-                        .child(div().flex_1())
-                        .child(
-                            div()
-                                .font_family(theme::MONO)
-                                .text_size(px(11.))
-                                .text_color(theme::dim())
-                                .child(format!("{:+.1}", t.volume_db).replace('-', "−")),
-                        ),
-                )
+                v.child(self.switches(&i.to_string(), &t.name, t))
             })
             .overflow_hidden()
-            .child(
-                div()
-                    .id(("track-edge", i))
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(EDGE))
-                    .occlude()
-                    .cursor_row_resize()
-                    .hover(|d| d.bg(theme::accent().opacity(0.6)))
-                    .tooltip(|window, cx| Tooltip::new(text::TRACK_EDGE).build(window, cx))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.hold_edge(i, high, e, cx);
-                        }),
-                    ),
-            )
+            .child(self.edge(Some(i), high, cx))
             .on_click(move |_, _, cx| {
                 let which = which.clone();
                 suite.press(Command::Track { which }, cx);

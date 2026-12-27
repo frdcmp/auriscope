@@ -383,3 +383,8 @@ pub fn or_open(key: &str) -> String {
     format!("or open one with {key}")
 }
 pub const TRACK_EDGE: &str = "Drag: taller or lower. Ctrl: all of them. Twice: as at first";
+pub const ONLY_TRACKS: &str = "only a track can have clips on it";
+
+pub fn refers(secs: f64) -> String {
+    format!("reference {secs:.1} s")
+}
