@@ -56,7 +56,6 @@ pub const PREVIOUS_TAKE: &str = "Previous take";
 pub const NEXT_TAKE: &str = "Next take";
 pub const SYSTEM_MIC: &str = "System microphone";
 pub const VOICE_INPUT: &str = "Automatic: where the voice is";
-pub const MIC_TEST: &str = "Test: speak for 3 seconds";
 pub const TESTING: &str = "Speak: you will hear it in a moment";
 
 pub fn mic_is(hz: u32, channels: usize) -> String {
@@ -329,7 +328,6 @@ pub const REMOVE_CLIP: &str = "Its recordings stay in the audio folder";
 pub const RIPPLE_HINT: &str = "Ripple: a clip that gets longer moves the ones after it";
 pub const IMPORT: &str = "Import";
 pub const PLAY_CLIP: &str = "Play the clip";
-pub const HEAR_OTHERS: &str = "Hear the other tracks while recording";
 
 pub const EXPORT: &str = "Export…";
 pub const EXPORT_HINT: &str = "The tracks and markers you choose, in any format";
@@ -366,7 +364,11 @@ pub const FOLDER: &str = "Folder";
 pub const CHOOSE: &str = "Choose…";
 
 pub const NEW_RATE: &str = "Sample rate of a new project";
-pub const RATE_HINT: &str = "Sample rate of the project. The recordings stay as they are";
+
+/// At the top: the microphone and the sample rate.
+pub fn audio(mic: &str, rate: u32) -> String {
+    format!("{mic}  ·  {}", khz(rate))
+}
 
 /// 44100 is `44.1 kHz`.
 pub fn khz(hz: u32) -> String {
@@ -418,7 +420,7 @@ pub const SETTINGS: &str = "Settings";
 pub const OF_PROGRAM: &str = "Auriscope";
 pub const OF_PROJECT: &str = "This project";
 pub const AUDIO: &str = "Audio";
-pub const AUDIO_SETTINGS: &str = "Audio settings…";
+pub const AUDIO_SETTINGS: &str = "Audio settings";
 pub const PLAYBACK: &str = "Playback and recording";
 pub const NEW_PROJECTS: &str = "New projects";
 pub const VERSION: &str = "Version";
@@ -441,6 +443,7 @@ pub const CHANGE: &str = "Change…";
 pub const USUAL: &str = "Default";
 pub const PROJECT_RATE: &str = "Sample rate";
 pub const NEW_RATE_HINT: &str = "It can be changed later, in each project";
+pub const PROJECT_RATE_AUDIO: &str = "Sample rate of this project";
 pub const PROJECT_RATE_HINT: &str = "The recordings stay as they are";
 pub const PLACE: &str = "Location";
 pub const PROJECT_OUT: &str = "Master";

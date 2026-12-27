@@ -350,6 +350,19 @@ fn audio(suite: &Suite, cx: &App) -> AnyElement {
         }
         false => setting(text::MIC_LEVEL, text::MIC_CLOSED, div()),
     });
+    let open = s.project().filter(|_| suite.part(cx) == Part::Studio);
+    if let Some(now) = open.map(|p| p.sample_rate) {
+        let to = suite.clone();
+        let rate = text::khz(now);
+        let rate = press::select("project-rate", rate, WIDE, move |menu, _, _| {
+            rate_menu(&to, menu, now, |hz| Command::SampleRate { hz })
+        });
+        rows.push(setting(
+            text::PROJECT_RATE_AUDIO,
+            text::PROJECT_RATE_HINT,
+            rate,
+        ));
+    }
     all("settings-audio", rows)
 }
 
@@ -449,10 +462,6 @@ fn project_page(suite: &Suite, cx: &App) -> AnyElement {
             .label(text::SHOW_FOLDER)
             .on_click(move |_, _, cx| cx.reveal_path(&file))
     };
-    let (to, now) = (suite.clone(), p.sample_rate);
-    let rate = press::select("project-rate", text::khz(now), WIDE, move |menu, _, _| {
-        rate_menu(&to, menu, now, |hz| Command::SampleRate { hz })
-    });
     let out = |id, label, on: bool| {
         let track = Some(MASTER.to_owned());
         let b = act(suite, id, label, "", Command::TrackStereo { on, track });
@@ -480,7 +489,6 @@ fn project_page(suite: &Suite, cx: &App) -> AnyElement {
     let export = opens("project-export", Command::ExportPanel { on: true });
     let rows = vec![
         setting(text::PLACE, file.display().to_string(), show),
-        setting(text::PROJECT_RATE, text::PROJECT_RATE_HINT, rate),
         setting(text::PROJECT_OUT, text::PROJECT_OUT_HINT, out),
         setting(text::PROJECT_RIPPLE, text::PROJECT_RIPPLE_HINT, ripple),
         setting(text::PROJECT_HISTORY, "", history),

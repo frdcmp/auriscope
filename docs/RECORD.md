@@ -108,7 +108,7 @@ recordings are never changed, so a copy of the `.auri` is enough. Opening one of
 goes back to it.
 
 **The sample rate** is the project's: 48 kHz, or the one chosen beside *New project*; a project
-made from a sound has the sound's. Change it at any time, at the top of the window or with `ctl
+made from a sound has the sound's. Change it at any time, in the settings under **Audio** or with `ctl
 sample_rate 44100`. Nothing in `data/raw/` is converted: every file stays at the rate it was made
 at (a recording, at the microphone's) and is brought to the project's in memory, always from
 the original. A clip whose own rate is another says which: `44.1k`.
@@ -303,8 +303,8 @@ the recording is cut. On the chosen clip the white edges are the start and the e
 yellow dots its fades. What is cut away can always be pulled back. **Remove pauses** shortens
 every pause; **Trim silence** cuts what is before and after the voice. Drag sounds from a
 folder over a track to see where they will go, and drop them; or use **Import**. **Recent** has
-the projects that were open last. The microphone is chosen at the top, with its input and a
-test. Everything is saved as it is done.
+the projects that were open last. The microphone and the
+sample rate are said at the top: a press there opens their settings. Everything is saved as it is done.
 
 ## Settings
 
@@ -313,12 +313,12 @@ is open:
 
 | | |
 | :--- | :--- |
-| **Audio** | where it plays (`ctl speakers NAME`) and what it records from (`ctl mic NAME`), each with a test; the default input of the tracks, and the level |
+| **Audio** | where it plays (`ctl speakers NAME`) and what it records from (`ctl mic NAME`), each with a test; the default input of the tracks, the level, and the sample rate of the project |
 | **Playback and recording** | where the playhead goes on stop, whether the other tracks are heard while recording |
 | **New projects** | their folder and sample rate (`ctl projects_folder PATH`, `ctl new_rate HZ`) |
 | **Key commands** | the keys of every command |
 | **Version** | which one it is, whether a newer one is looked for, the folder of your settings and presets |
-| **This project** | where it is, its sample rate, stereo or mono out, Ripple; its versions, its export options |
+| **This project** | where it is, stereo or mono out, Ripple; its versions, its export options |
 
 On Linux the *system output* and the *system microphone* are those chosen on the desktop. Another
 one is used directly, and may be busy while something else plays through it.

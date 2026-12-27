@@ -1127,37 +1127,23 @@ impl Shell {
             Ok(m) => m.device_name.clone(),
             Err(_) => text::NO_MIC.into(),
         };
-        let suite = self.suite.clone();
-        let mic = press::button("mic")
+        let rate = s.project().map_or(0, |p| p.sample_rate);
+        // Only said here: they are chosen in the settings.
+        let audio = Command::Settings {
+            page: Some(Page::Audio),
+        };
+        let audio = act(&self.suite, "audio", text::audio(&mic, rate), "", audio)
             .ghost()
             .small()
             .icon(IconName::Mic)
-            .label(mic)
-            .max_w(px(260.))
-            .dropdown_caret(true);
-        let mic = press::menu(mic, Side::Right, move |menu, _, cx| {
-            mic_menu(&suite, menu, cx)
-        });
-        let now = s.project().map_or(0, |p| p.sample_rate);
-        let suite = self.suite.clone();
-        let rate = press::button("sample-rate")
-            .ghost()
-            .small()
-            .label(text::khz(now))
-            .tooltip(text::RATE_HINT)
-            .dropdown_caret(true);
-        let rate = press::menu(rate, Side::Right, move |menu, _, _| {
-            rate_menu(&suite, menu, now, |hz| Command::SampleRate { hz })
-        });
+            .max_w(px(320.))
+            .tooltip(text::AUDIO_SETTINGS);
         let export = Command::ExportPanel { on: true };
         let export = act(&self.suite, "export", text::EXPORT, "", export)
             .small()
             .primary()
             .tooltip(keys::tip(text::EXPORT_HINT, "export"));
-        std::iter::once(mic.into_any_element())
-            .chain([rate.into_any_element()])
-            .chain([export.into_any_element()])
-            .collect()
+        vec![audio.into_any_element(), export.into_any_element()]
     }
 
     pub fn stage(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2622,23 +2608,6 @@ pub fn mic_inputs(suite: &Suite, menu: Menu, cx: &App) -> Menu {
             command,
         ))
     })
-}
-
-fn mic_menu(suite: &Suite, menu: Menu, cx: &App) -> Menu {
-    let s = suite.studio.read(cx);
-    let mut menu = mics(suite, menu, cx);
-    if s.mic.as_ref().is_ok_and(|m| m.channels > 1) {
-        menu = mic_inputs(suite, menu.separator(), cx);
-    }
-    let others = s.prefs.hear_others;
-    let hear = Command::HearOthers { on: !others };
-    let audio = Command::Settings {
-        page: Some(Page::Audio),
-    };
-    menu.separator()
-        .item(pick(suite, text::HEAR_OTHERS.into(), others, hear))
-        .item(pick(suite, text::MIC_TEST.into(), false, Command::MicTest))
-        .item(pick(suite, text::AUDIO_SETTINGS.into(), false, audio))
 }
 
 /// The sample rates, the one of `now` ticked.
