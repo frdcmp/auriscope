@@ -206,6 +206,7 @@ pub struct Studio {
     pub snap: bool,
     pub script_open: bool,
     pub export_open: bool,
+    copied: Option<auriscope::project::Clip>,
     /// Files held over the tracks, before they are let go.
     pub landing: Option<Landing>,
     pub gain_db: f32,
@@ -387,6 +388,7 @@ impl Studio {
             snap: true,
             script_open: false,
             export_open: false,
+            copied: None,
             landing: None,
             gain_db: 0.0,
             phase: Phase::Idle,
@@ -680,6 +682,8 @@ impl Studio {
         (self.desk, self.engine) = (None, None);
         (self.track, self.rack) = (0, Rack::Track);
         self.windows.clear();
+        // Its recordings are in the folder of the other project.
+        self.copied = None;
         (self.selection, self.exporting, self.export_open) = (None, None, false);
         (self.head, self.scroll) = (0.0, 0.0);
         (self.mark, self.cur) = (None, None);
@@ -1079,6 +1083,35 @@ impl Studio {
         })?;
         if let Some((a, _)) = self.selection.take() {
             self.head = a;
+        }
+        Ok(())
+    }
+
+    fn copy(&mut self, cut: bool) -> Result<(), String> {
+        let clip = self.clip().ok_or(text::NO_RECORDING)?;
+        let range = match (self.selection, clip.edit.pieces.get(self.piece)) {
+            (Some((a, b)), _) => Some((clip.within(a), clip.within(b))),
+            (None, Some(p)) if clip.edit.pieces.len() > 1 => Some((p.at, p.at + p.secs())),
+            _ => None,
+        };
+        let project = self.project().ok_or(text::NOTHING_OPEN)?;
+        self.copied = Some(project.copy(clip.of, range).map_err(said)?);
+        if cut { self.cut(false) } else { Ok(()) }
+    }
+
+    /// The playhead goes to its end: once more, and it is there twice.
+    fn paste(&mut self) -> Result<(), String> {
+        let copied = self.copied.clone().ok_or(text::NOTHING_COPIED)?;
+        let track = self.track_now().ok_or(text::NO_TRACK)?.name.clone();
+        if self.is_playing() {
+            self.stop();
+        }
+        let at = self.head;
+        let new = self.change("", |s| Ok(s.project.paste(copied, &track, at)))?;
+        self.selection = None;
+        self.choose(new, 0);
+        if let Some(end) = self.clip().map(|c| c.end()) {
+            self.head = end;
         }
         Ok(())
     }
@@ -1509,7 +1542,7 @@ impl Studio {
         self.sounds.insert(file, sound);
         self.choose(of, 0);
         if let Some((a, b)) = self.clip().map(|c| (c.start(), c.end())) {
-            self.head = a;
+            self.head = if self.prefs.stop_returns { a } else { b };
             self.show((a - 0.2).max(0.0), b + 0.2);
         }
         Ok(())
@@ -1532,12 +1565,19 @@ impl Studio {
         }
     }
 
-    /// Silence, and the playhead back where it started.
-    pub fn stop(&mut self) {
-        self.wanted = None;
-        if let Some(p) = self.playing.take() {
+    /// The playhead goes back to where it started, or stays.
+    fn halt(&mut self) {
+        if let Some(p) = self.playing.take()
+            && self.prefs.stop_returns
+        {
             self.head = p.back;
         }
+    }
+
+    /// Silence.
+    pub fn stop(&mut self) {
+        self.wanted = None;
+        self.halt();
         if let Some(e) = &self.engine {
             e.pause();
         }
@@ -1626,9 +1666,7 @@ impl Studio {
         // What plays goes at one rate: with another it starts anew.
         let other = |d: &Desk| d.rate() != program.rate();
         if self.desk.as_ref().is_some_and(other) {
-            if let Some(p) = self.playing.take() {
-                self.head = p.back;
-            }
+            self.halt();
             (self.desk, self.engine) = (None, None);
         }
         match &self.desk {
@@ -2248,6 +2286,8 @@ impl Studio {
                 self.move_clip("", cur.ok_or(text::NO_CLIP)?, at, lane)?;
             }
             MuteClip { on } => self.on_clip(|c| c.mute = on)?,
+            Copy { cut } => self.copy(cut)?,
+            Paste => self.paste()?,
             Duplicate => {
                 let cur = self.clip().ok_or(text::NO_RECORDING)?.of;
                 let new = self.change("", |s| Ok(s.project.duplicate(cur)))?;
@@ -2389,6 +2429,7 @@ impl Studio {
             looping: self.looping,
             ripple: p.ripple,
             hear_others: self.prefs.hear_others,
+            stop_returns: self.prefs.stop_returns,
             microphone: self.mic.as_ref().ok().map(|m| m.device_name.clone()),
             busy: self.busy.map(Into::into),
             error: self.error.clone().or(self.trouble.clone()),
@@ -2600,6 +2641,44 @@ mod tests {
         s.effects(&Command::RemoveEffect { number: 1 }, &orc);
         s.settle_windows();
         assert_eq!(open(&s), [(1, "pitch")]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn what_is_copied_goes_where_the_playhead_is() {
+        let (dir, mut s) = studio("copies", "File,Text\nORC/a,One\n");
+        assert_eq!(s.copy(false), Err(text::NO_RECORDING.into()));
+        assert_eq!(s.paste(), Err(text::NOTHING_COPIED.into()));
+        s.take_in(voice(2.0), 48_000, None).unwrap();
+        let (a, b) = s.clip().map(|c| (c.start(), c.end())).unwrap();
+        // Half of it, and silence in its place.
+        s.selection = Some((a, a + (b - a) / 2.0));
+        s.copy(true).unwrap();
+        assert!(s.clip().unwrap().start() > a + 0.1);
+        s.head = 10.0;
+        s.paste().unwrap();
+        s.paste().unwrap();
+        let clips = &s.project().unwrap().clips;
+        let at: Vec<_> = clips[1..].iter().map(|c| c.start).collect();
+        let half = (b - a) / 2.0;
+        assert!((at[0] - 10.0).abs() < 1e-6 && (at[1] - 10.0 - half).abs() < 1e-3);
+        assert!((s.head - 10.0 - 2.0 * half).abs() < 1e-3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn on_stop_it_goes_back_or_stays() {
+        let (dir, mut s) = studio("stops", "File,Text\nORC/a,One\n");
+        for (returns, at) in [(true, 1.0), (false, 3.0)] {
+            s.prefs.stop_returns = returns;
+            s.playing = Some(Playing {
+                back: 1.0,
+                until: None,
+            });
+            s.head = 3.0;
+            s.stop();
+            assert_eq!(s.head, at);
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

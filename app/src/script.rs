@@ -18,7 +18,7 @@ use crate::stage::start_or_stop;
 use crate::studio::{Phase, Studio};
 use crate::suite::Suite;
 use crate::window::Shell;
-use crate::{text, theme, views};
+use crate::{keys, text, theme, views};
 
 const ROW: f32 = 46.0;
 
@@ -203,7 +203,7 @@ fn controls(shell: &Shell, s: &Studio) -> impl IntoElement + use<> {
                 .child(shell.key(
                     "line-before",
                     IconName::SkipBack,
-                    text::PREVIOUS,
+                    keys::tip(text::PREVIOUS, "previous_marker"),
                     false,
                     line("previous"),
                 ))
@@ -224,7 +224,7 @@ fn controls(shell: &Shell, s: &Studio) -> impl IntoElement + use<> {
                     shell.key(
                         "line-play",
                         play,
-                        text::PLAY_CLIP,
+                        keys::tip(text::PLAY_CLIP, "play_clip"),
                         false,
                         match playing {
                             true => Command::Pause,
@@ -236,7 +236,7 @@ fn controls(shell: &Shell, s: &Studio) -> impl IntoElement + use<> {
                 .child(shell.key(
                     "line-after",
                     IconName::SkipForward,
-                    text::NEXT,
+                    keys::tip(text::NEXT, "next_marker"),
                     false,
                     line("next"),
                 )),

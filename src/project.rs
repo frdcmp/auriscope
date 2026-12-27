@@ -898,6 +898,36 @@ impl Project {
         clip + 1
     }
 
+    /// A clip to put elsewhere: all of it, or what is between two times of its
+    /// edit.
+    pub fn copy(&self, clip: usize, range: Option<(f64, f64)>) -> Result<Clip> {
+        let mut new = self.clips[clip].clone();
+        if let Some((a, b)) = range {
+            let take = new.chosen().context("nothing is recorded in it")?;
+            let mut edit = take.edit();
+            edit.keep(a, b);
+            if edit.pieces.is_empty() {
+                bail!("the selection is not on the chosen clip");
+            }
+            let pieces = edit.pieces;
+            new.takes = vec![Take {
+                pieces,
+                ..take.clone()
+            }];
+            new.take = Some(1);
+        }
+        Ok(new)
+    }
+
+    /// Puts it on a track. Its number.
+    pub fn paste(&mut self, mut clip: Clip, track: &str, at: f64) -> usize {
+        clip.name = self.clip_name(&clip.name);
+        clip.track = track.to_owned();
+        clip.start = at;
+        self.clips.push(clip);
+        self.clips.len() - 1
+    }
+
     /// Makes two clips of one, at a time of its edit. The second's number.
     pub fn split(&mut self, clip: usize, at: f64) -> Result<usize> {
         let c = &self.clips[clip];

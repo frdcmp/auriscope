@@ -7,7 +7,6 @@ pub const STUDIO: &str = "Studio";
 
 pub const OPEN: &str = "Open";
 pub const EMPTY_TITLE: &str = "Drop a sound here";
-pub const EMPTY_HINT: &str = "or open one with Ctrl+O";
 pub const OPEN_SCRIPT: &str = "Open…";
 pub const SAVE_TEMPLATE: &str = "Save a script template…";
 pub const RECENT: &str = "Recent";
@@ -38,15 +37,15 @@ pub const SELECT: &str = "Select";
 pub const SPLIT: &str = "Split";
 pub const PAUSES: &str = "Remove pauses";
 pub const SNAP: &str = "Snap";
-pub const UNDO: &str = "Undo (Ctrl+Z)";
-pub const REDO: &str = "Redo (Ctrl+Shift+Z)";
-pub const CLOSER: &str = "Closer (+)";
-pub const FURTHER: &str = "Further (−)";
+pub const UNDO: &str = "Undo";
+pub const REDO: &str = "Redo";
+pub const CLOSER: &str = "Closer";
+pub const FURTHER: &str = "Further";
 pub const TRIM: &str = "Trim silence";
 pub const TRIM_HINT: &str = "Cuts the silence before and after the voice";
 pub const SCRIPT_HINT: &str = "The script: what there is to say, and recording it";
-pub const PREVIOUS: &str = "The line before (↑)";
-pub const NEXT: &str = "The line after (↓)";
+pub const PREVIOUS: &str = "The line before";
+pub const NEXT: &str = "The line after";
 pub const PLAY_REFERENCE: &str = "Listen to the reference";
 pub const NO_LINE: &str = "Choose a line";
 pub const CLOSE: &str = "Close";
@@ -109,9 +108,9 @@ pub fn newer(version: &str) -> String {
 }
 
 pub const TO_START: &str = "Back to the start (Home)";
-pub const PLAY: &str = "Play or pause (Space)";
-pub const LOOP: &str = "Loop (L)";
-pub const FIT: &str = "Show everything (F)";
+pub const PLAY: &str = "Play or pause";
+pub const LOOP: &str = "Loop";
+pub const FIT: &str = "Show everything";
 pub const SPECTRUM: &str = "Live spectrum";
 pub const VOLUME: &str = "Volume";
 
@@ -246,7 +245,7 @@ pub const TRACKS: &str = "Tracks";
 pub const CLIP: &str = "Clip";
 pub const ADD: &str = "+";
 pub const REMOVE_TRACK: &str = "Remove the track and its clips";
-pub const MUTE_TRACK: &str = "Mute (Shift+M)";
+pub const MUTE_TRACK: &str = "Mute";
 pub const SOLO: &str = "Solo: only this one is heard";
 pub const TRACK_EFFECTS: &str = "Its effects, on or off";
 pub const CHANNEL: &str = "Channel";
@@ -264,11 +263,11 @@ pub const REMOVE_CLIP: &str = "Its recordings stay in the audio folder";
 pub const RIPPLE: &str = "Ripple";
 pub const RIPPLE_HINT: &str = "A clip that gets longer moves the ones after it";
 pub const IMPORT: &str = "Import";
-pub const PLAY_CLIP: &str = "Play the clip (Shift+Space)";
+pub const PLAY_CLIP: &str = "Play the clip";
 pub const HEAR_OTHERS: &str = "Hear the other tracks while recording";
 
 pub const EXPORT: &str = "Export…";
-pub const EXPORT_HINT: &str = "The tracks and markers you choose, in any format (Ctrl+E)";
+pub const EXPORT_HINT: &str = "The tracks and markers you choose, in any format";
 pub const EXPORT_TITLE: &str = "Export";
 pub const EXPORT_GO: &str = "Export";
 pub const EXPORTING_NOW: &str = "an export is still going";
@@ -352,7 +351,34 @@ pub fn exported(n: usize) -> String {
 pub const MARKER: &str = "marker";
 pub const ADD_MARKER: &str = "Marker";
 pub const ADD_MARKER_HINT: &str =
-    "Marks the selection, or the clip, with the name of a file: it is what gets exported (M)";
+    "Marks the selection, or the clip, with the name of a file: it is what gets exported";
 pub const NO_MARKER: &str = "no marker is chosen";
 pub const LINE_STAYS: &str = "it is a line of the script: take it out there";
 pub const IN_SELECTION: &str = "In the selection";
+
+pub const SETTINGS: &str = "Settings";
+pub const ON_STOP: &str = "On stop";
+pub const STOP_RETURNS: &str = "Back to where it started";
+pub const STOP_STAYS: &str = "Stay where it is";
+pub const STOP_RETURNS_HINT: &str = "On stop the playhead goes back to where it started";
+pub const KEYS: &str = "Key commands";
+pub const KEYS_HINT: &str = "Press a key to take it away, + to add one";
+pub const KEYS_RESET: &str = "All as at first";
+pub const KEY_RESET: &str = "As at first";
+pub const FIND_KEY: &str = "Find a command or a key";
+pub const PRESS_KEYS: &str = "Press the keys… (Esc: never mind)";
+pub const ADD_KEY: &str = "Add a key";
+pub const NO_TRACK: &str = "there is no track";
+pub const NOTHING_COPIED: &str = "nothing was copied";
+
+pub fn key_was(whose: &str) -> String {
+    format!("That key was of “{whose}”")
+}
+
+pub fn with_key(what: &str, key: &str) -> String {
+    format!("{what} ({key})")
+}
+
+pub fn or_open(key: &str) -> String {
+    format!("or open one with {key}")
+}

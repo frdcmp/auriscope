@@ -188,16 +188,32 @@ other tracks are heard meanwhile, and what is recorded lands where it was said.
 
 | Key | |
 | :--- | :--- |
-| **R** | record, and stop (Space stops too) |
-| **Space** | play from the playhead, or the selection; stop. **Shift+Space**: the clip, by itself |
-| **O**, **L** | the clip without effects; over and over |
-| **↑ ↓** | the marker before, after |
-| **1 2 3** | the tools: move, select, split. **S** splits at the playhead |
-| **M** | a marker around the selection, or the clip. **Shift+M**: mutes the track |
-| **Del**, **Shift+Del** | take out the selection, or the clip; leave silence there |
-| **Ctrl+D**, **Ctrl+E**, **Ctrl+S** | duplicate the clip; export; save now |
-| **F**, **+ −**, wheel | everything; zoom. Shift and the wheel: along. Ctrl and the wheel: up and down the tracks |
+| **R** or **\*** | record, and stop (Space stops too) |
+| **Space**, **0** | play from the playhead, or the selection, and stop; stop. **Shift+Space**: the clip, by itself |
+| **O**, **/** | the clip without effects; over and over |
+| **↑ ↓** or **Shift+B**, **Shift+N** | the marker before, after. **B**, **N**: the clip |
+| **Home** or **,**, **End**, **L** | the start, the end, the start of the selection or clip |
+| **1 2 3** | the tools: move, select, split. **Alt+X** splits at the playhead |
+| **Ctrl+X**, **Ctrl+C**, **Ctrl+V** | cut and copy the selection, or the clip; paste at the playhead, on the chosen track |
+| **Del**, **Shift+Del** | delete it and leave silence; delete it and close the gap |
+| **Ctrl+D**, **Shift+M** | duplicate, mute the clip |
+| **M**, **S**, **T** | mute, solo the track; add one |
+| **Insert**, **J** | a marker around the selection, or the clip; snap |
+| **G**, **H**, wheel | zoom out, in. **F**: everything. **Alt+S**, **Shift+E**: the selection, the clip |
+| Shift and the wheel, Alt and the wheel | along; up and down the tracks |
 | **Ctrl+Z**, **Ctrl+Shift+Z** | undo, redo |
+| **Ctrl+S**, **Ctrl+E**, **Ctrl+,** | save now, export, settings |
+
+They are Cubase's where Cubase has the same thing. In the **settings** (the gear at the top
+right) every command can have other keys, as many as you want, also those that have none at
+first, like **Trim silence** or **Ripple**. A key that is given to a command is taken from the
+one that had it. What you changed, and only that, is in `keys.json`, in `~/.config/auriscope`
+(on Windows `%APPDATA%\auriscope`): a new version keeps it. `ctl key split s alt-x` does the
+same, and `ctl state` has the `keys` of all of them.
+
+On stop the playhead goes back to where it started. To record or listen one piece after the
+other, press the arrow beside the loop (`ctl stop_returns off`): then it stays where it
+stopped, after a recording too.
 
 A marker is moved by its body, with what is under it, and made longer or shorter by its
 edges; press it twice to change its name. A marker as long as its recording stays so when

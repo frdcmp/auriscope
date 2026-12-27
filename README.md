@@ -211,18 +211,19 @@ Text is set in [Inter](https://rsms.me/inter/) and [JetBrains Mono](https://www.
 
 ## ⌨️ Keyboard and mouse
 
-| Player | | Studio | |
+| Player and Studio | | Studio | |
 | :--- | :--- | :--- | :--- |
-| `Space` | Play, pause | `R` | Record, stop |
-| `←` `→` | One second | `S` | Split at the playhead |
-| `Home` `End` | The start, the end | `Space` | Play, stop (`Shift`: the clip) |
-| `L` | Loop | `O` | Without effects |
-| `F` `+` `-` | Everything, closer, further | `1` `2` `3` | Move, select, split |
-| `Esc` | Drop the selection | `Del` | Take out the selection |
-| wheel | Zoom at the pointer | `M` | Add a marker |
-| `Shift`+wheel | Along the file | `Ctrl+Z` | Undo (`Ctrl+Shift+Z`: redo) |
+| `Space` | Play, stop | `R` or `*` | Record, stop |
+| `←` `→` | A little back, forward | `Ctrl+X` `C` `V` | Cut, copy, paste |
+| `Home` `End` | The start, the end | `Ctrl+Z` | Undo (`Ctrl+Shift+Z`: redo) |
+| `/` | Loop | `Del` | Delete (`Shift`: and close the gap) |
+| `G` `H` | Zoom out, in (`F`: everything) | `1` `2` `3` | Move, select, split |
+| `Esc` | Drop the selection | `Alt+X` | Split at the playhead |
+| wheel | Zoom at the pointer | `M` `S` | Mute, solo the track |
+| `Shift`+wheel | Along the file | `Insert` | Add a marker |
 | drag | Select | `↑` `↓` | The marker before, after |
 
+They are like Cubase's, and each can be changed in the settings (`Ctrl+,`).
 All of the Studio's are in [docs/RECORD.md](docs/RECORD.md).
 
 ---

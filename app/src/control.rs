@@ -315,6 +315,18 @@ pub enum Command {
     PlayDry,
     Escape,
     /// Whether the other tracks are heard while recording.
+    /// On stop the playhead goes back to where it started, or stays.
+    StopReturns {
+        on: bool,
+    },
+    Settings {
+        on: bool,
+    },
+    /// The keys of a command, as they are written: `h ctrl-+`, `none`, `default`.
+    Key {
+        id: String,
+        keys: String,
+    },
     HearOthers {
         on: bool,
     },
@@ -399,6 +411,13 @@ pub enum Command {
         on: bool,
     },
     Duplicate,
+    /// The selection, else the piece or the clip that is chosen; `cut` takes it
+    /// out as well.
+    Copy {
+        cut: bool,
+    },
+    /// What was copied, at the playhead on the chosen track.
+    Paste,
     /// All the markers one after the other, in the order of the list, with what
     /// is under them.
     Arrange,
@@ -483,6 +502,7 @@ pub struct StudioState {
     pub looping: bool,
     pub ripple: bool,
     pub hear_others: bool,
+    pub stop_returns: bool,
     pub microphone: Option<String>,
     pub busy: Option<String>,
     pub error: Option<String>,
@@ -508,6 +528,8 @@ pub struct Marker {
 pub struct State {
     pub part: Part,
     pub panel: Panel,
+    /// Of each command, the person's own or the usual ones.
+    pub keys: std::collections::BTreeMap<&'static str, Vec<String>>,
     pub file: Option<PathBuf>,
     pub duration: f64,
     pub sample_rate: u32,
@@ -587,14 +609,16 @@ Markers   marker FILE|N|next|previous                add_marker [FILE]
 Clips     clip NAME|N|next|previous                  move_clip SECONDS [TRACK]
           rename NAME          duplicate             remove_clip
           mute_clip on|off     arrange               ripple on|off
-          split | join         cut | silence | crop  pauses | trim | whole
+                    split | join         cut | silence | crop  pauses | trim | whole
+          copy | cut_out       paste                 (cut_out: copy, and leave silence)
           volume DB            take N                undo | redo
 Recording record [again]       stop                  wait
-          hear_others on|off
+                    hear_others on|off   stop_returns on|off   (or stays where it stopped)
           mic NAME|default     mic_channel N|auto    mic_test
 Listening play | pause         play_clip [NAME]      play_dry | escape
 Window    tool move|select|split                     snap on|off
-          script_panel on|off  export_panel on|off
+                    script_panel on|off  export_panel on|off   settings on|off
+Keys      key COMMAND KEY...|none|default            key all default
 Export    export [OPTIONS]     export_options OPTIONS                stop_export
 
 A marker is a stretch of the timeline with the name of a file: exporting makes
@@ -605,6 +629,9 @@ clips Reference/NAME, on a muted track: `play_clip Reference/ORC/Halt`.
 TRACK is a name; left out, the selected one; `master` is the master. OPTIONS:
 
 {WORDS}
+
+`state` has the `keys` of each COMMAND. `key split s alt-x` gives it two, and takes them
+from what had them.
 
 `record` starts, at the chosen marker or at the playhead; `stop`, or the person
 with R, ends it. `wait` answers when nothing is recorded, played, opened or exported
@@ -849,6 +876,18 @@ pub fn parse(words: &[String]) -> Result<Command> {
         "play_dry" => Command::PlayDry,
         "escape" => Command::Escape,
         "hear_others" => Command::HearOthers { on: on(1)? },
+        "stop_returns" => Command::StopReturns { on: on(1)? },
+        "settings" => Command::Settings { on: on(1)? },
+        "key" => Command::Key {
+            id: word(1)?.into(),
+            keys: {
+                word(2)?;
+                words[2..].join(" ")
+            },
+        },
+        "copy" => Command::Copy { cut: false },
+        "cut_out" => Command::Copy { cut: true },
+        "paste" => Command::Paste,
         "clip" => Command::Clip {
             which: word(1)?.into(),
         },

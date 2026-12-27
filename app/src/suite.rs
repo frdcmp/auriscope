@@ -10,7 +10,7 @@ use crate::control::{Command, Part, State};
 use crate::model::Player;
 use crate::prefs::Drawing;
 use crate::studio::{self, Studio};
-use crate::text;
+use crate::{keys, text};
 
 #[derive(Clone)]
 pub struct Suite {
@@ -43,6 +43,22 @@ impl Suite {
             Command::NewProject { .. } => self.show(Part::Studio, cx)?,
             Command::Show { part } => return self.show(*part, cx),
             Command::Template { path } => return self.template(path, cx),
+            Command::Key { id, keys } => return keys::written(id, keys, cx),
+            Command::Settings { on } => {
+                self.player.update(cx, |p, cx| {
+                    p.settings = *on;
+                    cx.notify();
+                });
+                return Ok(());
+            }
+            Command::StopReturns { on } => {
+                self.studio.update(cx, |s, cx| {
+                    s.prefs.stop_returns = *on;
+                    s.prefs.save();
+                    cx.notify();
+                });
+                return Ok(());
+            }
             // One loudness for the whole program.
             Command::Gain { .. } => {
                 self.player.update(cx, |p, cx| p.run(command.clone(), cx))?;

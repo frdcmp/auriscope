@@ -20,17 +20,18 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, DragMoveEvent, Entity,
     ExternalPaths, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PathPromptOptions, Pixels, Point, Render, ScrollEvent, ScrollStrategy,
-    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, WeakEntity, Window,
-    actions, canvas, div, px,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions,
+    Pixels, Point, Render, ScrollEvent, ScrollStrategy, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, UniformListScrollHandle, WeakEntity, Window, canvas, div, px,
 };
 
-use crate::control::{Command, Part, Rgb, Tool, Whose};
+use crate::control::{Command, Part, Rgb, Whose};
 use crate::floating::{self, Floats};
+use crate::keys::{self, Does, Press};
 use crate::model::{Player, Slide};
 use crate::prefs::Prefs;
 use crate::rack::{is_cut, knobs};
+use crate::settings::{self, Settings};
 use crate::side::{self, TABS};
 use crate::stage::{Pull, Typing};
 use crate::studio::{self, Landing, Studio};
@@ -39,96 +40,11 @@ use crate::update::{self, Release};
 use crate::views::{self, Lane};
 use crate::{mixdown, text, theme, track};
 
-actions!(
-    auriscope,
-    [
-        OpenFile,
-        Toggle,
-        ToStart,
-        ToEnd,
-        LoopKey,
-        FitKey,
-        Closer,
-        Further,
-        Back,
-        Forward,
-        Escape,
-        RecordKey,
-        DryKey,
-        ClipKey,
-        SilentKey,
-        MarkKey,
-        SplitHere,
-        AgainKey,
-        ExportKey,
-        SaveKey,
-        MoveKey,
-        SelectKey,
-        SplitKey,
-        UndoKey,
-        RedoKey,
-        CutKey,
-        HoleKey,
-        PreviousLine,
-        NextLine
-    ]
-);
-
 pub const CONTEXT: &str = "Auriscope";
-/// Not while a name is being typed.
-const KEYS: &str = "Auriscope && !Input";
 /// How often the Studio looks around when nothing moves in it.
 const BEAT: Duration = Duration::from_millis(60);
 /// Moving less than this is a click.
 pub const CLICK: f32 = 3.0;
-
-pub fn bind_keys(cx: &mut App) {
-    let c = Some(KEYS);
-    // On a Mac it is the other key.
-    macro_rules! main {
-        ($key:literal) => {
-            if cfg!(target_os = "macos") {
-                concat!("cmd-", $key)
-            } else {
-                concat!("ctrl-", $key)
-            }
-        };
-    }
-    cx.bind_keys([
-        KeyBinding::new(main!("z"), UndoKey, c),
-        KeyBinding::new(main!("shift-z"), RedoKey, c),
-        KeyBinding::new(main!("y"), RedoKey, c),
-        KeyBinding::new("r", RecordKey, c),
-        KeyBinding::new("o", DryKey, c),
-        KeyBinding::new("shift-space", ClipKey, c),
-        KeyBinding::new("m", MarkKey, c),
-        KeyBinding::new("shift-m", SilentKey, c),
-        KeyBinding::new("s", SplitHere, c),
-        KeyBinding::new(main!("d"), AgainKey, c),
-        KeyBinding::new(main!("e"), ExportKey, c),
-        KeyBinding::new(main!("s"), SaveKey, c),
-        KeyBinding::new("1", MoveKey, c),
-        KeyBinding::new("2", SelectKey, c),
-        KeyBinding::new("3", SplitKey, c),
-        KeyBinding::new("delete", CutKey, c),
-        KeyBinding::new("backspace", CutKey, c),
-        KeyBinding::new("shift-delete", HoleKey, c),
-        KeyBinding::new("up", PreviousLine, c),
-        KeyBinding::new("down", NextLine, c),
-        KeyBinding::new(main!("o"), OpenFile, c),
-        KeyBinding::new("space", Toggle, c),
-        KeyBinding::new("home", ToStart, c),
-        KeyBinding::new("end", ToEnd, c),
-        KeyBinding::new("l", LoopKey, c),
-        KeyBinding::new("f", FitKey, c),
-        KeyBinding::new("+", Closer, c),
-        KeyBinding::new("=", Closer, c),
-        KeyBinding::new("-", Further, c),
-        KeyBinding::new("left", Back, c),
-        KeyBinding::new("right", Forward, c),
-        KeyBinding::new("escape", Escape, c),
-    ]);
-}
 
 enum Drag {
     /// Over the sound: a selection from this frame, once it has moved.
@@ -183,6 +99,7 @@ pub struct Shell {
     player: Entity<Player>,
     pub studio: Entity<Studio>,
     pub focus: FocusHandle,
+    pub settings: Settings,
     pub volume: Entity<SliderState>,
     /// On the Studio's track.
     pub track: Lane,
@@ -294,6 +211,13 @@ impl Shell {
                 }),
             );
         }
+        let settings = Settings::new(window, cx);
+        subscriptions.push(cx.observe(settings.find(), |_, _, cx| cx.notify()));
+        let this = cx.weak_entity();
+        subscriptions.push(cx.intercept_keystrokes(move |e, _, cx| {
+            this.update(cx, |this, cx| settings::catch(this, e, cx))
+                .ok();
+        }));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         look_for_newer(cx);
@@ -303,6 +227,7 @@ impl Shell {
             player,
             studio,
             focus,
+            settings,
             volume,
             track: Default::default(),
             pull: None,
@@ -931,7 +856,17 @@ impl Shell {
                 }))
                 .when(part == Part::Studio, |h| {
                     h.children(self.studio_bar(cx).into_iter().map(clicked))
-                }),
+                })
+                .child(clicked(
+                    self.key(
+                        "settings-open",
+                        IconName::Settings,
+                        keys::tip(text::SETTINGS, "settings"),
+                        false,
+                        Command::Settings { on: true },
+                    )
+                    .small(),
+                )),
         )
     }
 
@@ -1065,12 +1000,22 @@ impl Shell {
             )
     }
 
+    /// A key was pressed that has this command.
+    pub fn pressed(&mut self, id: &str, cx: &mut Context<Self>) {
+        match keys::does(id, &self.suite, cx) {
+            Does::Run(command) => self.run(command, cx),
+            Does::Open => self.ask_file(cx),
+            Does::Import => self.ask_sounds(cx),
+            Does::Nothing => {}
+        }
+    }
+
     /// A button of the transport; its icon is lit when what it switches is on.
     pub fn key(
         &self,
         id: &'static str,
         icon: IconName,
-        tip: &'static str,
+        tip: impl Into<SharedString>,
         on: bool,
         command: Command,
     ) -> Button {
@@ -1132,16 +1077,22 @@ impl Shell {
                         Command::Seek { at: 0.0 },
                     ))
                     .child(
-                        self.key("play", play, text::PLAY, false, Command::Toggle)
-                            .icon(Icon::new(play).text_color(theme::on_accent()))
-                            .primary()
-                            .large()
-                            .rounded(px(20.)),
+                        self.key(
+                            "play",
+                            play,
+                            keys::tip(text::PLAY, "play"),
+                            false,
+                            Command::Toggle,
+                        )
+                        .icon(Icon::new(play).text_color(theme::on_accent()))
+                        .primary()
+                        .large()
+                        .rounded(px(20.)),
                     )
                     .child(self.key(
                         "loop",
                         IconName::Repeat,
-                        text::LOOP,
+                        keys::tip(text::LOOP, "loop"),
                         looping,
                         Command::Loop { on: !looping },
                     )),
@@ -1173,7 +1124,13 @@ impl Shell {
                     .text_size(px(13.))
                     .children(note.map(|(s, colour)| div().truncate().text_color(colour).child(s))),
             )
-            .child(self.key("fit", IconName::Maximize, text::FIT, false, Command::Fit))
+            .child(self.key(
+                "fit",
+                IconName::Maximize,
+                keys::tip(text::FIT, "zoom_all"),
+                false,
+                Command::Fit,
+            ))
             .child(self.key(
                 "spectrum",
                 IconName::AudioWaveform,
@@ -1369,37 +1326,7 @@ impl Render for Shell {
         let hint = match (p.busy, &p.error) {
             (_, Some(e)) => e.clone(),
             (Some(b), _) => format!("{b}…"),
-            _ => text::EMPTY_HINT.into(),
-        };
-        let player = |command: Command| {
-            let suite = self.suite.clone();
-            move |cx: &mut App| suite.press(command.clone(), cx)
-        };
-        macro_rules! on {
-            ($el:expr, $($key:ty => $command:expr),* $(,)?) => {
-                $el$(.on_action({
-                    let go = player($command);
-                    move |_: &$key, _, cx| go(cx)
-                }))*
-            };
-        }
-        let s = self.studio.read(cx);
-        let studio = part == Part::Studio;
-        let (looping, end) = match part {
-            Part::Player => (p.looping, p.total() / p.rate()),
-            Part::Studio => (s.looping, s.total),
-        };
-        // The clip's own start is what one goes back to first.
-        let start = match s.clip() {
-            Some(c) if studio && s.head > c.start() + 0.01 => c.start(),
-            _ => 0.0,
-        };
-        let by = if studio { 0.1 } else { 1.0 };
-        let silent = !s.track_now().is_some_and(|t| t.mute);
-        let export = !s.export_open;
-        let recording = s.recording();
-        let line = |which: &str| Command::Marker {
-            which: which.into(),
+            _ => keys::first("open").map_or(String::new(), |k| text::or_open(&k)),
         };
         let root = v_flex()
             .id("auriscope")
@@ -1408,44 +1335,8 @@ impl Render for Shell {
             .size_full()
             .bg(theme::back())
             .text_color(theme::ink())
-            .on_action(cx.listener(|this, _: &OpenFile, _, cx| this.ask_file(cx)));
-        let root = on!(root,
-            Toggle => Command::Toggle,
-            ToStart => Command::Seek { at: start },
-            ToEnd => Command::Seek { at: end },
-            LoopKey => Command::Loop { on: !looping },
-            FitKey => Command::Fit,
-            Closer => Command::Zoom { by: 1.0 / 1.4 },
-            Further => Command::Zoom { by: 1.4 },
-            Back => Command::Nudge { by: -by },
-            Forward => Command::Nudge { by },
-            Escape => if studio { Command::Escape } else { Command::Unselect },
-        );
-        // The Player has none of these: there the keys do nothing.
-        let root = if studio {
-            on!(root,
-                RecordKey => crate::stage::start_or_stop(recording),
-                DryKey => Command::PlayDry,
-                ClipKey => Command::PlayClip { which: None },
-                SilentKey => Command::MuteTrack { on: silent, track: None },
-                MarkKey => Command::AddMarker { name: None },
-                SplitHere => Command::Split,
-                AgainKey => Command::Duplicate,
-                ExportKey => Command::ExportPanel { on: export },
-                SaveKey => Command::Save,
-                MoveKey => Command::Tool { name: Tool::Move },
-                SelectKey => Command::Tool { name: Tool::Select },
-                SplitKey => Command::Tool { name: Tool::Split },
-                UndoKey => Command::Undo,
-                RedoKey => Command::Redo,
-                CutKey => Command::Cut,
-                HoleKey => Command::Silence,
-                PreviousLine => line("previous"),
-                NextLine => line("next"),
-            )
-        } else {
-            root
-        };
+            .on_action(cx.listener(|this, p: &Press, _, cx| this.pressed(p.id, cx)));
+        let studio = part == Part::Studio;
         root.on_mouse_move(cx.listener(|this, e, _, cx| this.moved(e, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.up(cx)))
             .on_mouse_up(
@@ -1479,6 +1370,7 @@ impl Render for Shell {
                 Part::Studio => v.children(self.deck(cx)),
             })
             .when(studio, |v| v.children(mixdown::panel(self, cx)))
+            .children(settings::panel(self, cx))
             .child(follower(cx.entity()))
     }
 }

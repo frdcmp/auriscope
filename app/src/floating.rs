@@ -16,14 +16,12 @@ use gpui_kit::{
 };
 
 use crate::control::{Command, Part, Whose};
+use crate::keys::{self, Press};
 use crate::rack::knobs;
 use crate::side::editor;
 use crate::studio::{Beside, Floating};
 use crate::suite::Suite;
-use crate::window::{
-    At, CONTEXT, ClipKey, Escape, LoopKey, NextLine, PreviousLine, RecordKey, RedoKey, SaveKey,
-    Shell, Toggle, UndoKey, clicked, follower,
-};
+use crate::window::{At, CONTEXT, Shell, clicked, follower};
 use crate::{script, text, theme, track};
 
 /// The equaliser, and the others by how many knobs they have.
@@ -266,24 +264,6 @@ impl Render for Float {
             (None, Beside::Script) => script::inside(shell, window, cx),
             _ => None,
         });
-        let line = |which: &str| Command::Marker {
-            which: which.into(),
-        };
-        let press = |command: Command| {
-            let suite = suite.clone();
-            move |cx: &mut App| suite.press(command.clone(), cx)
-        };
-        // What one does while turning a knob; the rest is the main window's.
-        macro_rules! on {
-            ($el:expr, $($key:ty => $command:expr),* $(,)?) => {
-                $el$(.on_action({
-                    let go = press($command);
-                    move |_: &$key, _, cx| go(cx)
-                }))*
-            };
-        }
-        let s = suite.studio.read(cx);
-        let (looping, recording) = (s.looping, s.recording());
         let root = v_flex()
             .id("float")
             .key_context(CONTEXT)
@@ -291,24 +271,16 @@ impl Render for Float {
             .size_full()
             .bg(theme::panel())
             .text_color(theme::ink());
-        let root = on!(root,
-            Toggle => Command::Toggle,
-            LoopKey => Command::Loop { on: !looping },
-            RecordKey => crate::stage::start_or_stop(recording),
-            UndoKey => Command::Undo,
-            RedoKey => Command::Redo,
-            SaveKey => Command::Save,
-            ClipKey => Command::PlayClip { which: None },
-            PreviousLine => line("previous"),
-            NextLine => line("next"),
-        );
-        let root = match &f {
-            Some(f) => {
-                let number = f.number;
-                on!(root, Escape => at(f).command(Command::HideEffect { number }))
-            }
-            None => on!(root, Escape => Command::ScriptPanel { on: false }),
+        let shut = match &f {
+            Some(f) => at(f).command(Command::HideEffect { number: f.number }),
+            None => Command::ScriptPanel { on: false },
         };
+        let shell = self.shell.clone();
+        let root = root.on_action(move |p: &Press, _, cx| match p.id {
+            "escape" => suite.press(shut.clone(), cx),
+            id if keys::beside(id) => shell.update(cx, |s, cx| s.pressed(id, cx)),
+            _ => {}
+        });
         root.children(inside).child(follower(self.shell.clone()))
     }
 }

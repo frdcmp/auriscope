@@ -3,11 +3,13 @@
 
 mod control;
 mod floating;
+mod keys;
 mod mixdown;
 mod model;
 mod prefs;
 mod rack;
 mod script;
+mod settings;
 mod side;
 mod stage;
 mod studio;
@@ -97,7 +99,7 @@ fn main() -> ExitCode {
 fn open(file: Option<PathBuf>, cx: &mut App) {
     gpui_kit::init(cx);
     theme::init(cx);
-    window::bind_keys(cx);
+    keys::bind(cx);
     let suite = Suite::new(cx);
     let closing = suite.clone();
     // With the main window all goes, whatever else is open.

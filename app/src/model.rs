@@ -120,6 +120,8 @@ enum Msg {
 
 pub struct Player {
     pub part: Part,
+    /// The settings are open.
+    pub settings: bool,
     pub panel: Panel,
     pub audio: Option<Arc<DecodedAudio>>,
     pub engine: Option<Engine>,
@@ -162,6 +164,7 @@ impl Player {
     pub fn new(drawing: Drawing) -> Self {
         Self {
             part: Part::Player,
+            settings: false,
             panel: Panel::Overview,
             audio: None,
             engine: None,
@@ -578,6 +581,7 @@ impl Player {
         State {
             part: self.part,
             panel: self.panel,
+            keys: crate::keys::all(),
             file: self.audio.as_ref().map(|a| a.info.path.clone()),
             duration: self.audio.as_ref().map_or(0.0, |a| a.info.duration_secs()),
             sample_rate: self.audio.as_ref().map_or(0, |a| a.sample_rate()),

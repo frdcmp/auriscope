@@ -24,7 +24,7 @@ use crate::studio::{Clip, Grip, Phase, RATE, Studio, pulled};
 use crate::suite::Suite;
 use crate::track::{self, Edge, FLAGS, Hold, RULER, flag_at, hold, lane_at, lanes, secs, time_at};
 use crate::window::{CLICK, Held, Shell};
-use crate::{text, theme, views};
+use crate::{keys, text, theme, views};
 
 /// How near a snap is felt, in pixels.
 const PULL: f32 = 8.0;
@@ -125,7 +125,7 @@ pub fn pan(to: f32) -> Knob {
     }
 }
 
-fn key_cap(s: &'static str) -> impl IntoElement {
+pub fn key_cap(s: impl Into<SharedString>) -> impl IntoElement {
     div()
         .px_1p5()
         .rounded(px(4.))
@@ -133,10 +133,10 @@ fn key_cap(s: &'static str) -> impl IntoElement {
         .border_color(theme::ink().opacity(0.18))
         .font_family(theme::MONO)
         .text_size(px(11.))
-        .child(s)
+        .child(s.into())
 }
 
-/// A button with its key on it.
+/// A button with the key of its command on it.
 fn act(
     suite: &Suite,
     id: &'static str,
@@ -147,7 +147,7 @@ fn act(
     let suite = suite.clone();
     Button::new(id)
         .label(label)
-        .when(!key.is_empty(), |b| b.child(key_cap(key)))
+        .children(keys::first(key).map(key_cap))
         .on_click(move |_, _, cx| suite.press(command.clone(), cx))
 }
 
@@ -419,7 +419,7 @@ impl Shell {
         let b = self.track.get();
         let d = e.delta.pixel_delta(px(40.0));
         let (dx, dy) = (f32::from(d.x), f32::from(d.y));
-        if e.modifiers.control || e.modifiers.platform {
+        if e.modifiers.alt {
             return self.scroll_tracks(dy, cx);
         }
         self.studio.update(cx, |s, cx| {
@@ -583,7 +583,7 @@ impl Shell {
         let export = act(&self.suite, "export", text::EXPORT, "", export)
             .small()
             .primary()
-            .tooltip(text::EXPORT_HINT);
+            .tooltip(keys::tip(text::EXPORT_HINT, "export"));
         std::iter::once(mic.into_any_element())
             .chain([rate.into_any_element()])
             .chain([export.into_any_element()])
@@ -911,7 +911,7 @@ impl Shell {
                                         self.key(
                                             "script",
                                             IconName::ScrollText,
-                                            text::SCRIPT_HINT,
+                                            keys::tip(text::SCRIPT_HINT, "script_window"),
                                             false,
                                             Command::ScriptPanel { on: !shown },
                                         )
@@ -920,7 +920,10 @@ impl Shell {
                                     ))
                                     .child(
                                         add("add-marker", Command::AddMarker { name: None })
-                                            .tooltip(text::ADD_MARKER_HINT),
+                                            .tooltip(keys::tip(
+                                                text::ADD_MARKER_HINT,
+                                                "add_marker",
+                                            )),
                                     ),
                             ),
                     )
@@ -1023,7 +1026,7 @@ impl Shell {
                     .child(small(
                         "mute",
                         "M",
-                        text::MUTE_TRACK,
+                        keys::tip(text::MUTE_TRACK, "mute_track"),
                         t.mute,
                         theme::warn(),
                         Command::MuteTrack {
@@ -1034,7 +1037,7 @@ impl Shell {
                     .child(small(
                         "solo",
                         "S",
-                        text::SOLO,
+                        keys::tip(text::SOLO, "solo_track"),
                         t.solo,
                         theme::good(),
                         Command::Solo {
@@ -1045,7 +1048,7 @@ impl Shell {
                     .child(small(
                         "fx",
                         "FX",
-                        text::TRACK_EFFECTS,
+                        keys::tip(text::TRACK_EFFECTS, "track_effects"),
                         t.effects_on && !t.effects.is_empty(),
                         theme::accent(),
                         Command::TrackEffects {
@@ -1217,9 +1220,9 @@ impl Shell {
             .gap_1()
             .border_b_1()
             .border_color(theme::line())
-            .child(tool("move", text::MOVE, "1", Tool::Move))
-            .child(tool("select", text::SELECT, "2", Tool::Select))
-            .child(tool("split", text::SPLIT, "3", Tool::Split))
+            .child(tool("move", text::MOVE, "tool_move", Tool::Move))
+            .child(tool("select", text::SELECT, "tool_select", Tool::Select))
+            .child(tool("split", text::SPLIT, "tool_split", Tool::Split))
             .child(line())
             .child(plain("pauses", text::PAUSES, Command::Pauses))
             .child(lit(
@@ -1243,7 +1246,7 @@ impl Shell {
                     text::ADD_MARKER,
                     Command::AddMarker { name: None },
                 )
-                .tooltip(text::ADD_MARKER_HINT),
+                .tooltip(keys::tip(text::ADD_MARKER_HINT, "add_marker")),
             )
             .child(
                 Button::new("import")
@@ -1257,14 +1260,14 @@ impl Shell {
             .child(undo(
                 "undo",
                 IconName::Undo2,
-                text::UNDO,
+                keys::tip(text::UNDO, "undo"),
                 s.can_undo(),
                 Command::Undo,
             ))
             .child(undo(
                 "redo",
                 IconName::Redo2,
-                text::REDO,
+                keys::tip(text::REDO, "redo"),
                 s.can_redo(),
                 Command::Redo,
             ))
@@ -1273,7 +1276,7 @@ impl Shell {
                 self.key(
                     "further",
                     IconName::Minus,
-                    text::FURTHER,
+                    keys::tip(text::FURTHER, "zoom_out"),
                     false,
                     Command::Zoom { by: 1.4 },
                 )
@@ -1283,14 +1286,14 @@ impl Shell {
                 self.key(
                     "closer",
                     IconName::Plus,
-                    text::CLOSER,
+                    keys::tip(text::CLOSER, "zoom_in"),
                     false,
                     Command::Zoom { by: 1.0 / 1.4 },
                 )
                 .small(),
             )
             .child(
-                act(&self.suite, "fit-all", "Fit", "F", Command::Fit)
+                act(&self.suite, "fit-all", "Fit", "zoom_all", Command::Fit)
                     .ghost()
                     .small(),
             )
@@ -1320,6 +1323,7 @@ impl Shell {
             },
         };
         let sheet = s.sheet();
+        let returns = s.prefs.stop_returns;
         let takes = sheet.map_or(0, |c| c.takes.len());
         let take = sheet.and_then(|c| c.take).unwrap_or(0);
         let has = s.recorded().is_some();
@@ -1384,20 +1388,33 @@ impl Shell {
                         .flex_none()
                         .child(views::meter([s.level, s.level])),
                 )
-                .child(self.key("play", play, text::PLAY, false, Command::Toggle))
+                .child(self.key(
+                    "play",
+                    play,
+                    keys::tip(text::PLAY, "play"),
+                    false,
+                    Command::Toggle,
+                ))
                 .child(self.key(
                     "play-clip",
                     IconName::SquarePlay,
-                    text::PLAY_CLIP,
+                    keys::tip(text::PLAY_CLIP, "play_clip"),
                     false,
                     Command::PlayClip { which: None },
                 ))
                 .child(self.key(
                     "loop-tracks",
                     IconName::Repeat,
-                    text::LOOP,
+                    keys::tip(text::LOOP, "loop"),
                     s.looping,
                     Command::Loop { on: !s.looping },
+                ))
+                .child(self.key(
+                    "stop-returns",
+                    IconName::CornerDownLeft,
+                    keys::tip(text::STOP_RETURNS_HINT, "stop_returns"),
+                    returns,
+                    Command::StopReturns { on: !returns },
                 ))
                 .child(
                     div()
@@ -1434,7 +1451,7 @@ impl Shell {
                     )
                 })
                 .map(|h| match busy {
-                    true => h.child(act(suite, "stop", text::STOP, "R", Command::Pause)),
+                    true => h.child(act(suite, "stop", text::STOP, "record", Command::Pause)),
                     false => h.when(has, |h| {
                         h.child(
                             act(

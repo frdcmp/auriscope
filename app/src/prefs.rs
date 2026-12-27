@@ -23,6 +23,8 @@ pub struct Prefs {
     pub recent: Vec<PathBuf>,
     /// The other tracks are heard while recording.
     pub hear_others: bool,
+    /// On stop the playhead goes back to where it started.
+    pub stop_returns: bool,
     /// Of the projects that are made.
     pub rate: u32,
     /// When a newer version was last looked for, in seconds.
@@ -37,6 +39,7 @@ impl Default for Prefs {
             folder: None,
             recent: Vec::new(),
             hear_others: true,
+            stop_returns: true,
             rate: auriscope::project::usual_rate(),
             update_checked: 0,
         }
@@ -51,7 +54,7 @@ fn file(name: &str) -> Option<PathBuf> {
     Some(auriscope::effects::user_dir()?.parent()?.join(name))
 }
 
-fn read<T: Default + serde::de::DeserializeOwned>(name: &str) -> T {
+pub fn read<T: Default + serde::de::DeserializeOwned>(name: &str) -> T {
     file(name)
         .and_then(|f| std::fs::read(f).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -59,7 +62,7 @@ fn read<T: Default + serde::de::DeserializeOwned>(name: &str) -> T {
 }
 
 /// Not worth a message when it fails: it is only a convenience.
-fn write(name: &str, what: &impl Serialize) {
+pub fn write(name: &str, what: &impl Serialize) {
     let Some(file) = file(name) else { return };
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).ok();
