@@ -259,7 +259,7 @@ other tracks are heard meanwhile, and what is recorded lands where it was said.
 | **Insert**, **J** | a marker around the selection, or the clip; snap |
 | **G**, **H**, the wheel | zoom out, in, also further out than all there is. **F**: everything. **Alt+S**, **Shift+E**: the selection, the clip |
 | **Shift+H**, **Shift+G**, **Z** | taller, lower tracks; the chosen one tall and the others low, and back |
-| Ctrl and the wheel, Alt and the wheel | along; up and down the tracks |
+| Ctrl and the wheel, Alt and the wheel | along; up and down the tracks, as with the bar at their right when they are not all in sight |
 | **Ctrl+Z**, **Ctrl+Shift+Z** | undo, redo |
 | **Ctrl+S**, **Ctrl+Alt+S** | save now, save a version |
 | **Ctrl+E**, **Ctrl+,** | export, settings |

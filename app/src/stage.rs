@@ -127,6 +127,16 @@ fn remove_track(suite: &Suite, name: &str, inside: (usize, usize)) -> impl IntoE
         })
 }
 
+/// The bar that scrolls the tracks: how wide.
+const BAR: f32 = 12.0;
+
+/// How tall it is, and its handle.
+fn bar(lanes: &track::Lanes, high: f32) -> (f32, f32) {
+    let room = (high - track::RULER).max(1.0);
+    let part = room / (room + lanes.over());
+    (room, (room * part).max(32.0).min(room))
+}
+
 /// How near a snap is felt, in pixels.
 const PULL: f32 = 8.0;
 /// The column of the effects, and that of the tracks' names.
@@ -176,6 +186,11 @@ pub enum Pull {
         moved: bool,
     },
     Pan(Pixels),
+    /// The bar at the right: where the pointer took it, and how far down it was.
+    Scroll {
+        at: Pixels,
+        was: f32,
+    },
 }
 
 /// A track lower than this has no room for its buttons.
@@ -578,6 +593,17 @@ impl Shell {
                     cx.notify();
                 });
             }
+            Some(Pull::Scroll { at, was }) => {
+                let high = f32::from(b.size.height);
+                let (at, was) = (*at, *was);
+                self.studio.update(cx, |s, cx| {
+                    let lanes = lanes(s, high);
+                    let (room, thumb) = bar(&lanes, high);
+                    let by = f32::from(e.position.y - at) * lanes.over() / (room - thumb).max(1.0);
+                    s.scroll = (was + by).clamp(0.0, lanes.over());
+                    cx.notify();
+                });
+            }
             Some(Pull::Pan(last)) => {
                 let by = *last - e.position.x;
                 *last = e.position.x;
@@ -642,6 +668,75 @@ impl Shell {
             s.scroll = (s.scroll - by).clamp(0.0, lanes(s, space).over());
             cx.notify();
         });
+    }
+
+    /// How far down the tracks are, at their right; none when all are in sight.
+    fn scroller(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let s = self.studio.read(cx);
+        let high = f32::from(self.track.get().size.height);
+        let lanes = lanes(s, high);
+        let over = lanes.over();
+        if over < 1.0 {
+            return None;
+        }
+        let (room, thumb) = bar(&lanes, high);
+        let top = s.scroll / over * (room - thumb);
+        let held = matches!(self.pull, Some(Pull::Scroll { .. }));
+        Some(
+            div()
+                .id("tracks-bar")
+                .group("tracks-bar")
+                .absolute()
+                .top(px(track::RULER))
+                .bottom_0()
+                .right_0()
+                .w(px(BAR))
+                .occlude()
+                .cursor_default()
+                .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                    let by = f32::from(e.delta.pixel_delta(px(40.0)).y);
+                    this.scroll_tracks(by, cx);
+                }))
+                // Over it nothing else hears the pointer.
+                .on_mouse_move(cx.listener(|this, e, _, cx| this.pulling(e, cx)))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.let_go(cx);
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let at = f32::from(e.position.y - this.track.get().top()) - track::RULER;
+                        // Beside the handle, that comes under the pointer first.
+                        if !(top..=top + thumb).contains(&at) {
+                            let to = (at - thumb / 2.0) / (room - thumb).max(1.0) * over;
+                            let was = this.studio.read(cx).scroll;
+                            this.scroll_tracks(was - to, cx);
+                        }
+                        let was = this.studio.read(cx).scroll;
+                        this.pull = Some(Pull::Scroll {
+                            at: e.position.y,
+                            was,
+                        });
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(top))
+                        .right(px(2.))
+                        .w(px(BAR - 4.))
+                        .h(px(thumb))
+                        .rounded_full()
+                        .bg(theme::ink().opacity(if held { 0.45 } else { 0.22 }))
+                        .group_hover("tracks-bar", |d| d.bg(theme::ink().opacity(0.4))),
+                ),
+        )
     }
 
     fn track_wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
@@ -868,6 +963,11 @@ impl Shell {
     }
 
     pub fn stage(&self, cx: &mut Context<Self>) -> AnyElement {
+        // In a taller window there is less of them to scroll.
+        let high = f32::from(self.track.get().size.height);
+        self.studio.update(cx, |s, _| {
+            s.scroll = s.scroll.min(lanes(s, high).over());
+        });
         let s = self.studio.read(cx);
         if s.session.is_none() {
             return self.welcome(cx).into_any_element();
@@ -906,7 +1006,8 @@ impl Shell {
                                     )
                                     .relative()
                                     .child(track::track(&self.studio, self.track.clone()))
-                                    .children(self.naming(cx)),
+                                    .children(self.naming(cx))
+                                    .children(self.scroller(cx)),
                             ),
                     )
                     .children(self.master(cx)),
