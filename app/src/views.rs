@@ -8,6 +8,7 @@ use std::sync::Arc;
 use auriscope::analysis::pyramid::Bin;
 use auriscope::analysis::{amp_to_db, db_to_amp};
 use auriscope::effects::{Band, eq_response_db};
+use auriscope::project::VOLUME;
 use gpui_kit::{
     App, Bounds, Context, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, RenderImage,
     SharedString, Styled, TextAlign, TextRun, Window, canvas, fill, font, point, px, size,
@@ -15,6 +16,7 @@ use gpui_kit::{
 
 use crate::model::{METER_DB, MIN_HZ, Player, View};
 use crate::rack::{EQ_DB, EQ_HZ, is_cut};
+use crate::studio::Level;
 use crate::{text, theme};
 
 /// Room for the scales, at the right of every view.
@@ -884,6 +886,121 @@ pub fn meter(levels: [f32; 2]) -> impl IntoElement {
                     }
                 }
             }
+        },
+    )
+    .size_full()
+}
+
+/// How tall the cap of a fader is.
+pub const CAP: f32 = 24.0;
+
+/// From the top of a strip `h` tall, for a level or a volume.
+fn strip_y(db: f32, h: f32) -> f32 {
+    let (low, high) = VOLUME;
+    h * (1.0 - ((db - low) / (high - low)).clamp(0.0, 1.0))
+}
+
+/// Where a fader and its meter go: the cap never leaves them.
+fn strip(b: Bounds<Pixels>) -> (f32, f32, f32, f32) {
+    let (x, y, w, h) = flat(b);
+    (x, y + CAP / 2.0, w, (h - CAP).max(1.0))
+}
+
+/// A volume, up and down, and the decibels beside it, that are the meter's too.
+pub fn fader(db: f32, colour: Hsla, lane: Lane) -> impl IntoElement {
+    canvas(
+        move |b, _, _| {
+            let (x, y, w, h) = strip(b);
+            lane.set(rect(x, y, w, h));
+        },
+        move |b, (), window, cx| {
+            let (x, y, w, h) = strip(b);
+            let mid = (x + w * 0.45).round();
+            for (at, says) in [
+                (12.0, "12"),
+                (6.0, "6"),
+                (0.0, "0"),
+                (-6.0, "6"),
+                (-12.0, "12"),
+                (-18.0, "18"),
+                (-24.0, "24"),
+                (-36.0, "36"),
+                (-48.0, "48"),
+                (-60.0, "∞"),
+            ] {
+                let y = y + strip_y(at, h);
+                let ink = if at == 0.0 {
+                    theme::soft()
+                } else {
+                    theme::dim()
+                };
+                let tick = theme::ink().opacity(if at == 0.0 { 0.5 } else { 0.16 });
+                window.paint_quad(fill(rect(mid - 14.0, y - 0.5, 28.0, 1.0), tick));
+                let wide = says.chars().count() as f32 * LETTER;
+                label(says, (x + w - 6.0 - wide, y), ink, window, cx);
+            }
+            let slot = rect(mid - 2.5, y - 4.0, 5.0, h + 8.0);
+            window.paint_quad(fill(slot, theme::back()).corner_radii(px(2.5)));
+            let at = y + strip_y(db, h);
+            let under = rect(mid - 1.0, at, 2.0, y + h - at);
+            window.paint_quad(fill(under, colour));
+            let cap = rect(mid - 15.0, at - CAP / 2.0, 30.0, CAP);
+            window.paint_quad(fill(cap, theme::soft()).corner_radii(px(4.0)));
+            let face = rect(mid - 14.0, at - CAP / 2.0 + 1.0, 28.0, CAP - 2.0);
+            window.paint_quad(fill(face, theme::hover()).corner_radii(px(3.0)));
+            window.paint_quad(fill(rect(mid - 14.0, at - 1.0, 28.0, 2.0), theme::ink()));
+        },
+    )
+    .size_full()
+}
+
+/// How loud it is beside its fader, left and right, with a line where it just was.
+pub fn levels(l: Level) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |b, _, window, _| {
+            let (x, y, w, h) = strip(b);
+            let wide = (w - 2.0) / 2.0;
+            for (i, (now, held)) in l.now.into_iter().zip(l.held).enumerate() {
+                let x = x + i as f32 * (wide + 2.0);
+                window.paint_quad(fill(rect(x, y, wide, h), theme::back()));
+                for (from, to, colour) in [
+                    (VOLUME.0, -12.0, theme::good()),
+                    (-12.0, 0.0, theme::warn()),
+                    (0.0, VOLUME.1, theme::red()),
+                ] {
+                    let part = |db: f32| y + strip_y(db.clamp(from, to), h);
+                    let (top, low) = (part(amp_to_db(now)), part(from));
+                    // Faint, where it could be.
+                    let all = rect(x, part(to), wide, low - part(to));
+                    window.paint_quad(fill(all, colour.opacity(0.07)));
+                    if low > top {
+                        window.paint_quad(fill(rect(x, top, wide, low - top), colour));
+                    }
+                    let held = amp_to_db(held);
+                    if held > from && held <= to {
+                        let line = rect(x, y + strip_y(held, h), wide, 1.5);
+                        window.paint_quad(fill(line, colour));
+                    }
+                }
+            }
+        },
+    )
+    .size_full()
+}
+
+/// Between left and right, from the middle.
+pub fn pan(to: f32, colour: Hsla, lane: Lane) -> impl IntoElement {
+    canvas(
+        move |b, _, _| lane.set(b),
+        move |b, (), window, _| {
+            let (x, y, w, h) = flat(b);
+            window.paint_quad(fill(b, theme::back()).corner_radii(px(4.0)));
+            let mid = x + w / 2.0;
+            let at = (mid + to * w / 2.0).clamp(x + 1.0, x + w - 1.0);
+            let from = rect(at.min(mid), y + 1.0, (at - mid).abs(), h - 2.0);
+            window.paint_quad(fill(from, colour.opacity(0.35)));
+            window.paint_quad(fill(rect(at - 1.0, y + 1.0, 2.0, h - 2.0), colour));
         },
     )
     .size_full()

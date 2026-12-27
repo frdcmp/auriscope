@@ -6,6 +6,7 @@
 //! master. An exported mix comes from the same [`Mixer`], so it is what was
 //! heard.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -245,15 +246,37 @@ impl Program {
 
 /// Where a new program is put while the old one plays.
 #[derive(Clone)]
-pub struct Desk(Arc<Mutex<Arc<Program>>>);
+pub struct Desk {
+    program: Arc<Mutex<Arc<Program>>>,
+    loud: Arc<Mutex<VecDeque<Loud>>>,
+}
+
+/// The highest of a block, left and right: of each track after its volume, and of
+/// the master, the last.
+struct Loud {
+    at: u64,
+    to: u64,
+    peaks: Vec<[f32; 2]>,
+}
+
+/// So many blocks are kept: what is mixed is heard only later.
+const KEPT: usize = 512;
+
+fn peaks(buf: &[Vec<f32>], n: usize) -> [f32; 2] {
+    let of = |ch: &Vec<f32>| ch[..n].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    [of(&buf[0]), of(&buf[1])]
+}
 
 impl Desk {
     pub fn new(program: Program) -> Self {
-        Self(Arc::new(Mutex::new(Arc::new(program))))
+        Self {
+            program: Arc::new(Mutex::new(Arc::new(program))),
+            loud: Arc::default(),
+        }
     }
 
     pub fn put(&self, program: Program) {
-        *self.0.lock().unwrap() = Arc::new(program);
+        *self.program.lock().unwrap() = Arc::new(program);
     }
 
     /// Whoever plays it goes at this rate to the end: another needs a new desk.
@@ -262,7 +285,31 @@ impl Desk {
     }
 
     fn now(&self) -> Arc<Program> {
-        self.0.lock().unwrap().clone()
+        self.program.lock().unwrap().clone()
+    }
+
+    /// How loud each track is between two frames, and the master, the last. Empty
+    /// where nothing was mixed.
+    pub fn levels(&self, from: u64, to: u64) -> Vec<[f32; 2]> {
+        let loud = self.loud.lock().unwrap();
+        let mut all: Vec<[f32; 2]> = Vec::new();
+        for l in loud.iter().filter(|l| l.at < to && l.to > from) {
+            all.resize(all.len().max(l.peaks.len()), [0.0; 2]);
+            for (a, p) in all.iter_mut().zip(&l.peaks) {
+                *a = [a[0].max(p[0]), a[1].max(p[1])];
+            }
+        }
+        all
+    }
+
+    fn note(&self, new: Loud) {
+        let mut loud = self.loud.lock().unwrap();
+        // The same place again, in a loop: only the last time counts.
+        loud.retain(|l| l.to <= new.at || l.at >= new.to);
+        if loud.len() == KEPT {
+            loud.pop_front();
+        }
+        loud.push_back(new);
     }
 
     pub fn source(&self) -> Box<dyn Source> {
@@ -374,7 +421,13 @@ impl Source for Mixer {
             let all = self.lanes.iter_mut().chain([&mut self.master]);
             all.flat_map(|s| &mut s.live).for_each(Live::clear);
         }
-        self.at = Some(at + n as u64);
+        let to = at + n as u64;
+        self.at = Some(to);
+        let mut loud = Loud {
+            at,
+            to,
+            peaks: Vec::with_capacity(self.lanes.len() + 1),
+        };
         let at = at as usize;
         out.iter_mut().for_each(|o| o[..n].fill(0.0));
         for (strip, lane) in self.lanes.iter_mut().zip(&self.program.lanes) {
@@ -396,11 +449,14 @@ impl Source for Mixer {
                 }
             }
             strip.run(&mut self.buf, n, lane.gain);
+            loud.peaks.push(peaks(&self.buf, n));
             for (o, b) in out.iter_mut().zip(&self.buf) {
                 o.iter_mut().zip(b).for_each(|(o, b)| *o += b);
             }
         }
         self.master.run(out, n, self.program.master);
+        loud.peaks.push(peaks(out, n));
+        self.desk.note(loud);
     }
 }
 
@@ -462,6 +518,24 @@ mod tests {
         assert!(right[0][i].abs() < 1e-5 && right[1][i].abs() > 0.0);
         p.clips[1].mute = true;
         assert!(heard(&p)[1][i].abs() < 1e-6);
+    }
+
+    #[test]
+    fn each_track_and_the_master_say_how_loud_they_are() {
+        let mut p = project();
+        p.tracks[0].volume_db = -6.0;
+        let x = tone(1.0);
+        let desk = Desk::new(Program::new(&p, |_| Some(x.clone()), &Heard::all(false)));
+        let mut out = vec![vec![0.0; BLOCK]; 2];
+        let mut mixer = Mixer::new(desk.clone());
+        for i in 0..8 {
+            mixer.read((i * BLOCK) as u64, &mut out, BLOCK);
+        }
+        let all = desk.levels(0, 8 * BLOCK as u64);
+        assert_eq!(all.len(), p.tracks.len() + 1);
+        let top = x[0][..8 * BLOCK].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!((all[0][0] - top * db_to_amp(-6.0)).abs() < 0.01, "{all:?}");
+        assert!(desk.levels(1 << 30, 1 << 31).is_empty());
     }
 
     #[test]

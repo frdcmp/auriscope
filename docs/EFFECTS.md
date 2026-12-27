@@ -3,7 +3,7 @@
 An **FX chain preset** is a list of effects, in their order, with their values: a TOML file. The
 Player (the **Effects** tab), the Studio and the command line all use the same ones.
 
-In the window they are under the **…** beside *Effects*, of a track, a clip or the master:
+In the window they are under the **…** beside *Inserts*, of a track, a clip or the master in the Studio (beside *Add an effect* in the Player):
 
 - *Load FX chain preset* puts one in place of the effects that are there: your own, and under
   *Factory* those that come with Auriscope. In the Studio, Undo brings back what there was.

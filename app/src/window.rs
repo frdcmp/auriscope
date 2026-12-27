@@ -369,7 +369,7 @@ impl Shell {
         match &self.drag {
             Some(Drag::Knob(held, lane)) => {
                 let (held, lane) = (held.clone(), lane.clone());
-                self.turn(&held, &lane, e.position.x, cx);
+                self.turn(&held, &lane, e.position, cx);
             }
             Some(Drag::Band(of, band, lane, off)) => {
                 let at = (
@@ -383,14 +383,39 @@ impl Shell {
         }
     }
 
-    pub fn hold_knob(&mut self, held: Held, lane: Lane, at: Pixels, cx: &mut Context<Self>) {
+    pub fn hold_knob(&mut self, held: Held, lane: Lane, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.turn(&held, &lane, at, cx);
         self.drag = Some(Drag::Knob(held, lane));
     }
 
-    fn turn(&self, held: &Held, lane: &Lane, at: Pixels, cx: &mut Context<Self>) {
+    /// A fader taken by its cap does not move until the pointer does.
+    pub fn hold_fader(
+        &mut self,
+        (track, db): (String, f32),
+        lane: &Lane,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut b = lane.get();
+        let place = crate::stage::fader(db).place() as f32;
+        let off = at.y - (b.origin.y + b.size.height * (1.0 - place));
+        let held = Held::Fader(track);
+        if f32::from(off).abs() > views::CAP / 2.0 {
+            return self.hold_knob(held, lane.clone(), at, cx);
+        }
+        b.origin.y += off;
+        self.drag = Some(Drag::Knob(held, Lane::new(b.into())));
+    }
+
+    fn turn(&self, held: &Held, lane: &Lane, at: Point<Pixels>, cx: &mut Context<Self>) {
         let b = lane.get();
-        let place = f64::from(f32::from(at - b.origin.x) / f32::from(b.size.width).max(1.0));
+        let off = at - b.origin;
+        // A fader goes up, all the others to the right.
+        let place = match held {
+            Held::Fader(_) => 1.0 - f32::from(off.y) / f32::from(b.size.height).max(1.0),
+            _ => f32::from(off.x) / f32::from(b.size.width).max(1.0),
+        };
+        let place = f64::from(place);
         let command = match held {
             Held::View(slide) => {
                 let drawing = &self.player.read(cx).drawing;

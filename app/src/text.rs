@@ -263,6 +263,26 @@ pub const CLIP: &str = "Clip";
 pub const REMOVE_TRACK: &str = "Remove the track, with its clips and markers";
 pub const CHANNEL: &str = "Channel";
 pub const PAN: &str = "Pan";
+pub const INSERTS: &str = "Inserts";
+pub const ADD_INSERT: &str = "+ Add an effect";
+pub const PEAK_HINT: &str = "The loudest since it plays; click to start again";
+
+/// `C`, `L 30`, `R 100`
+pub fn panned(to: f32) -> String {
+    match (to * 100.0).round() as i32 {
+        0 => "C".into(),
+        v if v < 0 => format!("L {}", -v),
+        v => format!("R {v}"),
+    }
+}
+
+/// A volume or a level, `−∞` under what a fader can say.
+pub fn decibels(db: f32) -> String {
+    match db {
+        db if db <= auriscope::project::VOLUME.0 => "−∞".into(),
+        db => format!("{db:.1}").replace('-', "−"),
+    }
+}
 pub const ON: &str = "On";
 pub const OFF: &str = "Off";
 pub const EARLIER: &str = "Earlier in the list";

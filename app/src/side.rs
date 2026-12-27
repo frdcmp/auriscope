@@ -414,7 +414,7 @@ pub fn slid(k: &Knob, held: Held, cx: &mut Context<Shell>) -> impl IntoElement +
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    this.hold_knob(held.clone(), to.clone(), e.position.x, cx);
+                    this.hold_knob(held.clone(), to.clone(), e.position, cx);
                 }),
             ),
     )
@@ -891,12 +891,10 @@ pub fn chain_name(shell: &Shell) -> Option<AnyElement> {
     Some(Input::new(&typing.input).small().into_any_element())
 }
 
-pub fn add_menu(suite: &Suite, id: &'static str, master: bool) -> AnyElement {
+/// The effects there are, under a button.
+pub fn add_menu(suite: &Suite, under: Button, master: bool) -> AnyElement {
     let suite = suite.clone();
-    press::button(id)
-        .small()
-        .label(text::ADD_EFFECT)
-        .dropdown_caret(true)
+    under
         .dropdown_menu(move |menu, _, _| {
             let menu = menu.scrollable(true).max_h(px(420.));
             // Some need the whole sound, and the master never has it.
@@ -928,7 +926,11 @@ fn effects(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
     let (all, on) = (p.effects.clone(), p.effects_on);
     let any = !all.is_empty();
     let menu = chain_menu(suite, "chains", any, false, cx);
-    let add = add_menu(suite, "add-effect", false);
+    let add = press::button("add-effect")
+        .small()
+        .label(text::ADD_EFFECT)
+        .dropdown_caret(true);
+    let add = add_menu(suite, add, false);
     let cards: Vec<_> = all
         .iter()
         .enumerate()

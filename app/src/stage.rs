@@ -20,7 +20,7 @@ use gpui_kit::{
 use crate::control::{Command, Said, Tool};
 use crate::floating::power;
 use crate::rack::Knob;
-use crate::side::{add_menu, chain_menu, chain_name, choice, heading, slid};
+use crate::side::{add_menu, chain_menu, chain_name, choice, heading};
 use crate::studio::{Clip, Grip, Phase, RATE, Studio, pulled};
 use crate::suite::Suite;
 use crate::track::{
@@ -109,6 +109,10 @@ pub enum Pull {
 
 /// A track lower than this has no room for its buttons.
 pub const LOW: f32 = 60.0;
+/// So many places for effects are shown at least.
+const SLOTS: usize = 6;
+/// How tall the fader is.
+const FADER: f32 = 270.0;
 /// How wide the name of something is at least, while it is typed.
 const NAMED: f32 = 110.0;
 /// What there is of a track to take it by, to make it taller.
@@ -915,13 +919,10 @@ impl Shell {
             .enumerate()
             .map(|(i, e)| insert(suite, i + 1, e, open[i], on))
             .collect();
-        let bars = channel.map(|t| {
-            let who = t.name.clone();
-            v_flex()
-                .gap_2()
-                .child(slid(&fader(t.volume_db), Held::Fader(who.clone()), cx))
-                .child(slid(&pan(t.pan), Held::Pan(who), cx))
-        });
+        let free = (effects.len() + 1..=SLOTS.max(effects.len() + 1))
+            .map(|n| slot(suite, n, n == effects.len() + 1, master));
+        let free: Vec<_> = free.collect();
+        let strip = channel.map(|t| self.channel(&t, master, colour, cx));
         let chains = chain_menu(suite, "rack-chains", any, master, cx);
         let part = || {
             v_flex()
@@ -960,7 +961,7 @@ impl Shell {
                         .child(
                             h_flex()
                                 .justify_between()
-                                .child(heading(text::EFFECTS))
+                                .child(heading(text::INSERTS))
                                 .child(h_flex().child(chains).child(power(
                                     suite,
                                     "rack-on",
@@ -969,15 +970,126 @@ impl Shell {
                                 ))),
                         )
                         .children(chain_name(self))
-                        .children(inserts)
-                        .child(add_menu(suite, "rack-add", master)),
+                        .child(v_flex().gap(px(2.)).children(inserts).children(free)),
                 )
             })
-            .children(bars.map(|b| part().child(heading(text::CHANNEL)).child(b)))
+            .children(strip.map(|c| part().child(heading(text::CHANNEL)).child(c)))
             .children(clip.map(|c| part().child(c)))
     }
 
     /// What there is to do to the clip as a whole.
+    /// Pan, switches, the fader with its meter, and what they say, as on a mixer.
+    fn channel(
+        &self,
+        t: &Track,
+        master: bool,
+        colour: gpui_kit::Hsla,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let level = self.studio.read(cx).loud();
+        let (who, db) = (t.name.clone(), t.volume_db);
+        let (pans, up) = (views::Lane::default(), views::Lane::default());
+        let (pan_to, up_to) = (pans.clone(), up.clone());
+        let (panned, faded, wheeled) = (who.clone(), who.clone(), who);
+        let says = |id: &'static str, s: String, ink| {
+            div()
+                .id(id)
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .bg(theme::back())
+                .font_family(theme::MONO)
+                .text_size(px(12.))
+                .text_color(ink)
+                .child(s)
+        };
+        let top = auriscope::analysis::amp_to_db(level.top);
+        let over = if top > 0.0 {
+            theme::red()
+        } else {
+            theme::dim()
+        };
+        let pan = div()
+            .id("channel-pan")
+            .flex_1()
+            .h(px(22.))
+            .cursor_pointer()
+            .child(views::pan(t.pan, colour, pans))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    let track = panned.clone();
+                    if e.click_count > 1 {
+                        let track = Some(track);
+                        return this.run(Command::Pan { to: 0.0, track }, cx);
+                    }
+                    this.hold_knob(Held::Pan(track), pan_to.clone(), e.position, cx);
+                }),
+            );
+        let fader = div()
+            .id("channel-fader")
+            .flex_1()
+            .cursor_pointer()
+            .child(views::fader(db, colour, up))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    let track = faded.clone();
+                    if e.click_count > 1 {
+                        let track = Some(track);
+                        return this.run(Command::Fader { db: 0.0, track }, cx);
+                    }
+                    this.hold_fader((track, db), &up_to, e.position, cx);
+                }),
+            )
+            .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
+                let by = f32::from(e.delta.pixel_delta(px(40.0)).y);
+                if by != 0.0 {
+                    let (low, high) = VOLUME;
+                    let db = (db + 0.5 * by.signum()).clamp(low, high);
+                    let track = Some(wheeled.clone());
+                    this.run(Command::Fader { db, track }, cx);
+                }
+            }));
+        let meter = div().w(px(46.)).child(views::levels(level));
+        let peak = says("channel-peak", text::decibels(top), over)
+            .w(px(46.))
+            .cursor_pointer()
+            .tooltip(|window, cx| Tooltip::new(text::PEAK_HINT).build(window, cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.studio.update(cx, |s, cx| {
+                    s.levels.clear();
+                    cx.notify();
+                });
+            }));
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(pan)
+                    .child(says("channel-panned", text::panned(t.pan), theme::ink()).w(px(46.))),
+            )
+            .when(!master, |v| v.child(self.switches(usize::MAX, t)))
+            .child(
+                h_flex()
+                    .h(px(FADER))
+                    .items_stretch()
+                    .gap_2()
+                    .child(fader)
+                    .child(meter),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(says("channel-db", text::decibels(db), theme::ink()).flex_1())
+                    .child(peak),
+            )
+    }
+
     fn clip_card(&self, s: &Studio) -> AnyElement {
         let (Some(c), Some(there)) = (s.sheet(), s.clip()) else {
             return div()
@@ -1154,14 +1266,6 @@ impl Shell {
                     track: track(),
                 },
             ))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .font_family(theme::MONO)
-                    .text_size(px(11.))
-                    .text_color(theme::dim())
-                    .child(format!("{:+.1}", t.volume_db).replace('-', "−")),
-            )
     }
 
     fn name(
@@ -1254,7 +1358,20 @@ impl Shell {
                     .child(channels(&self.suite, i, t.stereo, two)),
             )
             // A low one has only its name.
-            .when(high >= LOW, |v| v.child(self.switches(i, t)))
+            .when(high >= LOW, |v| {
+                v.child(
+                    h_flex()
+                        .child(self.switches(i, t))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .font_family(theme::MONO)
+                                .text_size(px(11.))
+                                .text_color(theme::dim())
+                                .child(format!("{:+.1}", t.volume_db).replace('-', "−")),
+                        ),
+                )
+            })
             .when(tall > 0.0, |v| {
                 let on = t.hear_references;
                 let hear = Command::HearReferences {
@@ -1711,6 +1828,26 @@ impl Shell {
     }
 }
 
+/// A place for an effect, still free: pressed, it asks which. The first says so.
+fn slot(suite: &Suite, number: usize, first: bool, master: bool) -> AnyElement {
+    let free = press::button(("slot", number))
+        .ghost()
+        .small()
+        .w_full()
+        .h(px(24.))
+        .justify_start()
+        .bg(theme::back())
+        .rounded(px(4.))
+        .child(
+            div()
+                .w_full()
+                .text_size(px(12.))
+                .text_color(theme::dim())
+                .when(first, |d| d.child(text::ADD_INSERT)),
+        );
+    add_menu(suite, free, master)
+}
+
 /// One effect of the list: whether it is heard, its name, and the way out.
 fn insert(
     suite: &Suite,
@@ -1734,23 +1871,31 @@ fn insert(
     let to = suite.clone();
     h_flex()
         .id(("insert", number))
-        .h(px(30.))
-        .pl_2()
-        .pr_1()
+        .group("insert")
+        .h(px(24.))
+        .pl_1p5()
+        .pr_0p5()
         .gap_2()
-        .rounded(px(6.))
-        .bg(if open { theme::raised() } else { theme::card() })
+        .rounded(px(4.))
+        .bg(match on {
+            true => theme::accent().opacity(0.20),
+            false => theme::card(),
+        })
         .border_1()
-        .border_color(if open { theme::accent() } else { theme::line() })
+        .border_color(match (open, on) {
+            (true, _) => theme::accent(),
+            (_, true) => theme::accent().opacity(0.05),
+            _ => theme::line(),
+        })
         .cursor_pointer()
-        .hover(|d| d.bg(theme::raised()))
+        .hover(|d| d.bg(theme::hover()))
         .child(
             div()
                 .id(("power", number))
                 .flex_none()
                 .child(
                     Icon::new(IconName::Power)
-                        .size(px(14.))
+                        .size(px(13.))
                         .text_color(match on {
                             true => theme::accent(),
                             false => theme::dim(),
@@ -1763,17 +1908,22 @@ fn insert(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(13.))
+                .text_size(px(12.5))
                 .when(!on, |d| d.text_color(theme::dim()))
                 .child(e.kind.label),
         )
         .child(
-            press::button(("insert-gone", number))
-                .ghost()
-                .xsmall()
-                .label("✕")
-                .tooltip(text::REMOVE_EFFECT)
-                .on_click(press(Command::RemoveEffect { number })),
+            div()
+                .invisible()
+                .group_hover("insert", |d| d.visible())
+                .child(
+                    press::button(("insert-gone", number))
+                        .ghost()
+                        .xsmall()
+                        .label("✕")
+                        .tooltip(text::REMOVE_EFFECT)
+                        .on_click(press(Command::RemoveEffect { number })),
+                ),
         )
         .on_click(press(match open {
             true => Command::HideEffect { number },

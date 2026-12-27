@@ -188,6 +188,29 @@ pub struct Floating {
     shown: bool,
 }
 
+/// What a meter shows: how loud it is, how loud it just was, and the most it has been
+/// since it plays.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Level {
+    pub now: [f32; 2],
+    pub held: [f32; 2],
+    pub top: f32,
+}
+
+impl Level {
+    fn raise(&mut self, to: [f32; 2]) {
+        for (i, v) in to.into_iter().enumerate() {
+            self.now[i] = v.max(self.now[i] * 0.88);
+            self.held[i] = v.max(self.held[i] * 0.98);
+            self.top = self.top.max(v);
+        }
+    }
+
+    fn moves(&self) -> bool {
+        self.held.iter().any(|v| *v > 0.001)
+    }
+}
+
 pub struct Studio {
     pub prefs: Prefs,
     pub session: Option<Session>,
@@ -259,6 +282,8 @@ pub struct Studio {
     wanted: Option<Playing>,
     playing: Option<Playing>,
     pub meter: [f32; 2],
+    /// Of each track after its volume, and of the master, the last.
+    pub levels: Vec<Level>,
     test: Option<Engine>,
 
     past: Vec<Project>,
@@ -443,6 +468,7 @@ impl Studio {
             wanted: None,
             playing: None,
             meter: [0.0; 2],
+            levels: Vec::new(),
             test: None,
             past: Vec::new(),
             future: Vec::new(),
@@ -1924,6 +1950,7 @@ impl Studio {
             e.play();
         }
         self.head = p.back;
+        self.levels.clear();
         self.playing = Some(p);
     }
 
@@ -1979,6 +2006,17 @@ impl Studio {
         for (m, now) in self.meter.iter_mut().zip([l, r]) {
             *m = now.max(*m * 0.88);
         }
+        // What is heard now, not what is mixed: that is ahead.
+        let at = e.playhead();
+        let heard = match (&self.desk, e.is_playing()) {
+            (Some(d), true) => d.levels(at.saturating_sub(u64::from(d.rate()) / 30), at + 1),
+            _ => Vec::new(),
+        };
+        self.levels
+            .resize_with(s.project.tracks.len() + 1, Level::default);
+        for (i, l) in self.levels.iter_mut().enumerate() {
+            l.raise(heard.get(i).copied().unwrap_or_default());
+        }
         let Some(p) = &self.playing else { return };
         let t = e.playhead() as f64 / rate(s);
         let over = p.until.is_some_and(|b| t >= b) && !self.looping;
@@ -1997,7 +2035,28 @@ impl Studio {
 
     /// Something is heard or recorded: every frame counts.
     pub fn moving(&self) -> bool {
-        !self.idle() || self.is_playing() || self.meter.iter().any(|m| *m > 0.001)
+        !self.idle()
+            || self.is_playing()
+            || self.meter.iter().any(|m| *m > 0.001)
+            || self.levels.iter().any(Level::moves)
+    }
+
+    /// How loud what is in the rack is; what goes in while it is recorded.
+    pub fn loud(&self) -> Level {
+        let i = match self.rack {
+            Rack::Master => self.project().map(|p| p.tracks.len()),
+            _ => self
+                .track_now()
+                .and_then(|t| self.project()?.track(&t.name)),
+        };
+        let mut l = i
+            .and_then(|i| self.levels.get(i))
+            .copied()
+            .unwrap_or_default();
+        if !self.idle() && self.rack == Rack::Track {
+            l.raise([self.level; 2]);
+        }
+        l
     }
 
     /// What goes on by itself. `true`: something moves, and wants to be drawn.
