@@ -1,0 +1,23 @@
+description = "Far walls answer, slowly"
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_cut"
+hz = 120.0
+
+[[effect]]
+type = "delay"
+time_ms = 720.0
+feedback = 0.45
+dark = 0.6
+wet = 0.35
+
+[[effect]]
+type = "reverb"
+size = 0.9
+tail_secs = 2.5
+dark = 0.6
+pre_ms = 80.0
+wet = 0.15

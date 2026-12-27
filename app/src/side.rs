@@ -1,11 +1,13 @@
 //! The panel at the side: what you want to know first, first.
 
+use std::rc::Rc;
+
 use auriscope::analysis::colormap::{ColorMap, DEFAULT_CUSTOM};
 use auriscope::analysis::stats::FileStats;
 use auriscope::analysis::stft::StftParams;
 use auriscope::analysis::window::WindowKind;
 use auriscope::audio::riff::WavHeader;
-use auriscope::effects::{self, BandKind, Effect, TABLE};
+use auriscope::effects::{self, BandKind, Effect, Known, TABLE};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::input::Input;
@@ -15,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, ScrollEvent, SharedString, StatefulInteractiveElement as _,
-    Styled, div, px,
+    Styled, Window, div, px,
 };
 
 use crate::control::{Command, OVERLAPS, Panel, Part};
@@ -755,8 +757,55 @@ pub fn editor(
     .into_any_element()
 }
 
-/// The FX chain presets: one in place of the effects there are, or these as a new
-/// one.
+/// What there is to choose from.
+struct Chains {
+    suite: Suite,
+    known: Vec<Known>,
+    master: bool,
+}
+
+/// The presets in a folder, `""` or `Characters/`, and a menu for each folder in it.
+fn chain_items(
+    all: &Rc<Chains>,
+    own: bool,
+    folder: &str,
+    mut menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let here = all.known.iter().filter(|k| k.own == own);
+    let here = here.filter_map(|k| Some((k, k.key.strip_prefix(folder)?)));
+    let mut folders: Vec<&str> = Vec::new();
+    let mut files = Vec::new();
+    for (k, rest) in here {
+        match rest.split_once('/') {
+            Some((name, _)) if folders.contains(&name) => {}
+            Some((name, _)) => folders.push(name),
+            None => files.push((k, rest.to_owned())),
+        }
+    }
+    // Longer than the window it is scrolled, but then nothing opens beside it.
+    if folders.is_empty() && !folder.is_empty() {
+        menu = menu.scrollable(true).max_h(px(460.));
+    }
+    for name in folders {
+        let (all, inner) = (all.clone(), format!("{folder}{name}/"));
+        menu = menu.submenu(name.to_owned(), window, cx, move |menu, window, cx| {
+            chain_items(&all, own, &inner, menu, window, cx)
+        });
+    }
+    files.into_iter().fold(menu, |menu, (k, name)| {
+        let (suite, key) = (all.suite.clone(), k.key.clone());
+        let item = PopupMenuItem::new(name).disabled(all.master && k.whole);
+        menu.item(item.on_click(move |_, _, cx| {
+            let name = key.clone();
+            suite.press(Command::Preset { name }, cx);
+        }))
+    })
+}
+
+/// The FX chain presets: one in place of the effects there are, these as a new one,
+/// and the files they are.
 pub fn chain_menu(
     suite: &Suite,
     id: &'static str,
@@ -771,29 +820,25 @@ pub fn chain_menu(
         .icon(IconName::Ellipsis)
         .tooltip(text::CHAINS)
         .dropdown_menu(move |menu, window, cx| {
-            let (load, none, shell) = (suite.clone(), suite.clone(), shell.clone());
-            let menu = menu.submenu(text::LOAD_CHAIN, window, cx, move |menu, _, _| {
-                let known = effects::known();
-                let part = |menu: PopupMenu, own: bool, title: &'static str| {
-                    let mut all = known.iter().filter(|k| k.own == own).peekable();
-                    if all.peek().is_none() {
-                        return menu;
+            let (none, shell, asks) = (suite.clone(), shell.clone(), shell.clone());
+            let all = Rc::new(Chains {
+                suite: suite.clone(),
+                known: effects::known(),
+                master,
+            });
+            let menu = menu.submenu(text::LOAD_CHAIN, window, cx, move |menu, window, cx| {
+                let mut menu = menu;
+                for (own, title) in [(true, text::OWN_CHAINS), (false, text::FACTORY_CHAINS)] {
+                    if all.known.iter().any(|k| k.own == own) {
+                        menu = chain_items(&all, own, "", menu.label(title), window, cx);
                     }
-                    all.fold(menu.label(title), |menu, k| {
-                        let (suite, name) = (load.clone(), k.key.clone());
-                        let item = PopupMenuItem::new(k.name.clone()).disabled(master && k.whole);
-                        menu.item(item.on_click(move |_, _, cx| {
-                            let name = name.clone();
-                            suite.press(Command::Preset { name }, cx);
-                        }))
-                    })
-                };
-                let menu = menu.scrollable(true).max_h(px(460.));
-                let menu = part(menu, true, text::OWN_CHAINS);
-                part(menu, false, text::FACTORY_CHAINS)
+                }
+                menu
             });
             let save = PopupMenuItem::new(text::SAVE_CHAIN).disabled(!any);
             let gone = PopupMenuItem::new(text::NO_CHAIN).disabled(!any);
+            let bring = PopupMenuItem::new(text::IMPORT_CHAIN);
+            let folder = PopupMenuItem::new(text::CHAINS_FOLDER);
             menu.item(save.on_click(move |_, window, cx| {
                 let shell = shell.clone();
                 // Once the menu is gone, and has given the keys back.
@@ -803,6 +848,16 @@ pub fn chain_menu(
                     };
                     shell.update(cx, name).ok();
                 });
+            }))
+            .separator()
+            .item(bring.on_click(move |_, _, cx| {
+                asks.update(cx, |this, cx| this.ask_presets(cx)).ok();
+            }))
+            .item(folder.on_click(|_, _, cx| {
+                if let Some(dir) = effects::user_dir() {
+                    std::fs::create_dir_all(&dir).ok();
+                    cx.open_with_system(&dir);
+                }
             }))
             .separator()
             .item(gone.on_click(move |_, _, cx| {

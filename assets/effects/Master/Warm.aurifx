@@ -1,0 +1,20 @@
+description = "Fuller below, softer above"
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_shelf"
+hz = 160.0
+db = 2.0
+
+[[effect.band]]
+kind = "high_shelf"
+hz = 7000.0
+db = -2.0
+
+[[effect]]
+type = "compressor"
+over_db = -18.0
+ratio = 1.8
+makeup_db = 4.0

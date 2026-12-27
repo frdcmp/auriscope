@@ -1,4 +1,3 @@
-name = "Cave"
 description = "Stone, wet and dark"
 
 [[effect]]
@@ -14,7 +13,3 @@ size = 0.95
 tail_secs = 3.0
 dark = 0.5
 wet = 0.45
-
-[[effect]]
-type = "normalize"
-peak_db = -1.0

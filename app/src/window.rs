@@ -612,7 +612,9 @@ impl Shell {
     fn onto(&self, paths: &[PathBuf], cx: &App) -> bool {
         self.suite.part(cx) == Part::Studio
             && self.studio.read(cx).session.is_some()
-            && !paths.iter().any(|p| studio::opens(p))
+            && !paths
+                .iter()
+                .any(|p| studio::opens(p) || auriscope::effects::is_preset(p))
     }
 
     /// The track and the time under the pointer; away from the tracks, the
@@ -681,6 +683,9 @@ impl Shell {
     /// Sounds let go over the tracks go where they were shown.
     fn dropped(&mut self, paths: Vec<PathBuf>, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.studio.update(cx, |s, _| s.landing = None);
+        if paths.iter().all(|p| auriscope::effects::is_preset(p)) {
+            return self.import_presets(paths, cx);
+        }
         if !self.onto(&paths, cx) {
             if let Some(path) = paths.into_iter().next() {
                 self.run(Command::Open { path }, cx);
@@ -734,6 +739,30 @@ impl Shell {
                     this.import(paths, None, at, cx);
                 })
                 .ok();
+            }
+            Ok(Err(e)) => no_dialog(&this, &e, cx),
+            _ => {}
+        })
+        .detach();
+    }
+
+    pub fn import_presets(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for path in paths {
+            self.run(Command::ImportPreset { path }, cx);
+        }
+    }
+
+    pub fn ask_presets(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| match paths.await {
+            Ok(Ok(Some(paths))) => {
+                this.update(cx, |this, cx| this.import_presets(paths, cx))
+                    .ok();
             }
             Ok(Err(e)) => no_dialog(&this, &e, cx),
             _ => {}

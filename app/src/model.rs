@@ -379,6 +379,10 @@ impl Player {
                 };
                 self.set_channel();
             }
+            ImportPreset { path } => {
+                let name = effects::bring(&path).map_err(|e| format!("{e:#}"))?;
+                self.said = Some(text::preset_added(&name));
+            }
             SavePreset { name } => {
                 let kept = effects::keep(&name, self.effects.clone());
                 let (name, again) = kept.map_err(|e| format!("{e:#}"))?;

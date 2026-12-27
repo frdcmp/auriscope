@@ -1,0 +1,48 @@
+description = "Harsh, cut short, squeezed"
+
+[[effect]]
+type = "gate"
+under_db = -42.0
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_cut"
+hz = 500.0
+
+[[effect.band]]
+kind = "bell"
+hz = 1600.0
+db = 6.0
+q = 1.2
+
+[[effect.band]]
+kind = "high_cut"
+hz = 2800.0
+
+[[effect]]
+type = "compressor"
+over_db = -28.0
+ratio = 10.0
+
+[[effect]]
+type = "drive"
+amount = 7.0
+wet = 0.9
+
+[[effect]]
+type = "crush"
+bits = 7.0
+rate_hz = 9000.0
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "high_cut"
+hz = 3500.0
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

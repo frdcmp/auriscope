@@ -1,0 +1,8 @@
+description = "Almost dry: only not empty"
+
+[[effect]]
+type = "reverb"
+size = 0.15
+tail_secs = 0.25
+dark = 0.5
+wet = 0.12

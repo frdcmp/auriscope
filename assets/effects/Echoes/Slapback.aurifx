@@ -1,0 +1,8 @@
+description = "Once, right after"
+
+[[effect]]
+type = "delay"
+time_ms = 110.0
+feedback = 0.05
+dark = 0.2
+wet = 0.3

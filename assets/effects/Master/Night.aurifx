@@ -1,0 +1,7 @@
+description = "For low volumes: the quiet comes up"
+
+[[effect]]
+type = "compressor"
+over_db = -32.0
+ratio = 4.0
+makeup_db = 8.0

@@ -539,8 +539,6 @@ fn mix(dry: &[f32], wet: &[f32], k: f64) -> Vec<f32> {
 #[serde(deny_unknown_fields)]
 pub struct Preset {
     #[serde(default)]
-    pub name: String,
-    #[serde(default)]
     pub description: String,
     #[serde(default, rename = "effect")]
     pub effects: Vec<Effect>,
@@ -548,102 +546,176 @@ pub struct Preset {
 
 macro_rules! built_in {
     ($($key:literal),* $(,)?) => {
-        /// The presets that come with Auriscope: the name of the file, and what is in it.
-        pub static BUILT_IN: &[(&str, &str)] = &[$(($key, include_str!(concat!("../../assets/effects/", $key, ".toml")))),*];
+        /// The presets that come with Auriscope: the folder and the name, and what is in
+        /// the file.
+        pub static BUILT_IN: &[(&str, &str)] = &[$(($key, include_str!(concat!("../../assets/effects/", $key, ".aurifx")))),*];
     };
 }
 built_in!(
-    "orc",
-    "guardian",
-    "demon",
-    "giant",
-    "goblin",
-    "ghost",
-    "robot",
-    "radio",
-    "room",
-    "hall",
-    "cave",
-    "echo",
-    "clean-voice",
+    "Characters/Alien",
+    "Characters/Demon",
+    "Characters/Dragon",
+    "Characters/Fairy",
+    "Characters/Ghost",
+    "Characters/Giant",
+    "Characters/Goblin",
+    "Characters/Guardian",
+    "Characters/Orc",
+    "Characters/Robot",
+    "Characters/Swarm",
+    "Characters/Troll",
+    "Characters/Witch",
+    "Characters/Zombie",
+    "Voice/Clean voice",
+    "Voice/Narrator",
+    "Voice/Podcast",
+    "Voice/Shout",
+    "Voice/Small speakers",
+    "Voice/Whisper",
+    "Spaces/Bathroom",
+    "Spaces/Booth",
+    "Spaces/Cave",
+    "Spaces/Church",
+    "Spaces/Corridor",
+    "Spaces/Dream",
+    "Spaces/Dungeon",
+    "Spaces/Hall",
+    "Spaces/Room",
+    "Echoes/Canyon",
+    "Echoes/Echo",
+    "Echoes/Into the distance",
+    "Echoes/Slapback",
+    "Devices/Behind a door",
+    "Devices/Loudspeaker",
+    "Devices/Megaphone",
+    "Devices/Old console",
+    "Devices/Old record",
+    "Devices/Radio",
+    "Devices/Telephone",
+    "Devices/Underwater",
+    "Devices/Walkie-talkie",
+    "Master/Clear",
+    "Master/Glue",
+    "Master/Night",
+    "Master/Warm",
 );
 
 /// A preset there is.
 pub struct Known {
-    /// What finds it: the name of its file.
+    /// What finds it: its folders and its name, `Characters/Orc`.
     pub key: String,
-    pub name: String,
     /// Saved by the person; else it comes with Auriscope.
     pub own: bool,
     /// One of its effects needs the whole sound: not for the master.
     pub whole: bool,
+    pub description: String,
 }
 
-/// Every preset there is, the person's own first. One of theirs with the name of
+/// Every preset there is, the person's own first. One of theirs that is called as
 /// a built-in one is in its place.
 pub fn known() -> Vec<Known> {
+    let known = |key: String, own: bool, p: Preset| Known {
+        key,
+        own,
+        whole: p.effects.iter().any(Effect::whole),
+        description: p.description,
+    };
     let own = user_dir().map(|d| in_folder(&d)).unwrap_or_default();
-    let whole = |p: &Preset| p.effects.iter().any(Effect::whole);
     let mut all: Vec<_> = own
         .into_iter()
-        .map(|(key, file)| Known {
-            name: key.clone(),
-            key,
-            own: true,
-            whole: Preset::load(&file).is_ok_and(|p| whole(&p)),
-        })
+        .filter_map(|(key, file)| Some(known(key, true, Preset::load(&file).ok()?)))
         .collect();
     for (key, text) in BUILT_IN {
-        if all.iter().all(|k| !k.key.eq_ignore_ascii_case(key))
+        if all.iter().all(|k| flat(&k.key) != flat(key))
             && let Ok(p) = Preset::parse(text)
         {
-            all.push(Known {
-                key: (*key).into(),
-                whole: whole(&p),
-                name: p.name,
-                own: false,
-            });
+            all.push(known((*key).into(), false, p));
         }
     }
     all
 }
 
-/// Saves effects as one of the person's own presets, or as the file when the name
-/// ends in `.toml`. Its name, and whether it took the place of another.
+/// Saves effects as one of the person's own presets, `Name` or `Folder/Name`, or as
+/// the file when it ends in `.aurifx`. Its name, and whether it took the place of
+/// another.
 pub fn keep(name: &str, effects: Vec<Effect>) -> Result<(String, bool)> {
     let name = name.trim();
-    if name.ends_with(".toml") {
+    if let Some(name) = name.strip_suffix(ENDING) {
         let path = Path::new(name);
-        let folder = path.parent().unwrap_or(Path::new(""));
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        return keep_in(folder, &stem, effects);
+        let stem = path.file_name().unwrap_or_default().to_string_lossy();
+        return keep_in(path.parent().unwrap_or(Path::new("")), &stem, effects);
     }
-    keep_in(&user_dir().context("no folder for presets")?, name, effects)
+    keep_in(&user_dir().context(NO_FOLDER)?, name, effects)
 }
 
 fn keep_in(folder: &Path, name: &str, effects: Vec<Effect>) -> Result<(String, bool)> {
-    let bad = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
-    if name.is_empty() || name.contains(bad) || name.starts_with('.') || name.ends_with('.') {
+    let parts: Vec<_> = name.split('/').map(str::trim).collect();
+    let bad = |c: char| c.is_control() || "\\:*?\"<>|".contains(c);
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || p.contains(bad) || p.starts_with('.') || p.ends_with('.'))
+    {
         bail!("“{name}” can't be the name of a preset");
     }
     if effects.is_empty() {
         bail!("there are no effects to save");
     }
+    let name = parts.join("/");
     let old = in_folder(folder);
-    let old = old.into_iter().find(|(k, _)| k.eq_ignore_ascii_case(name));
+    let old = old.into_iter().find(|(k, _)| flat(k) == flat(&name));
     let replaced = old.is_some();
-    let path = old.map_or_else(|| folder.join(format!("{name}.toml")), |o| o.1);
-    let preset = Preset {
-        name: name.into(),
+    let path = old.map_or_else(|| folder.join(format!("{name}{ENDING}")), |o| o.1);
+    let description = String::new();
+    Preset {
+        description,
         effects,
-        ..Preset::default()
-    };
-    preset.save(&path)?;
-    Ok((name.into(), replaced))
+    }
+    .save(&path)?;
+    Ok((name, replaced))
+}
+
+/// Copies a preset somebody gave into the person's own. Its name there.
+pub fn bring(file: &Path) -> Result<String> {
+    bring_in(&user_dir().context(NO_FOLDER)?, file)
+}
+
+fn bring_in(folder: &Path, file: &Path) -> Result<String> {
+    if !is_preset(file) {
+        bail!("{} is not an FX chain preset ({ENDING})", file.display());
+    }
+    let new = Preset::load(file)?;
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    let mut names = std::iter::once(stem.to_string()).chain((2..).map(|n| format!("{stem} {n}")));
+    let name = names
+        .find(|n| {
+            let there = folder.join(format!("{n}{ENDING}"));
+            !there.exists() || Preset::load(&there).is_ok_and(|p| p == new)
+        })
+        .context("no free name")?;
+    new.save(&folder.join(format!("{name}{ENDING}")))?;
+    Ok(name)
+}
+
+/// Of a preset's file.
+pub const ENDING: &str = ".aurifx";
+const NO_FOLDER: &str = "there is no folder for presets";
+
+pub fn is_preset(file: &Path) -> bool {
+    file.extension().is_some_and(|e| e == &ENDING[1..])
+}
+
+/// How names are compared: `clean-voice` is `Clean voice`.
+fn flat(name: &str) -> String {
+    name.to_lowercase().replace(['-', '_'], " ")
 }
 
 /// Where a person's own presets are.
 pub fn user_dir() -> Option<PathBuf> {
+    Some(config_dir()?.join("fx-chains"))
+}
+
+/// Where Auriscope keeps what is the person's.
+pub fn config_dir() -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else if cfg!(target_os = "macos") {
@@ -654,20 +726,28 @@ pub fn user_dir() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
     };
-    base.map(|b| b.join("auriscope").join("effects"))
+    base.map(|b| b.join("auriscope"))
 }
 
-/// The presets of a folder, by the names of their files.
+/// The presets of a folder and of those in it, by their folders and names.
 pub fn in_folder(dir: &Path) -> Vec<(String, PathBuf)> {
-    let mut found: Vec<_> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "toml"))
-        .filter_map(|p| Some((p.file_stem()?.to_str()?.to_string(), p.clone())))
-        .collect();
-    found.sort();
+    fn into(dir: &Path, before: &str, deep: usize, found: &mut Vec<(String, PathBuf)>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                let name = format!("{before}{}/", e.file_name().to_string_lossy());
+                if deep > 0 {
+                    into(&path, &name, deep - 1, found);
+                }
+            } else if is_preset(&path) {
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                found.push((format!("{before}{name}"), path));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    into(dir, "", 8, &mut found);
+    found.sort_by_key(|f| flat(&f.0));
     found
 }
 
@@ -682,38 +762,37 @@ impl Preset {
         Self::parse(&text).with_context(|| format!("in {}", path.display()))
     }
 
-    /// By name or by file. `orc` is looked for in `folder/effects`, among the
-    /// person's own, and among the built-in ones; `x/orc.toml` is that file,
-    /// from `folder`.
-    pub fn find(wanted: &str, folder: &Path) -> Result<Self> {
-        if wanted.ends_with(".toml") {
-            return Self::load(&folder.join(wanted));
+    /// By name, `Orc` or `Characters/Orc`, among the person's own and then the
+    /// built-in ones; or a file, when it ends in `.aurifx`.
+    pub fn find(wanted: &str) -> Result<Self> {
+        if wanted.ends_with(ENDING) {
+            return Self::load(Path::new(wanted));
         }
-        if wanted.is_empty() || wanted.contains(['/', '\\']) {
-            bail!("“{wanted}” is not a preset's name; a file ends in .toml");
-        }
-        for dir in [Some(folder.join("effects")), user_dir()]
-            .into_iter()
-            .flatten()
-        {
-            let all = in_folder(&dir);
-            if let Some((_, file)) = all.iter().find(|f| f.0.eq_ignore_ascii_case(wanted)) {
+        Self::find_in(wanted, user_dir().as_deref())
+    }
+
+    fn find_in(wanted: &str, own: Option<&Path>) -> Result<Self> {
+        let wanted = wanted.trim();
+        let name = |key: &str| flat(key.rsplit('/').next().unwrap_or(key));
+        let own = own.map(in_folder).unwrap_or_default();
+        // The whole of it first, then the name alone.
+        let is = |key: &str, whole: bool| match whole {
+            true => flat(key) == flat(wanted),
+            false => name(key) == flat(wanted),
+        };
+        for whole in [true, false] {
+            if let Some((_, file)) = own.iter().find(|f| is(&f.0, whole)) {
                 return Self::load(file);
             }
-        }
-        match BUILT_IN
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(&wanted.replace(' ', "-")))
-        {
-            Some((_, text)) => Self::parse(text),
-            None => {
-                let all: Vec<_> = BUILT_IN.iter().map(|b| b.0).collect();
-                bail!(
-                    "no preset is called “{wanted}”; the built-in ones are: {}",
-                    all.join(", ")
-                )
+            if let Some((_, text)) = BUILT_IN.iter().find(|b| is(b.0, whole)) {
+                return Self::parse(text);
             }
         }
+        let all: Vec<_> = BUILT_IN.iter().map(|b| b.0).collect();
+        bail!(
+            "no preset is called “{wanted}”; the built-in ones are: {}",
+            all.join(", ")
+        )
     }
 
     pub fn to_toml(&self) -> Result<String> {
@@ -811,17 +890,49 @@ mod tests {
     }
 
     #[test]
-    fn a_preset_is_saved_and_found_again() {
+    fn a_preset_is_saved_found_and_given_to_somebody() {
         let dir = std::env::temp_dir().join(format!("auriscope-chain-{}", std::process::id()));
-        let folder = dir.join("effects");
-        let orc = Preset::find("Orc", &dir).unwrap().effects;
-        let keep = |name: &str, e: &[Effect]| keep_in(&folder, name, e.to_vec());
-        assert_eq!(keep("My guard", &orc).unwrap(), ("My guard".into(), false));
-        assert_eq!(Preset::find("my guard", &dir).unwrap().effects, orc);
-        assert!(keep("my guard", &orc[..1]).unwrap().1);
-        assert_eq!(in_folder(&folder).len(), 1);
-        assert_eq!(Preset::find("My guard", &dir).unwrap().effects.len(), 1);
-        assert!(keep("a/b", &orc).is_err() && keep("", &orc).is_err() && keep("c", &[]).is_err());
+        let own = dir.join("own");
+        let find = |name: &str| Preset::find_in(name, Some(&own)).unwrap().effects;
+        let orc = find("orc");
+        let keep = |name: &str, e: &[Effect]| keep_in(&own, name, e.to_vec());
+        let named = |s: &str, again: bool| (s.to_owned(), again);
+        assert_eq!(
+            keep("Game/My guard", &orc).unwrap(),
+            named("Game/My guard", false)
+        );
+        assert_eq!(
+            (find("game/my-guard"), find("My guard")),
+            (orc.clone(), orc.clone())
+        );
+        assert!(keep("game/my guard", &orc[..1]).unwrap().1);
+        assert_eq!((in_folder(&own).len(), find("My guard").len()), (1, 1));
+        // One's own with the name of a built-in one: that is still there by its folder.
+        keep("Orc", &orc[..2]).unwrap();
+        assert_eq!(
+            (find("orc").len(), find("Characters/Orc")),
+            (2, orc.clone())
+        );
+        for bad in ["", "a//b", "../a", "a:b"] {
+            assert!(keep(bad, &orc).is_err(), "{bad}");
+        }
+        assert!(keep("c", &[]).is_err());
+
+        let given = dir.join("Orc.aurifx");
+        Preset {
+            effects: orc.clone(),
+            ..Preset::default()
+        }
+        .save(&given)
+        .unwrap();
+        assert_eq!(bring_in(&own, &given).unwrap(), "Orc 2");
+        assert_eq!(
+            bring_in(&own, &given).unwrap(),
+            "Orc 2",
+            "it is there already"
+        );
+        assert_eq!((find("orc").len(), find("Orc 2")), (2, orc));
+        assert!(bring_in(&own, &dir.join("Orc.toml")).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -835,7 +946,7 @@ mod tests {
         for (key, text) in BUILT_IN {
             let preset = Preset::parse(text).unwrap_or_else(|e| panic!("{key}: {e:#}"));
             assert!(
-                !preset.name.is_empty() && !preset.effects.is_empty(),
+                !preset.description.is_empty() && !preset.effects.is_empty(),
                 "{key}"
             );
             assert_eq!(
@@ -846,7 +957,11 @@ mod tests {
             let out = preset.apply(&[voice.clone(), voice.clone()], RATE).unwrap();
             assert_eq!(out.len(), 2);
             let peak = out[0].iter().fold(0f32, |p, s| p.max(s.abs()));
-            assert!(peak > 0.1 && peak <= 1.0, "{key}: peak {peak}");
+            // Without one that sets it, how loud it is is for the track to say: these
+            // notes never stop, and their echoes add up more than those of a voice.
+            let whole = preset.effects.iter().any(Effect::whole);
+            let most = if whole { 1.0 } else { 1.4 };
+            assert!(peak > 0.1 && peak <= most, "{key}: peak {peak}");
         }
     }
 
@@ -952,10 +1067,17 @@ mod tests {
         assert!(
             says("[[effect]]\ntype='eq'\n[[effect.band]]\nkind='bell'\nhz=5\ndb=1").contains("20")
         );
-        // As the menu writes it, too.
-        assert!(Preset::find("Clean voice", Path::new(".")).is_ok());
-        assert!(Preset::find("../x", Path::new(".")).is_err());
-        assert!(format!("{:#}", Preset::find("nope", Path::new(".")).unwrap_err()).contains("orc"));
-        assert_eq!(Preset::find("orc", Path::new(".")).unwrap().name, "Orc");
+        assert!(Preset::find("clean-voice").is_ok());
+        assert!(Preset::find("../x").is_err());
+        assert!(format!("{:#}", Preset::find("nope").unwrap_err()).contains("Orc"));
+    }
+
+    #[test]
+    fn every_built_in_file_is_in_the_list() {
+        let files = in_folder(Path::new("assets/effects"));
+        assert_eq!(files.len(), BUILT_IN.len());
+        for (key, _) in files {
+            assert!(BUILT_IN.iter().any(|b| b.0 == key), "{key}");
+        }
     }
 }

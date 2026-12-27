@@ -99,7 +99,13 @@ pub const SAVE_CHAIN: &str = "Save FX chain preset…";
 pub const NO_CHAIN: &str = "Remove all effects";
 pub const OWN_CHAINS: &str = "Your presets";
 pub const FACTORY_CHAINS: &str = "Factory";
-pub const CHAIN_NAME: &str = "Name of the preset, then Enter";
+pub const CHAIN_NAME: &str = "Name, or Folder/Name";
+pub const IMPORT_CHAIN: &str = "Import FX chain preset…";
+pub const CHAINS_FOLDER: &str = "Open the presets folder";
+
+pub fn preset_added(name: &str) -> String {
+    format!("FX chain preset added: {name}")
+}
 
 pub fn preset_saved(name: &str, again: bool) -> String {
     match again {

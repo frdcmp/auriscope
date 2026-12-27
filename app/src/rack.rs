@@ -31,8 +31,7 @@ pub fn change(command: &Command, chain: Chain<'_>) -> Option<Result<(), String>>
         match command {
             Command::Preset { name } if name.is_empty() => effects.clear(),
             Command::Preset { name } => {
-                let found =
-                    effects::Preset::find(name, "".as_ref()).map_err(|e| format!("{e:#}"))?;
+                let found = effects::Preset::find(name).map_err(|e| format!("{e:#}"))?;
                 *effects = found.effects;
                 *heard = true;
             }

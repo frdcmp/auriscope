@@ -1,0 +1,8 @@
+description = "Tiles, close and hard"
+
+[[effect]]
+type = "reverb"
+size = 0.25
+tail_secs = 1.1
+dark = 0.05
+wet = 0.32

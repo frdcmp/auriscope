@@ -1,0 +1,34 @@
+description = "Deep, close and even"
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_cut"
+hz = 70.0
+
+[[effect.band]]
+kind = "low_shelf"
+hz = 140.0
+db = 3.0
+
+[[effect.band]]
+kind = "bell"
+hz = 350.0
+db = -2.5
+q = 1.0
+
+[[effect.band]]
+kind = "bell"
+hz = 4000.0
+db = 2.0
+q = 0.8
+
+[[effect]]
+type = "compressor"
+over_db = -24.0
+ratio = 3.5
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

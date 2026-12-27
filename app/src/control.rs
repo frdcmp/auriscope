@@ -203,10 +203,14 @@ pub enum Command {
         band: usize,
         kind: BandKind,
     },
-    /// The effects as they are, as an FX chain preset of one's own, or a file
-    /// when it ends in `.toml`.
+    /// The effects as they are, as an FX chain preset of one's own, `Name` or
+    /// `Folder/Name`, or a file when it ends in `.aurifx`.
     SavePreset {
         name: String,
+    },
+    /// A preset somebody gave, among one's own.
+    ImportPreset {
+        path: PathBuf,
     },
     /// The sound with its effects, as a new WAV file.
     SaveSound {
@@ -670,7 +674,8 @@ Control the open Auriscope window; it answers with its state, as JSON
   remove_effect N      switch_effect N on|off     move_effect N TO
   knob N KEY VALUE     add_band N KIND            remove_band N BAND
   band N BAND KIND
-  save_preset NAME     save_sound FILE            picture FILE.png
+  save_preset [FOLDER/]NAME                       import_preset FILE.aurifx
+  save_sound FILE            picture FILE.png
 
 A knob of an equaliser is a band's: `knob 1 3.hz 2500`, `3.db`, `3.q`. The kinds
 of band: low_cut, low_shelf, bell, high_shelf, high_cut.
@@ -786,12 +791,6 @@ pub fn parse(words: &[String]) -> Result<Command> {
         let found = BandKind::ALL.into_iter().find(|k| band_key(*k) == w);
         found.with_context(|| format!("{w}: one of {}", BandKind::ALL.map(band_key).join(", ")))
     };
-    let named = || -> Result<String> {
-        Ok(match word(1)? {
-            "none" => String::new(),
-            name => name.into(),
-        })
-    };
     // The rest is said or not.
     let more = |i: usize| words.get(i).cloned();
     let Some(name) = words.first() else {
@@ -868,7 +867,16 @@ pub fn parse(words: &[String]) -> Result<Command> {
         "channel" => Command::Channel {
             number: unless("all")?,
         },
-        "preset" => Command::Preset { name: named()? },
+        "preset" => Command::Preset {
+            name: match words[1..].join(" ") {
+                none if none == "none" => String::new(),
+                name if name.is_empty() => bail!("which preset?"),
+                file if file.ends_with(auriscope::effects::ENDING) => {
+                    path(1)?.to_string_lossy().into_owned()
+                }
+                name => name,
+            },
+        },
         "effects_on" => Command::EffectsOn { on: on(1)? },
         "add_effect" => Command::AddEffect {
             kind: word(1)?.into(),
@@ -902,10 +910,13 @@ pub fn parse(words: &[String]) -> Result<Command> {
         },
         "save_preset" => Command::SavePreset {
             name: match word(1)? {
-                file if file.ends_with(".toml") => path(1)?.to_string_lossy().into_owned(),
+                file if file.ends_with(auriscope::effects::ENDING) => {
+                    path(1)?.to_string_lossy().into_owned()
+                }
                 _ => words[1..].join(" "),
             },
         },
+        "import_preset" => Command::ImportPreset { path: path(1)? },
         "save_sound" => Command::SaveSound { path: path(1)? },
         "picture" => Command::Picture { path: path(1)? },
         "new_project" => {

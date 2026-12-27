@@ -1,0 +1,15 @@
+description = "Long, narrow and bare"
+
+[[effect]]
+type = "delay"
+time_ms = 55.0
+feedback = 0.35
+dark = 0.3
+wet = 0.2
+
+[[effect]]
+type = "reverb"
+size = 0.45
+tail_secs = 1.2
+dark = 0.25
+wet = 0.25

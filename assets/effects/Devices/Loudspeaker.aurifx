@@ -1,0 +1,41 @@
+description = "Announced in a station"
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_cut"
+hz = 300.0
+
+[[effect.band]]
+kind = "bell"
+hz = 1700.0
+db = 4.0
+q = 1.0
+
+[[effect.band]]
+kind = "high_cut"
+hz = 5000.0
+
+[[effect]]
+type = "drive"
+amount = 2.0
+wet = 0.5
+
+[[effect]]
+type = "delay"
+time_ms = 130.0
+feedback = 0.3
+dark = 0.5
+wet = 0.22
+
+[[effect]]
+type = "reverb"
+size = 0.9
+tail_secs = 2.8
+dark = 0.45
+wet = 0.35
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

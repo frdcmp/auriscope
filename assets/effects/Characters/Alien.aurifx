@@ -1,0 +1,35 @@
+description = "Metal that turns, not from here"
+
+[[effect]]
+type = "pitch"
+semitones = 2.0
+
+[[effect]]
+type = "ring"
+hz = 140.0
+wet = 0.35
+
+[[effect]]
+type = "flanger"
+depth_ms = 3.0
+hz = 0.4
+feedback = 0.7
+wet = 0.5
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_cut"
+hz = 200.0
+
+[[effect]]
+type = "reverb"
+size = 0.5
+tail_secs = 1.0
+dark = 0.3
+wet = 0.15
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

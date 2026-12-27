@@ -1,4 +1,3 @@
-name = "Robot"
 description = "A machine that learnt to speak"
 
 [[effect]]

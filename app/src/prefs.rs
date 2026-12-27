@@ -51,7 +51,7 @@ fn file(name: &str) -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    Some(auriscope::effects::user_dir()?.parent()?.join(name))
+    Some(auriscope::effects::config_dir()?.join(name))
 }
 
 pub fn read<T: Default + serde::de::DeserializeOwned>(name: &str) -> T {

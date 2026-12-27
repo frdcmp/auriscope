@@ -1,0 +1,28 @@
+description = "A loud take, its edge taken off"
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_cut"
+hz = 90.0
+
+[[effect.band]]
+kind = "bell"
+hz = 2800.0
+db = -3.5
+q = 1.0
+
+[[effect.band]]
+kind = "high_shelf"
+hz = 7000.0
+db = -2.0
+
+[[effect]]
+type = "compressor"
+over_db = -16.0
+ratio = 5.0
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

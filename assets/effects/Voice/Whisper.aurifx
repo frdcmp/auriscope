@@ -1,0 +1,23 @@
+description = "A quiet voice brought near"
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_cut"
+hz = 110.0
+
+[[effect.band]]
+kind = "bell"
+hz = 5000.0
+db = 3.0
+q = 0.7
+
+[[effect]]
+type = "compressor"
+over_db = -36.0
+ratio = 4.0
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

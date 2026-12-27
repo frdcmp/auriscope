@@ -1,0 +1,41 @@
+description = "Tiny and bright, with a shimmer"
+
+[[effect]]
+type = "pitch"
+semitones = 8.0
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_cut"
+hz = 350.0
+
+[[effect.band]]
+kind = "high_shelf"
+hz = 6000.0
+db = 4.0
+
+[[effect]]
+type = "chorus"
+depth_ms = 3.0
+hz = 1.2
+wet = 0.35
+
+[[effect]]
+type = "delay"
+time_ms = 140.0
+feedback = 0.35
+dark = 0.1
+wet = 0.18
+
+[[effect]]
+type = "reverb"
+size = 0.7
+tail_secs = 1.8
+dark = 0.15
+wet = 0.25
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

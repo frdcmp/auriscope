@@ -1,0 +1,32 @@
+description = "Worn, and never quite in tune"
+
+[[effect]]
+type = "vibrato"
+hz = 0.6
+depth_ms = 1.6
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_cut"
+hz = 250.0
+
+[[effect.band]]
+kind = "bell"
+hz = 1200.0
+db = 3.0
+q = 0.8
+
+[[effect.band]]
+kind = "high_cut"
+hz = 4500.0
+
+[[effect]]
+type = "drive"
+amount = 2.5
+wet = 0.5
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

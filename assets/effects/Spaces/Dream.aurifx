@@ -1,0 +1,15 @@
+description = "No walls, and it does not end"
+
+[[effect]]
+type = "chorus"
+depth_ms = 6.0
+hz = 0.3
+wet = 0.35
+
+[[effect]]
+type = "reverb"
+size = 1.0
+tail_secs = 7.0
+dark = 0.4
+pre_ms = 60.0
+wet = 0.5

@@ -1,39 +1,38 @@
-name = "Radio"
-description = "An old set, a little out of tune"
+description = "A line, and nothing over or under it"
 
 [[effect]]
 type = "eq"
 
 [[effect.band]]
 kind = "low_cut"
-hz = 500.0
-
-[[effect.band]]
-kind = "high_cut"
-hz = 3500.0
+hz = 350.0
 
 [[effect.band]]
 kind = "bell"
-hz = 1500.0
+hz = 1800.0
 db = 4.0
 q = 1.0
 
+[[effect.band]]
+kind = "high_cut"
+hz = 3200.0
+
 [[effect]]
-type = "drive"
-amount = 4.0
-wet = 0.8
+type = "compressor"
+over_db = -24.0
+ratio = 6.0
 
 [[effect]]
 type = "crush"
-bits = 9.0
-rate_hz = 16000.0
+bits = 10.0
+rate_hz = 8000.0
 
 [[effect]]
 type = "eq"
 
 [[effect.band]]
 kind = "high_cut"
-hz = 4000.0
+hz = 3400.0
 
 [[effect]]
 type = "normalize"

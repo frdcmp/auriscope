@@ -1,29 +1,28 @@
-name = "Clean voice"
-description = "A recording made ready: rumble off, even, present"
+description = "Clear on a phone or a handheld console"
 
 [[effect]]
 type = "eq"
 
 [[effect.band]]
 kind = "low_cut"
-hz = 80.0
+hz = 150.0
 
 [[effect.band]]
 kind = "bell"
-hz = 300.0
+hz = 400.0
 db = -2.0
 q = 1.0
 
 [[effect.band]]
 kind = "bell"
-hz = 3500.0
-db = 2.0
-q = 0.8
+hz = 2800.0
+db = 4.0
+q = 0.7
 
 [[effect]]
 type = "compressor"
-over_db = -22.0
-ratio = 3.0
+over_db = -26.0
+ratio = 5.0
 
 [[effect]]
 type = "normalize"

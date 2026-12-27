@@ -1,0 +1,22 @@
+description = "Low, damp stone"
+
+[[effect]]
+type = "reverb"
+size = 0.6
+tail_secs = 1.8
+dark = 0.75
+pre_ms = 10.0
+wet = 0.35
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_shelf"
+hz = 200.0
+db = 2.0
+
+[[effect.band]]
+kind = "high_shelf"
+hz = 5000.0
+db = -4.0

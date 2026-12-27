@@ -1,0 +1,9 @@
+description = "High vaults and a long tail"
+
+[[effect]]
+type = "reverb"
+size = 1.0
+tail_secs = 5.0
+dark = 0.3
+pre_ms = 45.0
+wet = 0.4

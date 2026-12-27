@@ -1,0 +1,37 @@
+description = "Many mouths, one voice"
+
+[[effect]]
+type = "double"
+semitones = -5.0
+delay_ms = 22.0
+db = -3.0
+
+[[effect]]
+type = "double"
+semitones = 4.0
+delay_ms = 35.0
+db = -6.0
+
+[[effect]]
+type = "chorus"
+depth_ms = 9.0
+hz = 0.8
+wet = 0.5
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_cut"
+hz = 120.0
+
+[[effect]]
+type = "reverb"
+size = 0.6
+tail_secs = 1.2
+dark = 0.4
+wet = 0.18
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

@@ -1,0 +1,48 @@
+description = "Heavy, slow and thick"
+
+[[effect]]
+type = "speed"
+times = 0.85
+
+[[effect]]
+type = "pitch"
+semitones = -3.0
+
+[[effect]]
+type = "drive"
+amount = 2.2
+wet = 0.5
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_shelf"
+hz = 140.0
+db = 5.0
+
+[[effect.band]]
+kind = "bell"
+hz = 500.0
+db = 2.0
+q = 1.0
+
+[[effect.band]]
+kind = "high_cut"
+hz = 4500.0
+
+[[effect]]
+type = "compressor"
+over_db = -22.0
+ratio = 4.0
+
+[[effect]]
+type = "reverb"
+size = 0.4
+tail_secs = 0.7
+dark = 0.6
+wet = 0.14
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

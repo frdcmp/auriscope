@@ -67,7 +67,7 @@ Commands:
             Windows, where a window's program can't write to a terminal
 
 fx options:
-      --preset P       a preset's name, or a .toml file
+      --preset P       a preset's name, or an .aurifx file
   -o, --output OUT     the new file, .wav, .mp3, .flac or .ogg; a folder,
                        when PATH is a folder
       --list           the presets there are, without a PATH
@@ -921,23 +921,9 @@ fn projects(args: &Args) -> Result<()> {
 /// Effects, always into new files: what was there stays as it was.
 fn fx(args: &Args) -> Result<()> {
     if args.has("list") {
-        for (key, text) in effects::BUILT_IN {
-            let p = Preset::parse(text)?;
-            println!("{key:<14} {:<14} {}", p.name, p.description);
-        }
-        for (key, path) in effects::user_dir()
-            .map(|d| effects::in_folder(&d))
-            .unwrap_or_default()
-        {
-            match Preset::load(&path) {
-                Ok(p) => println!(
-                    "{key:<14} {:<14} {}  ({})",
-                    p.name,
-                    p.description,
-                    path.display()
-                ),
-                Err(e) => println!("{key:<14} does not work: {e:#}"),
-            }
+        for k in effects::known() {
+            let whose = if k.own { "  (yours)" } else { "" };
+            println!("{:<28} {}{whose}", k.key, k.description);
         }
         return Ok(());
     }
@@ -957,7 +943,7 @@ fn fx(args: &Args) -> Result<()> {
         .str("preset")
         .context("which effects? --preset NAME, or --list")?;
     // Seen from where the command is run.
-    let preset = Preset::find(wanted, Path::new(""))?;
+    let preset = Preset::find(wanted)?;
     let from = source(args)?;
     let to = PathBuf::from(args.str("output").context("where to? -o OUT")?);
     let quiet = args.has("quiet");

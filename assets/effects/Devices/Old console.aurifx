@@ -1,0 +1,10 @@
+description = "Few bits, and proud of them"
+
+[[effect]]
+type = "crush"
+bits = 5.0
+rate_hz = 8000.0
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

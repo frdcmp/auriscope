@@ -241,6 +241,8 @@ struct Flag {
     /// The file it is.
     refers_to: String,
     heard: bool,
+    /// It is being played by itself.
+    plays: bool,
 }
 
 /// A clip, ready to be painted.
@@ -527,6 +529,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
             reference: reference(),
             refers_to: refers_to(m),
             heard: project.hears_reference(i),
+            plays: refers.is_some_and(|r| s.plays_alone(r.1.of)),
             from,
             to,
             name: short(m).to_owned(),
@@ -717,20 +720,25 @@ fn flag(f: &Flag, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx:
 
 /// What a line is to sound like, fainter when it is not heard with the rest.
 fn reference(f: &Flag, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
-    let much = if f.heard { 1.0 } else { 0.45 };
+    let much = if f.heard || f.plays { 1.0 } else { 0.45 };
+    // The one that is played is in the colour of its track.
+    let (behind, wave, title) = match f.plays {
+        true => (0.30, f.colour, theme::ink()),
+        false => (0.10, theme::soft().opacity(0.8), theme::dim()),
+    };
     let (top, tall) = (y + AIR, h - AIR * 2.0);
     // Its name, and the sound under it.
     let half = (tall - TITLE) / 2.0;
     let mid = top + TITLE + half - 1.0;
     for p in &f.reference {
         let all = bar(p.from, p.to, lane, top, tall);
-        window.paint_quad(fill(all, f.colour.opacity(0.10 * much)).corner_radii(px(4.0)));
+        window.paint_quad(fill(all, f.colour.opacity(behind * much)).corner_radii(px(4.0)));
         let name = bar(p.from, p.to, lane, top, TITLE);
-        name_tag(&f.refers_to, theme::dim(), name, window, cx);
+        name_tag(&f.refers_to, title, name, window, cx);
         for (i, (min, max, _)) in p.bins.iter().enumerate() {
             let (up, down) = (max.min(1.0) * half, min.max(-1.0) * half);
             let all = rect(p.at + i as f32, mid - up, 1.0, (up - down).max(1.0));
-            window.paint_quad(fill(all, theme::soft().opacity(0.8 * much)));
+            window.paint_quad(fill(all, wave.opacity(much)));
         }
     }
 }

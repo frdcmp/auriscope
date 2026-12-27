@@ -1,0 +1,8 @@
+description = "It goes on, darker each time"
+
+[[effect]]
+type = "delay"
+time_ms = 420.0
+feedback = 0.72
+dark = 0.65
+wet = 0.4

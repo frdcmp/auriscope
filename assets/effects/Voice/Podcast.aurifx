@@ -1,0 +1,38 @@
+description = "Present and steady, the room kept down"
+
+[[effect]]
+type = "gate"
+under_db = -52.0
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_cut"
+hz = 90.0
+
+[[effect.band]]
+kind = "bell"
+hz = 250.0
+db = -2.0
+q = 1.0
+
+[[effect.band]]
+kind = "bell"
+hz = 3200.0
+db = 3.0
+q = 0.8
+
+[[effect.band]]
+kind = "high_shelf"
+hz = 9000.0
+db = 2.0
+
+[[effect]]
+type = "compressor"
+over_db = -24.0
+ratio = 4.0
+
+[[effect]]
+type = "normalize"
+peak_db = -1.0

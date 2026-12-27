@@ -1,44 +1,50 @@
-name = "Orc"
-description = "Big, rough and close"
+description = "Vast, with fire in the throat"
 
 [[effect]]
-type = "pitch"
-semitones = -5.0
+type = "speed"
+times = 0.75
+
+[[effect]]
+type = "double"
+semitones = -12.0
+delay_ms = 14.0
+db = -4.0
 
 [[effect]]
 type = "drive"
-amount = 3.0
-wet = 0.7
+amount = 5.0
+wet = 0.55
 
 [[effect]]
 type = "eq"
 
 [[effect.band]]
 kind = "low_shelf"
-hz = 160.0
-db = 5.0
+hz = 120.0
+db = 6.0
 
 [[effect.band]]
 kind = "bell"
-hz = 900.0
+hz = 2200.0
 db = 3.0
-q = 1.0
+q = 0.8
 
 [[effect.band]]
 kind = "high_cut"
-hz = 5500.0
+hz = 8000.0
 
 [[effect]]
 type = "compressor"
-over_db = -22.0
+over_db = -24.0
 ratio = 4.0
 
 [[effect]]
 type = "reverb"
-size = 0.3
-tail_secs = 0.5
+size = 0.9
+tail_secs = 2.6
 dark = 0.5
-wet = 0.12
+pre_ms = 30.0
+wet = 0.28
 
 [[effect]]
 type = "normalize"

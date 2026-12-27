@@ -638,6 +638,11 @@ impl Studio {
         matches!(self.phase, Phase::Idle)
     }
 
+    /// This clip or reference is being heard by itself.
+    pub fn plays_alone(&self, of: usize) -> bool {
+        self.playing.is_some() && self.alone == Some(of)
+    }
+
     pub fn is_playing(&self) -> bool {
         self.playing.is_some() || self.wanted.is_some()
     }
@@ -2404,6 +2409,10 @@ impl Studio {
                 if let Some(f) = all.find(is) {
                     f.shown = false;
                 }
+            }
+            ImportPreset { path } => {
+                let name = effects::bring(&path).map_err(said)?;
+                self.say(text::preset_added(&name));
             }
             SavePreset { name } => {
                 let effects = self.racked().map_or(Vec::new(), |r| r.1.to_vec());

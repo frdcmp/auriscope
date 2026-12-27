@@ -1,0 +1,7 @@
+description = "Everything a little closer together"
+
+[[effect]]
+type = "compressor"
+over_db = -18.0
+ratio = 2.0
+makeup_db = 5.0

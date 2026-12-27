@@ -1,0 +1,19 @@
+description = "Less mud, more air"
+
+[[effect]]
+type = "eq"
+
+[[effect.band]]
+kind = "low_cut"
+hz = 35.0
+
+[[effect.band]]
+kind = "bell"
+hz = 280.0
+db = -1.5
+q = 0.8
+
+[[effect.band]]
+kind = "high_shelf"
+hz = 8000.0
+db = 2.0

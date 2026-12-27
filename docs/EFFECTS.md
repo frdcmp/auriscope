@@ -10,15 +10,18 @@ In the window they are under the **…** beside *Effects*, of a track, a clip or
 - *Save FX chain preset…* saves the effects as they are, for every project. With the name of
   one of yours, it takes its place.
 - *Remove all effects*.
+- *Import FX chain preset…* takes a file somebody gave you; dropping it on the window does the
+  same. *Open the presets folder* shows yours, to give them to somebody.
+
+From outside: `ctl preset NAME`, `ctl save_preset NAME`, `ctl import_preset FILE.aurifx`, `ctl
+preset none`. Loading copies the effects: changing a preset later changes no project. See
+[RECORD.md](RECORD.md).
 
 The master takes only those with no effect that needs a whole sound, like Pitch or Normalise.
 
-From outside: `ctl preset NAME`, `ctl save_preset NAME`, `ctl preset none`. Loading copies the
-effects: changing a preset later changes no project. See [RECORD.md](RECORD.md).
-
 ```bash
 auriscope-cli fx voice.wav --preset orc -o voice_orc.wav
-auriscope-cli fx takes/ --preset ./effects/goblin.toml -o takes_goblin/    # a whole folder
+auriscope-cli fx takes/ --preset ./goblin.aurifx -o takes_goblin/    # a whole folder
 auriscope-cli fx voice.wav --preset orc -o voice_orc.mp3   # or .flac, .ogg
 auriscope-cli fx --list                    # the presets there are
 auriscope-cli fx --effects                 # every effect, its values, limits and defaults
@@ -27,20 +30,33 @@ auriscope-cli fx --effects                 # every effect, its values, limits an
 One line of JSON for each file: `output`, `duration_secs`, `peak_dbfs`. The results are
 16-bit WAV, or what the name of the new file says, with as many channels as the source, longer when there is an echo or a room. The originals are never written over.
 
-## Where a preset is looked for
+## The files
 
-`orc`, in capitals or not, is looked for in
-`effects/orc.toml` in the current folder, then among the person's own, then among the built-in ones. A name ending in `.toml` is a file.
-The person's own are where the window saves them: `~/.config/auriscope/effects` on Linux,
-`%APPDATA%\auriscope\effects` on Windows.
+A preset is a file that ends in `.aurifx`: text, in TOML, called as the preset is. **Yours** are
+in `~/.config/auriscope/fx-chains` on Linux, `%APPDATA%\auriscope\fx-chains` on Windows. Folders in
+there, one in the other as you like, are menus in the window: saving as `Games/Bridge troll` makes
+the folder. To share some, give the files, or a whole folder to put in there.
 
-Built in: `orc`, `guardian`, `demon`, `giant`, `goblin`, `ghost`, `robot`, `radio`, `room`,
-`hall`, `cave`, `echo`, `clean-voice`.
+A preset is found by its name, `Orc`, or with its folders, `Characters/Orc`; capitals don't count,
+and `clean-voice` is `Clean voice`. Yours come first. A name ending in `.aurifx` is a file.
+
+Those that come with Auriscope, `auriscope-cli fx --list` says what each is:
+
+| Folder | |
+| :--- | :--- |
+| `Characters` | Alien, Demon, Dragon, Fairy, Ghost, Giant, Goblin, Guardian, Orc, Robot, Swarm, Troll, Witch, Zombie |
+| `Voice` | Clean voice, Narrator, Podcast, Shout, Small speakers, Whisper |
+| `Spaces` | Bathroom, Booth, Cave, Church, Corridor, Dream, Dungeon, Hall, Room |
+| `Echoes` | Canyon, Echo, Into the distance, Slapback |
+| `Devices` | Behind a door, Loudspeaker, Megaphone, Old console, Old record, Radio, Telephone, Underwater, Walkie-talkie |
+| `Master` | Clear, Glue, Night, Warm |
+
+Those of *Spaces*, *Echoes* and *Master* leave the loudness alone, so they can go on the master
+too. The others end with a normalise.
 
 ## Writing one
 
 ```toml
-name = "Orc"
 description = "Big, rough and close"
 
 [[effect]]
