@@ -619,7 +619,11 @@ fn row(studio: &Entity<Studio>, suite: &Suite, i: usize, cx: &App) -> Option<Any
                 .flex_1()
                 .min_w_0()
                 .child(div().truncate().text_size(px(13.)).child(line.text.clone()))
-                .child(called(s, line).text_size(px(11.)).text_color(theme::dim())),
+                .child(
+                    called(s, line, s.whose_lines().is_none())
+                        .text_size(px(11.))
+                        .text_color(theme::dim()),
+                ),
         )
         .child(
             div()
