@@ -6,7 +6,7 @@ pub mod engine;
 pub mod input;
 pub mod riff;
 
-pub use decoder::{DecodedAudio, FileInfo, decode_file};
+pub use decoder::{DecodedAudio, FileInfo, decode_file, length_secs};
 pub use encode::{Bits, Format, Quality};
 pub use engine::{Engine, Shared, Source, at_rate};
 pub use riff::WavHeader;

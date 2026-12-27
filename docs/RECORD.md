@@ -20,7 +20,7 @@ auriscope-cli script template LINES.xlsx   # a script to fill in (or LINES.csv)
 auriscope-cli script check LINES.xlsx      # what is wrong in it, row by row, as JSON
 auriscope-cli project new LINES.xlsx       # no window: makes the project, prints its file
 auriscope-cli project new take.wav         # the same, to edit a sound
-auriscope-cli project new FOLDER/NAME      # an empty one
+auriscope-cli project new FOLDER/NAME      # an empty one; `rate=44100` after any of them
 auriscope-cli project check NAME.auri      # what is in it and what is wrong, as JSON
 auriscope-cli project export NAME.auri lufs=-16   # makes the files
 auriscope-cli mics                         # the microphones
@@ -65,6 +65,12 @@ Orc voices/
   audio/              the recordings as they came from the microphone, 24 bit; never changed
   export/             what was exported, unless another folder was asked for
 ```
+
+**The sample rate** is the project's: 48 kHz, or the one chosen beside *New project*; a project
+made from a sound has the sound's. Change it at any time, at the top of the window or with `ctl
+sample_rate 44100`. Nothing in `audio/` is converted: every file stays at the rate it was made
+at (a recording, at the microphone's) and is brought to the project's in memory, always from
+the original. A clip whose own rate is another says so: `44.1 → 48 kHz`.
 
 Paths in the `.auri` file start from the folder. It is TOML, and **you can write it**: with
 the window open too, which follows at once, and Undo goes back to how it was. A mistake is
@@ -139,8 +145,8 @@ the same ones as words, and the project remembers them.
 
 It is a grid. On one side the channels: the **Master**, which is what is heard when it plays,
 and each track by itself, muted or not. On the other the markers. Every channel that is ticked
-with every marker that is ticked is a file, where there is something to hear: the squares
-beside a marker say of which channels. Instead of the markers it can be the whole project, or the
+with every marker that is ticked is a file, where there is something to hear; beside each
+marker is how many. Instead of the markers it can be the whole project, or the
 selection. As it comes, it is the Master with every marker: the files of the script, with their
 names.
 
@@ -162,8 +168,9 @@ asked: too short to have a loudness, or held lower by its peaks.
 ## The window
 
 On the left the effects of the track, of the clip or of the master, each with its switch;
-drag one to another place, press it to open it under the tracks. In the middle the markers,
-and under them the tracks. On the right the list of the markers, with a green dot where
+drag one to another place, press it to open it under the tracks. In the middle the
+tracks. The first is **Script** (**Markers** in a project without one): a block for each marker,
+with its name and its text, and it stays in sight while the others scroll. On the right the list of the markers, with a green dot where
 something is recorded. What the chosen marker says is above the tracks.
 
 **R** records, and **R** again stops: where the chosen marker is, on its track; with none, at the
@@ -189,8 +196,9 @@ A marker is moved by its body, with what is under it, and made longer or shorter
 edges; press it twice to change its name. A marker as long as its recording stays so when
 the recording is cut. On the chosen clip the white edges are the start and the end, the
 yellow dots its fades. What is cut away can always be pulled back. **Remove pauses** shortens
-every pause; **Trim silence** cuts what is before and after the voice. Sounds are dropped onto a
-track, or brought with **Import**. The microphone is chosen at the top, with its input and a
+every pause; **Trim silence** cuts what is before and after the voice. Drag sounds from a
+folder over a track to see where they will go, and drop them; or use **Import**. **Recent** has
+the projects that were open last. The microphone is chosen at the top, with its input and a
 test. Everything is saved as it is done.
 
 ## Driving it from outside

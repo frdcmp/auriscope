@@ -220,6 +220,12 @@ pub enum Command {
     /// An empty project, in the folder of projects.
     NewProject {
         name: Option<String>,
+        /// Left out: the one that was chosen last.
+        rate: Option<u32>,
+    },
+    /// Of the project; with none open, of those that will be made.
+    SampleRate {
+        hz: u32,
     },
     Close,
     /// Puts it on disk now; it goes there by itself a moment after a change.
@@ -450,6 +456,7 @@ pub struct StudioState {
     pub presets: Vec<String>,
     pub markers: Vec<MarkerReport>,
     pub clips: Vec<ClipReport>,
+    pub sample_rate: u32,
     /// What an export would do now.
     pub export_options: auriscope::export::Export,
     pub export: Option<ExportState>,
@@ -529,7 +536,9 @@ of band: low_cut, low_shelf, bell, high_shelf, high_cut.
 
 In the Studio (open a .xlsx, .csv or .auri; or `show studio`, then a sound)
 
-Projects  new_project [NAME]   close                 save
+Projects  new_project [NAME] [rate=HZ]                close | save
+          sample_rate HZ       of the project, at any time: its recordings stay
+                               as they are. With none open, of the next ones
           template FILE.xlsx   import FILE [TRACK [SECONDS]]
 Tracks    track NAME|N         add_track [NAME]      rename_track NAME
           remove_track         move_track N          fader DB [TRACK]
@@ -729,7 +738,18 @@ pub fn parse(words: &[String]) -> Result<Command> {
         "save_preset" => Command::SavePreset { path: path(1)? },
         "save_sound" => Command::SaveSound { path: path(1)? },
         "picture" => Command::Picture { path: path(1)? },
-        "new_project" => Command::NewProject { name: more(1) },
+        "new_project" => {
+            let is_rate = |w: &&String| w.starts_with("rate=");
+            let rate = words[1..].iter().find(is_rate);
+            let hz = rate.map(|w| w["rate=".len()..].parse());
+            Command::NewProject {
+                name: words[1..].iter().find(|w| !is_rate(w)).cloned(),
+                rate: hz.transpose().context("rate: in Hz, like 44100")?,
+            }
+        }
+        "sample_rate" => Command::SampleRate {
+            hz: count(1)?.try_into()?,
+        },
         "close" => Command::Close,
         "save" => Command::Save,
         "template" => Command::Template { path: path(1)? },

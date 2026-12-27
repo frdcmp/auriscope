@@ -23,6 +23,8 @@ pub struct Prefs {
     pub recent: Vec<PathBuf>,
     /// The other tracks are heard while recording.
     pub hear_others: bool,
+    /// Of the projects that are made.
+    pub rate: u32,
     /// When a newer version was last looked for, in seconds.
     pub update_checked: u64,
 }
@@ -35,6 +37,7 @@ impl Default for Prefs {
             folder: None,
             recent: Vec::new(),
             hear_others: true,
+            rate: auriscope::project::usual_rate(),
             update_checked: 0,
         }
     }

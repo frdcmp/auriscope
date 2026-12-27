@@ -5,22 +5,24 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use auriscope::audio::length_secs;
 use auriscope::effects::{BandKind, Effect};
 use auriscope::project::GAP;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
 use gpui_kit::component::{Icon, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point, Render, ScrollEvent,
-    ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
-    WeakEntity, Window, actions, div, px,
+    App, AppContext as _, AsyncApp, Bounds, Context, DragMoveEvent, Entity, ExternalPaths,
+    FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, KeyBinding,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point,
+    Render, ScrollEvent, ScrollStrategy, StatefulInteractiveElement, Styled, Subscription,
+    UniformListScrollHandle, WeakEntity, Window, actions, div, px,
 };
 
 use crate::control::{Command, Part, Rgb, Tool};
@@ -29,7 +31,7 @@ use crate::prefs::Prefs;
 use crate::rack::{is_cut, knobs};
 use crate::side::{self, TABS};
 use crate::stage::{Pull, Typing};
-use crate::studio::{self, Studio};
+use crate::studio::{self, Landing, Studio};
 use crate::suite::Suite;
 use crate::update::{self, Release};
 use crate::views::{self, Lane};
@@ -595,21 +597,87 @@ impl Shell {
         Some(format!("{time}   {hz:.0} Hz"))
     }
 
-    /// Sounds let go over the tracks go where they were let go.
-    fn dropped(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let s = self.studio.read(cx);
-        let onto = self.suite.part(cx) == Part::Studio && s.session.is_some();
-        if !onto || paths.iter().any(|p| studio::opens(p)) {
+    /// If files let go now would be clips, and not a sound or a project to open.
+    fn onto(&self, paths: &[PathBuf], cx: &App) -> bool {
+        self.suite.part(cx) == Part::Studio
+            && self.studio.read(cx).session.is_some()
+            && !paths.iter().any(|p| studio::opens(p))
+    }
+
+    /// The track and the time under the pointer; away from the tracks, the
+    /// chosen one at the playhead.
+    fn place(&self, at: Point<Pixels>, cx: &App) -> (usize, f64) {
+        let (s, b) = (self.studio.read(cx), self.track.get());
+        match b.contains(&at) {
+            true => {
+                let t = crate::stage::near_stop(s, b, track::time_at(s.view, b, at.x));
+                (track::lane_at(s, b, at.y).unwrap_or(s.track), t.max(0.0))
+            }
+            false => (s.track, s.head),
+        }
+    }
+
+    /// Files are dragged over the window: it is shown where they would go.
+    fn dragged(&mut self, paths: &[PathBuf], at: Point<Pixels>, cx: &mut Context<Self>) {
+        let onto = self.onto(paths, cx);
+        let (lane, at) = self.place(at, cx);
+        let fresh = self.studio.update(cx, |s, cx| {
+            cx.notify();
+            if !onto {
+                s.landing = None;
+                return false;
+            }
+            match &mut s.landing {
+                Some(l) if l.paths == paths => {
+                    (l.lane, l.at) = (lane, at);
+                    false
+                }
+                other => {
+                    *other = Some(Landing {
+                        paths: paths.to_vec(),
+                        secs: vec![None; paths.len()],
+                        lane,
+                        at,
+                    });
+                    true
+                }
+            }
+        });
+        cx.notify();
+        if !fresh {
+            return;
+        }
+        let paths = paths.to_vec();
+        let work = cx.background_spawn(async move {
+            let secs: Vec<_> = paths.iter().map(|p| length_secs(p)).collect();
+            (paths, secs)
+        });
+        cx.spawn(async move |this, cx| {
+            let (paths, secs) = work.await;
+            this.update(cx, |this, cx| {
+                this.studio.update(cx, |s, cx| {
+                    if let Some(l) = s.landing.as_mut().filter(|l| l.paths == paths) {
+                        l.secs = secs;
+                        cx.notify();
+                    }
+                });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Sounds let go over the tracks go where they were shown.
+    fn dropped(&mut self, paths: Vec<PathBuf>, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.studio.update(cx, |s, _| s.landing = None);
+        if !self.onto(&paths, cx) {
             if let Some(path) = paths.into_iter().next() {
                 self.run(Command::Open { path }, cx);
             }
             return;
         }
-        let b = self.track.get();
-        let at = self.hover.filter(|at| b.contains(at));
-        let lane = at.and_then(|at| track::lane_at(s, b, at.y));
-        let t = at.map_or(s.head, |at| track::time_at(s.view, b, at.x));
-        self.import(paths, lane, t, cx);
+        let (lane, t) = self.place(at, cx);
+        self.import(paths, Some(lane), t, cx);
     }
 
     /// One after the other, on a track.
@@ -688,6 +756,36 @@ impl Shell {
 
     // ---- parts ---------------------------------------------------------------
 
+    /// The projects that were open last, but the one that is.
+    fn recent(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let s = self.studio.read(cx);
+        let now = s.session.as_ref().map(|s| s.file.clone());
+        let all = s.prefs.recent.iter();
+        let all: Vec<_> = all
+            .filter(|p| Some(*p) != now.as_ref() && p.exists())
+            .cloned()
+            .collect();
+        if all.is_empty() {
+            return None;
+        }
+        let suite = self.suite.clone();
+        let button = Button::new("recent-projects")
+            .ghost()
+            .small()
+            .label(text::RECENT)
+            .tooltip(text::RECENT_HINT);
+        Some(button.dropdown_menu(move |menu, _, _| {
+            all.iter().fold(menu, |menu, path| {
+                let (suite, path) = (suite.clone(), path.clone());
+                let item = PopupMenuItem::new(text::project_in(&path));
+                menu.item(item.on_click(move |_, _, cx| {
+                    let path = path.clone();
+                    suite.press(Command::Open { path }, cx);
+                }))
+            })
+        }))
+    }
+
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = self.player.read(cx);
         let part = p.part;
@@ -738,6 +836,7 @@ impl Shell {
                         .label(text::OPEN)
                         .on_click(cx.listener(|this, _, _, cx| this.ask_file(cx))),
                 ))
+                .children(self.recent(cx).map(clicked))
                 .when(
                     part == Part::Studio && self.studio.read(cx).session.is_some(),
                     |h| {
@@ -1188,6 +1287,10 @@ impl Render for Shell {
         if self.player.update(cx, |p, _| p.tick()) {
             window.request_animation_frame();
         }
+        // Dragged out again.
+        if self.studio.read(cx).landing.is_some() && !cx.has_active_drag() {
+            self.studio.update(cx, |s, _| s.landing = None);
+        }
         let moving = self.studio.read(cx).moving();
         if moving {
             self.studio.update(cx, |s, cx| s.tick(cx));
@@ -1281,9 +1384,15 @@ impl Render for Shell {
                 MouseButton::Middle,
                 cx.listener(|this, _, _, _| this.drag = None),
             )
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+            .on_drag_move(
+                cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    let paths = e.drag(cx).paths().to_vec();
+                    this.dragged(&paths, e.event.position, cx);
+                }),
+            )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let paths = paths.paths().to_vec();
-                this.dropped(paths, cx);
+                this.dropped(paths, window.mouse_position(), cx);
             }))
             .child(self.title_bar(cx))
             .child(

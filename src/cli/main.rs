@@ -41,7 +41,7 @@ Usage:
   auriscope-cli fx      PATH --preset NAME -o OUT.wav
   auriscope-cli script  template LINES.xlsx
   auriscope-cli script  check    LINES.xlsx
-  auriscope-cli project new      SCRIPT.xlsx | SOUND | FOLDER/NAME
+  auriscope-cli project new      SCRIPT.xlsx | SOUND | FOLDER/NAME  [rate=HZ]
   auriscope-cli project check    NAME.auri
   auriscope-cli project export   NAME.auri [OPTION ...]
   auriscope-cli mics
@@ -880,9 +880,14 @@ fn projects(args: &Args) -> Result<()> {
         bail!("project new, check or export, and a file; try --help");
     };
     let path = &std::path::absolute(path)?;
-    if what != "export" && !words.is_empty() {
-        bail!("project {what} takes one file");
-    }
+    let rate = match (what.as_str(), words) {
+        ("export", _) | (_, []) => None,
+        ("new", [w]) if w.starts_with("rate=") => {
+            let hz = w["rate=".len()..].parse();
+            Some(hz.context("rate: in Hz, like 44100")?)
+        }
+        _ => bail!("project {what} takes one file, and `new` also rate=HZ"),
+    };
     match what.as_str() {
         "new" => {
             let folder = path.parent().unwrap_or(Path::new(""));
@@ -892,7 +897,7 @@ fn projects(args: &Args) -> Result<()> {
                 p => (Start::Empty, p.file_name()),
             };
             let name = name.context("a name for the project")?.to_string_lossy();
-            println!("{}", project::create(folder, &name, start)?.display());
+            println!("{}", project::create(folder, &name, start, rate)?.display());
             Ok(())
         }
         "check" => {

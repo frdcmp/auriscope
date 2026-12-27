@@ -62,8 +62,16 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-fn usual_rate() -> u32 {
+/// Of a new project, unless another is asked for.
+pub fn usual_rate() -> u32 {
     48_000
+}
+
+fn check_rate(hz: u32) -> Result<()> {
+    if !(8_000..=192_000).contains(&hz) {
+        bail!("sample_rate goes from 8000 to 192000");
+    }
+    Ok(())
 }
 
 fn usual<T: Default + PartialEq>(v: &T) -> bool {
@@ -74,7 +82,9 @@ fn usual<T: Default + PartialEq>(v: &T) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct Project {
     pub format: u32,
-    /// Everything is mixed at this rate.
+    /// Everything is mixed at this rate. The recordings stay at their own: they
+    /// are brought to this one as they are made ready, so it can be changed at
+    /// any time and nothing is lost.
     #[serde(default = "usual_rate")]
     pub sample_rate: u32,
     /// The spreadsheet its lines come from, from the project's own folder.
@@ -326,7 +336,9 @@ macro_rules! chain_of {
 }
 
 fn same(a: &str, b: &str) -> bool {
-    a.to_lowercase() == b.to_lowercase()
+    // Nearly every name is ASCII, and this is asked for every clip of every marker.
+    a.eq_ignore_ascii_case(b)
+        || !(a.is_ascii() && b.is_ascii()) && a.to_lowercase() == b.to_lowercase()
 }
 
 impl Project {
@@ -363,9 +375,7 @@ impl Project {
 
     /// What would not work, said by name.
     pub fn check(&self) -> Result<()> {
-        if !(8_000..=192_000).contains(&self.sample_rate) {
-            bail!("sample_rate goes from 8000 to 192000");
-        }
+        check_rate(self.sample_rate)?;
         self.master.check().context(MASTER)?;
         if let Some(e) = self.master.effects.iter().find(|e| e.whole()) {
             bail!("{}", not_on_master(e.kind.label));
@@ -474,6 +484,12 @@ impl Project {
         for t in chosen.filter(|t| same(t, &from)) {
             *t = to.to_owned();
         }
+        Ok(())
+    }
+
+    pub fn set_rate(&mut self, hz: u32) -> Result<()> {
+        check_rate(hz)?;
+        self.sample_rate = hz;
         Ok(())
     }
 
@@ -600,20 +616,28 @@ impl Project {
         let m = self.markers.get(marker)?;
         let here = |i: usize| {
             let c = &self.clips[i];
+            // How long it is takes more to know: only of those that can be.
+            if c.start >= m.end || !same(&c.track, &m.track) {
+                return None;
+            }
             let much = shared(self.span(i)?, (m.start, m.end));
-            (same(&c.track, &m.track) && much > 1e-6).then_some((i, much))
+            (much > 1e-6).then_some((i, much))
         };
         let all = (0..self.clips.len()).filter_map(here);
         all.max_by(|a, b| a.1.total_cmp(&b.1)).map(|a| a.0)
     }
 
-    /// The marker a clip belongs to.
+    /// The marker a clip belongs to: of its track, before those of another.
     pub fn marker_of(&self, clip: usize) -> Option<usize> {
         let there = self.span(clip)?;
-        let much = |(i, m): (usize, &Marker)| (i, shared(there, (m.start, m.end)));
-        let all = self.markers.iter().enumerate().map(much);
-        let most = all.max_by(|a, b| a.1.total_cmp(&b.1));
-        most.filter(|m| m.1 > 1e-6).map(|m| m.0)
+        let track = &self.clips[clip].track;
+        let all = self.markers.iter().enumerate();
+        let all = all.map(|(i, m)| (i, shared(there, (m.start, m.end))));
+        let own = |i: usize| same(&self.markers[i].track, track);
+        let most = all
+            .filter(|m| m.1 > 1e-6)
+            .max_by(|a, b| own(a.0).cmp(&own(b.0)).then(a.1.total_cmp(&b.1)));
+        most.map(|m| m.0)
     }
 
     /// The marker at a time; of two, the one that begins later.
@@ -1119,7 +1143,7 @@ impl Session {
     /// the same name, made the first time.
     pub fn open(path: &Path) -> Result<Self> {
         let file = match sheet::is_sheet(path) {
-            true => of_sheet(path)?,
+            true => of_sheet(path, usual_rate())?,
             false => path.to_path_buf(),
         };
         let text =
@@ -1291,14 +1315,15 @@ fn write(file: &Path, text: &str) -> Result<()> {
         .with_context(|| format!("write {}", file.display()))
 }
 
-fn of_sheet(sheet: &Path) -> Result<PathBuf> {
+/// The project of a spreadsheet, made at this rate if there is none yet.
+pub fn of_sheet(sheet: &Path, rate: u32) -> Result<PathBuf> {
     let sheet = std::path::absolute(sheet)?;
     let name = sheet.file_stem().unwrap_or_default().to_string_lossy();
     let folder = sheet.parent().unwrap_or(Path::new(""));
     let file = folder.join(&*name).join(format!("{name}.{EXTENSION}"));
     match file.is_file() {
         true => Ok(file),
-        false => create(folder, &name, Start::Script(&sheet)),
+        false => create(folder, &name, Start::Script(&sheet), Some(rate)),
     }
 }
 
@@ -1312,7 +1337,9 @@ pub enum Start<'a> {
 }
 
 /// Makes `folder/NAME/NAME.auri` with its `audio` folder, and returns the file.
-pub fn create(folder: &Path, name: &str, start: Start<'_>) -> Result<PathBuf> {
+/// Without a `rate` it is the sound's own, or the usual one.
+pub fn create(folder: &Path, name: &str, start: Start<'_>, rate: Option<u32>) -> Result<PathBuf> {
+    rate.map_or(Ok(()), check_rate)?;
     let name = name.trim();
     let bad = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
     if name.is_empty() || name.contains(bad) || name.starts_with('.') || name.ends_with('.') {
@@ -1323,6 +1350,7 @@ pub fn create(folder: &Path, name: &str, start: Start<'_>) -> Result<PathBuf> {
         bail!("there is already a “{name}” in {}", folder.display());
     }
     let mut project = Project::new();
+    project.sample_rate = rate.unwrap_or(usual_rate());
     if let Start::Script(path) = start {
         sheet::read(path)?.sound()?;
         let path = std::path::absolute(path)?;
@@ -1333,7 +1361,7 @@ pub fn create(folder: &Path, name: &str, start: Start<'_>) -> Result<PathBuf> {
         project.script = Some(script.to_string_lossy().replace('\\', "/").into());
         project.ripple = true;
     }
-    if let Start::Audio(path) = start {
+    if let (Start::Audio(path), None) = (&start, rate) {
         project.sample_rate = decode_file(path, &|_| {})?.sample_rate();
     }
     std::fs::create_dir_all(home.join(AUDIO))
@@ -1373,6 +1401,32 @@ mod tests {
         (0..RATE as usize * 2)
             .map(|i| if on(i) { wave(i) } else { 0.0 })
             .collect()
+    }
+
+    #[test]
+    fn a_clip_belongs_to_a_marker_of_its_own_track_first() {
+        let mut p = Project::new();
+        p.add_track("ORC").unwrap();
+        p.add_track("Guard").unwrap();
+        p.add_marker("laugh", "ORC", (1.0, 4.0)).unwrap();
+        p.add_marker("halt", "Guard", (4.0, 8.0)).unwrap();
+        for (name, track) in [("a", "orc"), ("b", "GUARD"), ("c", "else")] {
+            p.clips.push(Clip {
+                name: name.into(),
+                track: track.into(),
+                start: 3.5,
+                take: Some(1),
+                takes: vec![Take {
+                    file: "a.wav".into(),
+                    secs: 2.0,
+                    pieces: Vec::new(),
+                }],
+                ..Clip::default()
+            });
+        }
+        let of: Vec<_> = (0..3).map(|c| p.marker_of(c)).collect();
+        assert_eq!(of, [Some(0), Some(1), Some(1)]);
+        assert_eq!((p.clip_of(0), p.clip_of(1)), (Some(0), Some(1)));
     }
 
     #[test]
@@ -1484,7 +1538,7 @@ track = 'Orc'
         let dir = dir("clips");
         let wav = dir.join("My sound.wav");
         write_wav_i16(&wav, RATE, &[voice()]).unwrap();
-        let file = create(&dir, "P", Start::Audio(&wav)).unwrap();
+        let file = create(&dir, "P", Start::Audio(&wav), None).unwrap();
         let mut s = Session::open(&file).unwrap();
         let p = &mut s.project;
         assert_eq!(p.markers[0].file, "My_sound.wav");

@@ -11,6 +11,15 @@ pub const EMPTY_HINT: &str = "or open one with Ctrl+O";
 pub const OPEN_SCRIPT: &str = "Open…";
 pub const SAVE_TEMPLATE: &str = "Save a script template…";
 pub const RECENT: &str = "Recent";
+pub const RECENT_HINT: &str = "The projects that were open last";
+
+/// Its name, and where it is.
+pub fn project_in(file: &std::path::Path) -> String {
+    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    let folder = file.parent().and_then(|p| p.parent());
+    let folder = folder.map(|p| p.display().to_string());
+    format!("{name}   {}", folder.unwrap_or_default())
+}
 pub const TEMPLATE_NAME: &str = "Voice lines.xlsx";
 
 pub const OPENING: &str = "Opening";
@@ -231,7 +240,7 @@ pub fn effects_there(of: usize) -> String {
 pub const TRACK: &str = "Track";
 pub const TRACKS: &str = "Tracks";
 pub const CLIP: &str = "Clip";
-pub const ADD_TRACK: &str = "+ Track";
+pub const ADD: &str = "+";
 pub const REMOVE_TRACK: &str = "Remove the track and its clips";
 pub const MUTE_TRACK: &str = "Mute (Shift+M)";
 pub const SOLO: &str = "Solo: only this one is heard";
@@ -286,6 +295,27 @@ pub const TAILS: &str = "Echo tails";
 pub const NAME: &str = "Name";
 pub const FOLDER: &str = "Folder";
 pub const CHOOSE: &str = "Choose…";
+
+pub const NEW_RATE: &str = "Sample rate of a new project";
+/// On the track of the script.
+pub fn markers(n: usize) -> String {
+    match n {
+        1 => "1 marker".into(),
+        n => format!("{n} markers"),
+    }
+}
+
+pub const RATE_HINT: &str = "Sample rate of the project. The recordings stay as they are";
+
+/// 44100 is `44.1 kHz`.
+pub fn khz(hz: u32) -> String {
+    format!("{} kHz", f64::from(hz) / 1000.0)
+}
+
+/// Of a clip that is not at the project's rate.
+pub fn brought(from: u32, to: u32) -> String {
+    format!("{} → {}", f64::from(from) / 1000.0, khz(to))
+}
 
 pub fn project_rate(hz: u32) -> String {
     format!("Project ({hz})")

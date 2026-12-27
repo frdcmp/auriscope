@@ -302,11 +302,11 @@ impl Export {
         let pattern = self.pattern(project);
         let mut files = Vec::new();
         for channel in &channels {
+            let on = |c: &&(usize, usize, f64, f64)| channel.tracks.contains(&c.1);
+            let on: Vec<_> = clips.iter().filter(on).collect();
             for (marker, from, to) in &stretches {
-                let heard = |(_, t, a, b): &&(usize, usize, f64, f64)| {
-                    *a < to - 1e-6 && *b > from + 1e-6 && channel.tracks.contains(t)
-                };
-                let heard: Vec<usize> = clips.iter().filter(heard).map(|c| c.0).collect();
+                let there = |c: &&&(usize, usize, f64, f64)| c.2 < to - 1e-6 && c.3 > from + 1e-6;
+                let heard: Vec<usize> = on.iter().filter(there).map(|c| c.0).collect();
                 if heard.is_empty() {
                     continue;
                 }
@@ -626,7 +626,7 @@ mod tests {
         let wave = |i| (i as f32 * 0.13).sin() * 0.05;
         let wav = dir.join("a.wav");
         write_wav_i16(&wav, 48_000, &[(0..96_000).map(wave).collect()]).unwrap();
-        let file = create(&dir, "P", Start::Audio(&wav)).unwrap();
+        let file = create(&dir, "P", Start::Audio(&wav), None).unwrap();
         let mut s = Session::open(&file).unwrap();
         s.project.rename_track(0, "One").unwrap();
         s.project.add_track("Two").unwrap();
@@ -661,6 +661,18 @@ mod tests {
         assert!((part[0].secs - 1.5).abs() < 0.001 && part[0].file.ends_with("export/P.wav"));
         let tracks = export("range=project tracks=Two channels=mono").unwrap();
         assert!(tracks[0].file.ends_with("export/P Two.wav"));
+
+        // At another rate it is as long, and so is what was made at the first.
+        let mut other = s.project.clone();
+        other.set_rate(44_100).unwrap();
+        let with = Export::default()
+            .with(&["range=project".into()], &other)
+            .unwrap();
+        let made = run(s.folder(), "Q", &other, &with, &Progress::default()).unwrap();
+        let back = decode_file(&made[0].file, &|_| {}).unwrap();
+        assert_eq!(back.sample_rate(), 44_100);
+        assert!((back.info.duration_secs() - 3.0).abs() < 0.001);
+        assert!(other.set_rate(4_000).is_err());
 
         // The grid: `b` is from 1 to 3, where both tracks sound; `a` from 0 to 2.
         let names = |words: &str| {

@@ -2,7 +2,6 @@
 //! grid: the channels, and the markers or the stretch; on the right the files.
 //! Every choice is a word of [`auriscope::export::Export`], the same an agent writes.
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -13,7 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement as _, Styled, div, px, relative, uniform_list,
 };
 
@@ -31,8 +30,6 @@ const PEAK: (f64, f64) = (-12.0, 0.0);
 /// A marker's row, and how many are seen at once.
 const ROW: f32 = 25.0;
 const ROWS: usize = 9;
-/// With more channels than these the grid is told in numbers.
-const COLUMNS: usize = 8;
 /// The files whose names are shown ahead.
 const AHEAD: usize = 4;
 
@@ -349,18 +346,13 @@ fn grid(s: &Studio, suite: &Suite, files: &[Planned]) -> gpui_kit::Div {
                 "markers",
                 "all",
             ))
-            .children(markers(s, suite, files, &colour))
+            .children(markers(s, suite, files))
             .children(quick(s, suite))
         })
 }
 
-/// Each marker, and of which channels it will be a file.
-fn markers(
-    s: &Studio,
-    suite: &Suite,
-    files: &[Planned],
-    colour: &impl Fn(&str) -> Hsla,
-) -> Option<AnyElement> {
+/// Each marker, and how many files it will be.
+fn markers(s: &Studio, suite: &Suite, files: &[Planned]) -> Option<AnyElement> {
     let project = s.project()?;
     let e = &project.export;
     let all = project.markers.iter().enumerate();
@@ -368,13 +360,10 @@ fn markers(
         all.map(|(i, m)| (m.file.clone(), e.has_marker(project, i)))
             .collect(),
     );
-    let channels = e.channels(project);
-    let colours: Vec<_> = channels.iter().map(|c| colour(&c.name)).collect();
-    let column = |f: &Planned| channels.iter().position(|c| c.name == f.channel.name);
-    let made: HashSet<_> = files
-        .iter()
-        .filter_map(|f| Some((f.marker?, column(f)?)))
-        .collect();
+    let mut made = vec![0; all.len()];
+    for m in files.iter().filter_map(|f| f.marker) {
+        made[m] += 1;
+    }
     let (suite, of) = (suite.clone(), all.len());
     if of == 0 {
         return None;
@@ -384,26 +373,16 @@ fn markers(
             .map(|i| {
                 let (name, on) = &all[i];
                 let (suite, all) = (suite.clone(), all.clone());
-                let there = |k: &usize| made.contains(&(i, *k));
-                let cells = match colours.len() {
-                    n if n > COLUMNS => {
-                        let some = (0..n).filter(there).count();
-                        mono(format!("{some}/{n}")).text_color(theme::soft())
-                    }
-                    _ => h_flex()
-                        .gap_1()
-                        .children(colours.iter().enumerate().map(|(k, c)| {
-                            div().size(px(11.)).rounded(px(2.)).border_1().map(|d| {
-                                match there(&k) {
-                                    true => d.bg(*c).border_color(*c),
-                                    false => d.border_color(theme::hover()),
-                                }
-                            })
-                        })),
-                };
+                let count = (made[i] > 0).then(|| text::files(made[i]));
                 ticked(format!("export-marker-{i}"), *on)
                     .child(mono(name.clone()).flex_1().min_w_0().truncate())
-                    .child(cells.flex_none())
+                    .children(count.map(|c| {
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(theme::dim())
+                            .child(c)
+                    }))
                     .on_click(move |_, _, cx| {
                         suite.press(set(format!("markers={}", turned(&all, i))), cx);
                     })

@@ -2,6 +2,7 @@
 //! with their names and their sound, and what is being recorded.
 
 use auriscope::analysis::pyramid::Bin;
+use auriscope::project::GAP;
 use gpui_kit::{
     App, Bounds, ContentMask, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled,
     Window, canvas, fill, point, px,
@@ -11,13 +12,16 @@ use crate::control::rgb;
 use crate::model::View;
 use crate::studio::{BIN_SECS, Clip, Grip, Phase, RATE, Studio};
 use crate::views::{GUTTER, Lane, flat, frame_x, label, rect, times, x_frame};
+
 use crate::{text, theme};
 
-const RULER: f32 = 28.0;
-/// The strip of the markers, under it.
-const FLAGS: f32 = 24.0;
+pub const RULER: f32 = 28.0;
+/// The track of the markers, under it: always there, over the others.
+pub const FLAGS: f32 = 50.0;
+/// Its first line, the names; what they say is under them.
+const FLAG_NAME: f32 = 20.0;
 /// Over the lanes.
-pub const TOP: f32 = RULER + FLAGS;
+const TOP: f32 = RULER + FLAGS;
 /// Of a clip, over its sound.
 const NAME: f32 = 20.0;
 /// Between a lane's edge and its clips.
@@ -26,6 +30,10 @@ const AIR: f32 = 3.0;
 const LANE: (f32, f32) = (92.0, 240.0);
 /// From the top of the sound to the dots of the fades.
 const DOTS: f32 = 8.0;
+/// Of a file that does not say how long it is.
+const UNSAID: f32 = 140.0;
+/// How wide a letter of a label is.
+const LETTER: f32 = 6.8;
 /// How near to an edge is on it.
 const NEAR: f32 = 7.0;
 
@@ -40,7 +48,7 @@ pub fn lanes(space: f32, of: usize) -> (f32, f32) {
 
 /// From the top of the timeline to the names of the markers, and to a lane.
 pub fn flag_top() -> f32 {
-    RULER - 1.0
+    RULER
 }
 
 pub fn lane_top(s: &Studio, b: Bounds<Pixels>, lane: usize) -> f32 {
@@ -103,6 +111,9 @@ struct Flag {
     from: f32,
     to: f32,
     name: String,
+    /// What is said in it, or how long it is.
+    says: String,
+    lane: Option<usize>,
     colour: Hsla,
     status: Option<Hsla>,
     current: bool,
@@ -114,6 +125,8 @@ struct Mark {
     from: f32,
     to: f32,
     name: String,
+    /// Its own rate, when it is not the project's.
+    rate: Option<String>,
     colour: Hsla,
     current: bool,
     quiet: bool,
@@ -140,6 +153,15 @@ struct Live {
     name: String,
 }
 
+/// A file that is still held over the tracks.
+struct Landed {
+    lane: usize,
+    from: f32,
+    to: f32,
+    name: String,
+    colour: Hsla,
+}
+
 struct Scene {
     view: View,
     of: usize,
@@ -149,6 +171,7 @@ struct Scene {
     flags: Vec<Flag>,
     marks: Vec<Mark>,
     live: Option<Live>,
+    landing: Vec<Landed>,
     selection: Option<(f32, f32)>,
     head: f32,
 }
@@ -299,11 +322,13 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
         }
         let (sheet, track) = (&project.clips[c.of], &project.tracks[c.lane]);
         let current = Some(c.of) == s.cur;
+        let own = c.sound.audio.sample_rate();
         Some(Mark {
             lane: c.lane,
             from,
             to,
             name: sheet.name.clone(),
+            rate: (own != project.sample_rate).then(|| text::brought(own, project.sample_rate)),
             colour: colour(Some(track)),
             current,
             quiet: sheet.mute || if alone { !track.solo } else { track.mute },
@@ -342,12 +367,38 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
             name: sheet.map_or(text::NEW_CLIP.into(), |c| c.id().to_owned()),
         }
     });
+    let landing = s.landing.as_ref().map_or(Vec::new(), |l| {
+        let mut at = l.at;
+        let one = |(path, secs): (&std::path::PathBuf, &Option<f64>)| {
+            let from = place(at);
+            // It does not say how long it is: there is room for its name.
+            let to = secs.map_or(from + UNSAID, |s| place(at + s));
+            at += secs.unwrap_or(0.0) + GAP;
+            Landed {
+                lane: l.lane,
+                from,
+                to: to.max(from + 2.0),
+                name: path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into(),
+                colour: colour(project.tracks.get(l.lane)),
+            }
+        };
+        l.paths.iter().zip(&l.secs).map(one).collect()
+    });
     let flag = |(i, m): (usize, &auriscope::project::Marker)| {
         let (from, to) = (place(m.start), place(m.end));
         seen(from, to).then(|| Flag {
             from,
             to,
             name: m.id().to_owned(),
+            says: match m.text.as_str() {
+                "" => format!("{:.1} s", m.end - m.start),
+                text => text.to_owned(),
+            },
+            lane: project.track(&m.track),
             colour: colour(project.track(&m.track).map(|t| &project.tracks[t])),
             status: m.is_line().then(|| recorded(project.clip_of(i).is_some())),
             current: Some(i) == s.mark,
@@ -370,6 +421,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
         track: s.track,
         marks,
         live,
+        landing,
         selection: s.selection.map(|(a, b)| (place(a), place(b))),
         head: place(s.head),
     })
@@ -428,13 +480,18 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
                     let line = of(top(lane) + scene.high - 1.0, 1.0);
                     window.paint_quad(fill(line, theme::line()));
                 }
-                if let Some(f) = scene.flags.iter().find(|f| f.current) {
-                    let all = bar(f.from, f.to, (x, w), y + TOP, h - TOP);
-                    window.paint_quad(fill(all, f.colour.opacity(0.07)));
+                // On its own track: where it is to be recorded.
+                let now = scene.flags.iter().find(|f| f.current);
+                if let Some((f, lane)) = now.and_then(|f| Some((f, f.lane?))) {
+                    let all = bar(f.from, f.to, (x, w), top(lane), scene.high);
+                    window.paint_quad(fill(all, f.colour.opacity(0.10)));
                 }
                 let high = scene.high - AIR * 2.0;
                 for m in &scene.marks {
                     clip(m, (x, w), (top(m.lane) + AIR, high), window, cx);
+                }
+                for l in &scene.landing {
+                    landed(l, (x, w), (top(l.lane) + AIR, high), window, cx);
                 }
                 if let Some(l) = &scene.live {
                     live(l, (x, w), (top(l.lane) + AIR, high), window, cx);
@@ -468,18 +525,21 @@ fn flag(f: &Flag, lane: (f32, f32), y: f32, window: &mut Window, cx: &mut App) {
         true => theme::on_accent(),
         false => theme::ink(),
     };
-    let (l, top, wide, tall) = flat(all);
-    let mut names = all;
+    let (l, top, wide, _) = flat(all);
+    let mut names = rect(l, top, wide, FLAG_NAME);
     if let Some(status) = f.status.filter(|_| wide > 16.0) {
-        let dot = rect(l + 5.0, y + FLAGS / 2.0 - 3.5, 7.0, 7.0);
+        let mid = top + FLAG_NAME / 2.0;
         if f.current {
-            let around = rect(l + 4.0, y + FLAGS / 2.0 - 4.5, 9.0, 9.0);
+            let around = rect(l + 4.0, mid - 4.5, 9.0, 9.0);
             window.paint_quad(fill(around, theme::back()).corner_radii(px(4.5)));
         }
+        let dot = rect(l + 5.0, mid - 3.5, 7.0, 7.0);
         window.paint_quad(fill(dot, status).corner_radii(px(3.5)));
-        names = rect(l + 9.0, top, wide - 9.0, tall);
+        names = rect(l + 9.0, top, wide - 9.0, FLAG_NAME);
     }
     name_tag(&f.name, ink, names, window, cx);
+    let says = rect(l, top + FLAG_NAME, wide, FLAG_NAME);
+    name_tag(&f.says, ink.opacity(0.75), says, window, cx);
 }
 
 fn clip(m: &Mark, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
@@ -499,7 +559,18 @@ fn clip(m: &Mark, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx:
         true => theme::on_accent(),
         false => theme::ink().opacity(faint),
     };
-    name_tag(&m.name, ink, head, window, cx);
+    // At the right end, when there is room for both.
+    let mut names = head;
+    if let Some(rate) = &m.rate {
+        let (l, _, wide, _) = flat(head);
+        let long = rate.chars().count() as f32 * LETTER + 14.0;
+        if wide > long + 30.0 {
+            let at = rect(l + wide - long, y, long, NAME);
+            name_tag(rate, ink.opacity(0.75), at, window, cx);
+            names = rect(l, y, wide - long, NAME);
+        }
+    }
+    name_tag(&m.name, ink, names, window, cx);
     for p in &m.pieces {
         let shade = if p.chosen { 0.16 } else { 0.09 };
         let area = bar(p.from, p.to, lane, top, tall);
@@ -555,6 +626,21 @@ fn handles(m: &Mark, (x, w): (f32, f32), (top, tall): (f32, f32), window: &mut W
             window.paint_quad(fill(dot, theme::warn()).corner_radii(px(5.0)));
         }
     }
+}
+
+/// Room for a file, and its name.
+fn landed(l: &Landed, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
+    let all = bar(l.from, l.to, lane, y, h);
+    window.paint_quad(fill(all, l.colour.opacity(0.18)).corner_radii(px(5.0)));
+    let edge = gpui_kit::outline(all, l.colour, gpui_kit::BorderStyle::Dashed);
+    window.paint_quad(edge.corner_radii(px(5.0)));
+    name_tag(
+        &l.name,
+        theme::ink(),
+        bar(l.from, l.to, lane, y, NAME),
+        window,
+        cx,
+    );
 }
 
 /// What has no recording on the track yet: room for it, or it growing.

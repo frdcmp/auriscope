@@ -95,6 +95,22 @@ impl DecodedAudio {
     }
 }
 
+/// How long a file says it is, without decoding it. Some do not say.
+pub fn length_secs(path: &Path) -> Option<f64> {
+    let file = File::open(path).ok()?;
+    let mss = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let (format, meta) = (FormatOptions::default(), MetadataOptions::default());
+    let reader = symphonia::default::get_probe().probe(&hint, mss, format, meta);
+    let reader = reader.ok()?;
+    let track = reader.default_track(TrackType::Audio)?;
+    let rate = track.codec_params.as_ref()?.audio()?.sample_rate?;
+    Some(track.num_frames? as f64 / f64::from(rate.max(1)))
+}
+
 /// Decode a whole file. `progress` receives values in `0.0..=1.0` when the
 /// container reports a frame count, and is otherwise not called.
 pub fn decode_file(path: &Path, progress: &dyn Fn(f32)) -> Result<Arc<DecodedAudio>> {

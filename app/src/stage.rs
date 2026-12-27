@@ -23,7 +23,7 @@ use crate::rack::Knob;
 use crate::side::{add_menu, choice, editor, heading, preset_menu, slid};
 use crate::studio::{Clip, Grip, Phase, RATE, Studio, pulled};
 use crate::suite::Suite;
-use crate::track::{self, Edge, Hold, TOP, flag_at, hold, lane_at, lanes, secs, time_at};
+use crate::track::{self, Edge, FLAGS, Hold, RULER, flag_at, hold, lane_at, lanes, secs, time_at};
 use crate::window::{CLICK, Held, Shell};
 use crate::{text, theme, views};
 
@@ -575,6 +575,22 @@ impl Shell {
             .label(mic)
             .max_w(px(260.))
             .dropdown_menu(move |menu, _, cx| mic_menu(&suite, menu, cx));
+        let now = s.project().map_or(0, |p| p.sample_rate);
+        let suite = self.suite.clone();
+        let rate = Button::new("sample-rate")
+            .ghost()
+            .small()
+            .label(text::khz(now))
+            .tooltip(text::RATE_HINT)
+            .dropdown_menu(move |menu, _, _| {
+                let item = |hz: u32| {
+                    let suite = suite.clone();
+                    PopupMenuItem::new(text::khz(hz))
+                        .checked(hz == now)
+                        .on_click(move |_, _, cx| suite.press(Command::SampleRate { hz }, cx))
+                };
+                rates(now).into_iter().fold(menu, |m, hz| m.item(item(hz)))
+            });
         let script = act(
             &self.suite,
             "script",
@@ -589,6 +605,7 @@ impl Shell {
             .primary()
             .tooltip(text::EXPORT_HINT);
         std::iter::once(mic.into_any_element())
+            .chain([rate.into_any_element()])
             .chain([script])
             .chain([export.into_any_element()])
             .collect()
@@ -861,11 +878,21 @@ impl Shell {
         let space = f32::from(self.track.get().size.height);
         let (high, _) = lanes(space, tracks.len());
         let (scroll, now) = (s.scroll, s.track);
+        let script = if s.has_script() {
+            text::SCRIPT
+        } else {
+            text::MARKERS
+        };
+        let count = text::markers(s.project().map_or(0, |p| p.markers.len()));
         let each: Vec<_> = tracks
             .iter()
             .enumerate()
             .map(|(i, t)| self.name(i, t, i == now, high, cx))
             .collect();
+        let add = |id, command| {
+            let button = act(&self.suite, id, text::ADD, "", command);
+            button.ghost().xsmall()
+        };
         v_flex()
             .id("names")
             .w(px(NAMES))
@@ -881,23 +908,55 @@ impl Shell {
             }))
             .child(
                 h_flex()
-                    .h(px(TOP))
+                    .h(px(RULER))
                     .flex_none()
                     .px_2()
                     .justify_between()
+                    .child(heading(text::TRACKS))
+                    .child(add("add-track", Command::AddTrack { name: None })),
+            )
+            // The track of the script: over the others, and it stays there.
+            .child(
+                v_flex()
+                    .h(px(FLAGS))
+                    .flex_none()
+                    .relative()
+                    .pl_3()
+                    .pr_2()
+                    .py_1()
+                    .bg(theme::card())
                     .border_b_1()
                     .border_color(theme::line())
-                    .child(heading(text::TRACKS))
                     .child(
-                        act(
-                            &self.suite,
-                            "add-track",
-                            text::ADD_TRACK,
-                            "",
-                            Command::AddTrack { name: None },
-                        )
-                        .ghost()
-                        .xsmall(),
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(3.))
+                            .bg(theme::ink()),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(script),
+                            )
+                            .child(
+                                add("add-marker", Command::AddMarker { name: None })
+                                    .tooltip(text::ADD_MARKER_HINT),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px_1p5()
+                            .text_size(px(12.))
+                            .text_color(theme::dim())
+                            .child(count),
                     ),
             )
             .child(
@@ -1157,7 +1216,10 @@ impl Shell {
                         "new-project",
                         text::NEW_PROJECT,
                         "",
-                        Command::NewProject { name: None },
+                        Command::NewProject {
+                            name: None,
+                            rate: None,
+                        },
                     ))
                     .child(
                         Button::new("template")
@@ -1171,6 +1233,28 @@ impl Shell {
                                 });
                             })),
                     ),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .mr_1p5()
+                            .text_size(px(13.))
+                            .text_color(theme::dim())
+                            .child(text::NEW_RATE),
+                    )
+                    .children(rates(s.prefs.rate).into_iter().map(|hz| {
+                        let on = hz == s.prefs.rate;
+                        let id = format!("new-rate-{hz}");
+                        choice(
+                            &self.suite,
+                            id,
+                            text::khz(hz),
+                            on,
+                            Command::SampleRate { hz },
+                        )
+                    })),
             )
             .children(note.map(|(s, c)| div().max_w(px(760.)).text_color(c).child(s)))
             .when(!recent.is_empty(), |v| {
@@ -1743,6 +1827,16 @@ fn rows(studio: &Entity<Studio>, suite: &Suite, lines: &[usize], cx: &App) -> Ve
     lines.iter().filter_map(row).collect()
 }
 
+/// Those there are to choose, and the one it has.
+fn rates(now: u32) -> Vec<u32> {
+    let mut all = auriscope::export::RATES.to_vec();
+    if !all.contains(&now) {
+        all.push(now);
+        all.sort_unstable();
+    }
+    all
+}
+
 fn mic_menu(
     suite: &Suite,
     menu: gpui_kit::component::menu::PopupMenu,
@@ -1799,6 +1893,14 @@ fn stops(s: &Studio, but: Option<usize>) -> Vec<f64> {
     all.extend([0.0, s.head]);
     all.extend(s.selection.into_iter().flat_map(|(a, b)| [a, b]));
     all
+}
+
+/// Where something let go at `t` starts.
+pub fn near_stop(s: &Studio, b: gpui_kit::Bounds<Pixels>, t: f64) -> f64 {
+    match s.snap {
+        true => settled(t, &[0.0], &stops(s, None), secs(s.view, b, PULL)),
+        false => t,
+    }
 }
 
 /// Where something at `t` goes, when one of its `points` is near a stop.

@@ -202,6 +202,10 @@ impl Program {
         }
     }
 
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
     pub fn end_secs(&self) -> f64 {
         self.end as f64 / f64::from(self.rate)
     }
@@ -241,6 +245,11 @@ impl Desk {
 
     pub fn put(&self, program: Program) {
         *self.0.lock().unwrap() = Arc::new(program);
+    }
+
+    /// Whoever plays it goes at this rate to the end: another needs a new desk.
+    pub fn rate(&self) -> u32 {
+        self.now().rate
     }
 
     fn now(&self) -> Arc<Program> {

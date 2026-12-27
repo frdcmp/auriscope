@@ -105,6 +105,15 @@ impl Clip {
     }
 }
 
+/// Where files that are dragged in would go.
+pub struct Landing {
+    pub paths: Vec<PathBuf>,
+    /// How long each says it is.
+    pub secs: Vec<Option<f64>>,
+    pub lane: usize,
+    pub at: f64,
+}
+
 pub enum Phase {
     Idle,
     Recording {
@@ -170,6 +179,8 @@ pub struct Studio {
     pub snap: bool,
     pub script_open: bool,
     pub export_open: bool,
+    /// Files held over the tracks, before they are let go.
+    pub landing: Option<Landing>,
     pub gain_db: f32,
 
     pub phase: Phase,
@@ -242,12 +253,19 @@ fn load_sound(folder: &Path, take: &Take) -> Result<Arc<Sound>> {
 }
 
 /// Everything slow about opening, away from the window.
-fn load(path: &Path, projects: &Path) -> Result<Loaded> {
-    let file = if opens(path) {
+fn load(path: &Path, projects: &Path, rate: u32) -> Result<Loaded> {
+    let file = if sheet::is_sheet(path) {
+        project::of_sheet(path, rate)?
+    } else if opens(path) {
         path.to_path_buf()
     } else {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        project::create(projects, &free_name(projects, &stem), Start::Audio(path))?
+        project::create(
+            projects,
+            &free_name(projects, &stem),
+            Start::Audio(path),
+            None,
+        )?
     };
     let session = Session::open(&file)?;
     let mut sounds = HashMap::new();
@@ -340,6 +358,7 @@ impl Studio {
             snap: true,
             script_open: true,
             export_open: false,
+            landing: None,
             gain_db: 0.0,
             phase: Phase::Idle,
             mic: Err(String::new()),
@@ -472,10 +491,10 @@ impl Studio {
     }
 
     fn load(&mut self, path: PathBuf, fresh: bool, cx: &mut Context<Self>) {
-        let projects = self.prefs.projects();
+        let (projects, rate) = (self.prefs.projects(), self.prefs.rate);
         self.opened += 1;
         let opened = self.opened;
-        let work = cx.background_spawn(async move { load(&path, &projects) });
+        let work = cx.background_spawn(async move { load(&path, &projects, rate) });
         cx.spawn(async move |this, cx| {
             let loaded = work.await;
             this.update(cx, |this, cx| {
@@ -626,10 +645,16 @@ impl Studio {
         Ok(())
     }
 
-    fn new_project(&mut self, name: Option<String>, cx: &mut Context<Self>) -> Result<(), String> {
+    fn new_project(
+        &mut self,
+        name: Option<String>,
+        rate: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let rate = rate.unwrap_or(self.prefs.rate);
         let folder = self.prefs.projects();
         let name = name.unwrap_or_else(|| free_name(&folder, text::NEW_PROJECT_NAME));
-        let file = project::create(&folder, &name, Start::Empty).map_err(said)?;
+        let file = project::create(&folder, &name, Start::Empty, Some(rate)).map_err(said)?;
         self.open(file, cx);
         Ok(())
     }
@@ -1472,6 +1497,14 @@ impl Studio {
             self.made.get(&key).map(|m| m.1.clone())
         };
         let program = Program::new(project, ready, &Heard::all(self.dry));
+        // What plays goes at one rate: with another it starts anew.
+        let other = |d: &Desk| d.rate() != program.rate();
+        if self.desk.as_ref().is_some_and(other) {
+            if let Some(p) = self.playing.take() {
+                self.head = p.back;
+            }
+            (self.desk, self.engine) = (None, None);
+        }
         match &self.desk {
             Some(d) => d.put(program),
             None => self.desk = Some(Desk::new(program)),
@@ -1779,6 +1812,7 @@ impl Studio {
             command,
             Open { .. }
                 | NewProject { .. }
+                | SampleRate { .. }
                 | Close
                 | State
                 | self::Command::Gain { .. }
@@ -1812,7 +1846,17 @@ impl Studio {
                 return Err(format!("{} is not there", path.display()));
             }
             Open { path } => self.open(path, cx),
-            NewProject { name } => self.new_project(name, cx)?,
+            NewProject { name, rate } => self.new_project(name, rate, cx)?,
+            SampleRate { hz } if self.session.is_none() => {
+                // The same limits as in a project.
+                Project::new().set_rate(hz).map_err(said)?;
+                self.prefs.rate = hz;
+                self.prefs.save();
+            }
+            SampleRate { hz } => {
+                self.stop();
+                self.change("", |s| s.project.set_rate(hz))?;
+            }
             Close => self.close(),
             Save => self.save().map_err(said)?,
             Import { path, track, at } => self.import(&path, track.as_deref(), at)?,
@@ -2190,6 +2234,7 @@ impl Studio {
             presets: p.presets.iter().map(|p| p.name.clone()).collect(),
             markers,
             clips,
+            sample_rate: p.sample_rate,
             export_options: p.export.clone(),
             export: self.export_state(),
         })
@@ -2242,11 +2287,11 @@ mod tests {
         let mut s = Studio::new();
         let path = dir.join("lines.csv");
         let (session, sounds) = if sheet.is_empty() {
-            let made = project::create(&dir, "Free", Start::Empty).unwrap();
-            load(&made, &dir).unwrap()
+            let made = project::create(&dir, "Free", Start::Empty, None).unwrap();
+            load(&made, &dir, 48_000).unwrap()
         } else {
             std::fs::write(&path, sheet).unwrap();
-            load(&path, &dir).unwrap()
+            load(&path, &dir, 48_000).unwrap()
         };
         (s.session, s.sounds) = (Some(session), sounds);
         s.arrange();
