@@ -92,13 +92,16 @@ impl Rows {
 
     /// Everything that can be added under the tracks.
     fn add(&self, menu: PopupMenu) -> PopupMenu {
-        let track = |stereo| Command::AddTrack { name: None, stereo };
+        // Mono; the rings by its name make it stereo.
+        let track = Command::AddTrack {
+            name: None,
+            stereo: false,
+        };
         let group = Command::AddGroup {
             name: None,
             of: None,
         };
-        menu.item(self.run(text::ADD_MONO, "add_track", true, track(false)))
-            .item(self.run(text::ADD_STEREO, "", true, track(true)))
+        menu.item(self.run(text::ADD_AUDIO, "add_track", true, track))
             .item(self.run(text::ADD_GROUP, "", true, group))
             .separator()
             .item(self.ask(text::ADD_SCRIPT, true, |this, _, cx| {
