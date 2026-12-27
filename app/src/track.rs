@@ -777,17 +777,6 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
                         waiting(f, !named, (x, w), inner(lane), window, cx);
                     }
                 }
-                // From the markers of the higher rows to the clips, over the others.
-                for f in &scene.flags {
-                    let Some(lane) = f.lane else { continue };
-                    let parts = scene.parts[lane];
-                    let (from, tall) = flag_row(&scene.lanes, parts, f.of);
-                    let (down, clips) = (from + tall, parts.clips.0);
-                    if tall > 0.0 && down + tall / 2.0 < clips {
-                        let ends = (top(lane) + down, top(lane) + clips);
-                        dashes(f, (x, w), ends, window);
-                    }
-                }
                 for m in &scene.marks {
                     clip(m, (x, w), inner(m.lane), window, cx);
                 }
@@ -832,22 +821,6 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
         },
     )
     .size_full()
-}
-
-/// From both ends of a marker down to the clips.
-fn dashes(f: &Flag, (x, w): (f32, f32), (from, to): (f32, f32), window: &mut Window) {
-    let ink = theme::ink().opacity(if f.current { 0.9 } else { 0.5 });
-    for at in [f.from + 0.5, f.to - 1.5] {
-        if !(x..=x + w).contains(&at) {
-            continue;
-        }
-        let mut y = from;
-        while y < to {
-            let dash = rect(at.round(), y, 1.0, (to - y).min(4.0));
-            window.paint_quad(fill(dash, ink));
-            y += 7.0;
-        }
-    }
 }
 
 /// The marker over what is recorded for it: its name, and what is said.
