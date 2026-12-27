@@ -879,14 +879,14 @@ fn projects(args: &Args) -> Result<()> {
     let [_, what, path, words @ ..] = args.positional.as_slice() else {
         bail!("project new, check or export, and a file; try --help");
     };
-    let path = Path::new(path);
+    let path = &std::path::absolute(path)?;
     if what != "export" && !words.is_empty() {
         bail!("project {what} takes one file");
     }
     match what.as_str() {
         "new" => {
             let folder = path.parent().unwrap_or(Path::new(""));
-            let (start, name) = match path {
+            let (start, name) = match path.as_path() {
                 p if sheet::is_sheet(p) => (Start::Script(p), p.file_stem()),
                 p if is_audio(p) => (Start::Audio(p), p.file_stem()),
                 p => (Start::Empty, p.file_name()),

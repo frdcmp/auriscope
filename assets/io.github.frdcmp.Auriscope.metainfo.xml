@@ -77,6 +77,15 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.5.0" date="2026-12-27">
+      <description>
+        <p>The Studio is a multitrack editor: as many tracks as needed, each with its fader, mute, solo and its own effects, saved in the project. Effects can be reordered, and loudness normalisation is one of them.</p>
+        <p>A script in Excel or CSV makes the session: tracks, a marker for every line, and the references on a track of their own. A recording stays as it was made; trimming silence and removing pauses are tools to use when wanted.</p>
+        <p>Export makes a file for each marker, for each track, or a mix, with format, bits, sample rate, channels, loudness and true peak to choose.</p>
+        <p>Everything the window does can be driven by an assistant with auriscope ctl, and auriscope-cli makes, checks and exports projects without a window.</p>
+        <p>Projects of the Studio made with earlier versions do not open in this one: finish them there first. The auriscope record command is gone.</p>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-12-27">
       <description>
         <p>Back in the new window: the equaliser as a curve with points to drag, a palette and a waveform colour of your own, contrast, range, overlap and window function of the spectrogram, and the waveform drawn over it. What you choose is kept for the next time.</p>

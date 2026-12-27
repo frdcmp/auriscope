@@ -107,19 +107,19 @@ else
   mkdir "$try/linux" "$try/windows"
   tar -C "$try/linux" -xzf "$DIST/$LINUX"
   cp -r "$WORK/package-windows/auriscope" "$try/windows/"
-  printf 'title = "Try"\n[[line]]\nid = "one"\ntext = "One"\n' >"$try/script.toml"
   attempt() { # the system, the ending of its programs, what runs them
     local dir=$try/$1 end=$2 said; shift 2
     cd "$dir"
     said=$(timeout 180 "$@" "auriscope/auriscope-cli$end" --version 2>/dev/null | tr -d '\r') \
       || die "$dir: the program does not start"
     [ "$said" = "$VERSION" ] || die "$dir: the program says it is '$said', not $VERSION"
-    timeout 60 "$@" "auriscope/auriscope$end" record --new Try --in . ../script.toml >/dev/null 2>&1 \
-      || die "$dir: no project made"
-    # 3: something is left to record.
-    said=0
-    timeout 60 "$@" "auriscope/auriscope$end" record Try/Try.auri --check >/dev/null 2>&1 || said=$?
-    [ "$said" = 3 ] || die "$dir: the project does not open ($said)"
+    timeout 60 "$@" "auriscope/auriscope$end" --version >/dev/null 2>&1 \
+      || die "$dir: the window's program does not start"
+    for words in "script template Try.csv" "project new Try.csv" "project check Try/Try.auri"; do
+      # shellcheck disable=SC2086 # the words of one command
+      timeout 60 "$@" "auriscope/auriscope-cli$end" $words >/dev/null 2>&1 \
+        || die "$dir: failed: $words"
+    done
     cd - >/dev/null
   }
   attempt linux ""
