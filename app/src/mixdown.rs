@@ -361,14 +361,6 @@ fn options(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
         .child(row(text::WHAT, what))
         .children(tracks(s, e, suite))
         .children(clips.then(|| markers(s, e, suite)).flatten())
-        .when(clips && s.has_script(), |v| {
-            let kept = [
-                (true, text::ONLY_KEPT, "on"),
-                (false, text::ALL_LINES, "off"),
-            ]
-            .map(|(on, label, v)| pick(suite, label, e.kept == on, format!("kept={v}")));
-            v.child(row(text::LINES, kept))
-        })
         .children(range)
         .child(line())
         .child(row(text::FORMAT, formats))

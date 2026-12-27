@@ -10,7 +10,6 @@ use anyhow::{Context as _, Result, bail};
 use auriscope::effects::BandKind;
 use auriscope::export::Made;
 use auriscope::project::{ClipReport, MarkerReport, Rack, Track};
-use auriscope::take::Problem;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,24 +287,18 @@ pub enum Command {
         #[serde(default)]
         again: bool,
     },
-    /// The clip alone, to its end.
-    PlayClip,
+    /// A clip by itself, whatever is muted; left out, the chosen one.
+    PlayClip {
+        #[serde(default)]
+        which: Option<String>,
+    },
     /// The same, without any effect.
     PlayDry,
     Escape,
-    /// Hears what is on the tracks with references, where the marker is.
-    Reference,
-    /// Whether it is heard before each recording.
-    ReferenceFirst {
-        on: bool,
-    },
     /// Whether the other tracks are heard while recording.
     HearOthers {
         on: bool,
     },
-    /// Keeps the take, and goes to the next line to do.
-    Keep,
-    Skip,
     /// A marker's file, its number from 1, `next` or `previous`.
     Marker {
         which: String,
@@ -326,11 +319,6 @@ pub enum Command {
     },
     /// Only the marker: what is under it stays.
     RemoveMarker,
-    /// Whether what is on the track is heard before recording.
-    ReferenceTrack {
-        on: bool,
-        track: Option<String>,
-    },
     /// A clip's name, its number from 1, `next` or `previous`.
     Clip {
         which: String,
@@ -424,14 +412,6 @@ pub enum Command {
     State,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct MarkerState {
-    #[serde(flatten)]
-    pub marker: MarkerReport,
-    pub voice_secs: Option<f64>,
-    pub problems: Vec<Problem>,
-}
-
 /// The export that is being made, or the last one.
 #[derive(Debug, Clone, Serialize)]
 pub struct ExportState {
@@ -453,7 +433,7 @@ pub struct StudioState {
     pub clip: Option<String>,
     pub track: String,
     pub rack: Rack,
-    /// idle, playing, reference, recording or testing.
+    /// idle, playing, recording or testing.
     pub phase: &'static str,
     pub at: f64,
     pub end: f64,
@@ -461,16 +441,14 @@ pub struct StudioState {
     pub view: (f64, f64),
     pub looping: bool,
     pub ripple: bool,
-    pub reference_first: bool,
     pub hear_others: bool,
     pub microphone: Option<String>,
-    pub complete: bool,
     pub busy: Option<String>,
     pub error: Option<String>,
     pub master: Track,
     pub tracks: Vec<Track>,
     pub presets: Vec<String>,
-    pub markers: Vec<MarkerState>,
+    pub markers: Vec<MarkerReport>,
     pub clips: Vec<ClipReport>,
     /// What an export would do now.
     pub export_options: auriscope::export::Export,
@@ -557,7 +535,6 @@ Tracks    track NAME|N         add_track [NAME]      rename_track NAME
           remove_track         move_track N          fader DB [TRACK]
           pan -1..1 [TRACK]    solo on|off [TRACK]   mute_track on|off [TRACK]
           track_effects on|off [TRACK]               track_colour RRGGBB [TRACK]
-          reference_track on|off [TRACK]
 Effects   rack track|clip|master, then the commands for effects above
           keep_preset NAME     show_effect N|none
 Markers   marker FILE|N|next|previous                add_marker [FILE]
@@ -567,24 +544,25 @@ Clips     clip NAME|N|next|previous                  move_clip SECONDS [TRACK]
           mute_clip on|off     arrange               ripple on|off
           split | join         cut | silence | crop  pauses | trim | whole
           volume DB            take N                undo | redo
-Recording record [again]       keep | skip           reference
-          reference_first on|off                     hear_others on|off
+Recording record [again]       hear_others on|off    wait
           mic NAME|default     mic_channel N|auto    mic_test
-Listening play | pause         play_clip | play_dry  escape
+Listening play | pause         play_clip [NAME]      play_dry | escape
 Window    tool move|select|split                     snap on|off
           script_panel on|off  export_panel on|off
 Export    export [OPTIONS]     export_options OPTIONS                stop_export
 
 A marker is a stretch of the timeline with the name of a file: exporting makes
-that file of the tracks that are chosen. The lines of a script are markers. A
-track with references is heard before a marker is recorded.
+that file of the tracks that are chosen. The lines of a script are markers, with
+their text, and `clip` is null until one is recorded. Their references are the
+clips Reference/NAME, on a muted track: `play_clip Reference/ORC/Halt`.
 
 TRACK is a name; left out, the selected one; `master` is the master. OPTIONS:
 
 {WORDS}
 
-`record` starts, and stops when it is recording. A picture or a sound that is
-being opened is there when `busy` is null again.";
+`record` starts, at the chosen marker or at the playhead, and stops when it is
+recording. `wait` answers when nothing is recorded, played, opened or exported
+any more.";
 
 pub fn help() -> String {
     COMMANDS.replace("{WORDS}", auriscope::export::WORDS)
@@ -808,14 +786,10 @@ pub fn parse(words: &[String]) -> Result<Command> {
                 Some(other) => bail!("{other}: again, or nothing"),
             },
         },
-        "play_clip" => Command::PlayClip,
+        "play_clip" => Command::PlayClip { which: more(1) },
         "play_dry" => Command::PlayDry,
         "escape" => Command::Escape,
-        "reference" => Command::Reference,
-        "reference_first" => Command::ReferenceFirst { on: on(1)? },
         "hear_others" => Command::HearOthers { on: on(1)? },
-        "keep" => Command::Keep,
-        "skip" => Command::Skip,
         "clip" => Command::Clip {
             which: word(1)?.into(),
         },
@@ -836,10 +810,6 @@ pub fn parse(words: &[String]) -> Result<Command> {
             },
         },
         "remove_marker" => Command::RemoveMarker,
-        "reference_track" => Command::ReferenceTrack {
-            on: on(1)?,
-            track: more(2),
-        },
         "take" => Command::Take { number: count(1)? },
         "mic" => Command::Mic {
             name: Some(word(1)?.to_owned()).filter(|n| n != "default"),
@@ -987,6 +957,24 @@ mod socket {
 }
 
 pub use socket::{ask, serve};
+
+/// The state, when nothing goes on by itself any more.
+pub fn wait() -> Result<String> {
+    loop {
+        let answer = ask(&Command::State)?;
+        let now: serde_json::Value = serde_json::from_str(&answer)?;
+        let studio = &now["studio"];
+        let still = now["playing"] == true
+            || !now["busy"].is_null()
+            || !studio["busy"].is_null()
+            || studio["export"]["running"] == true
+            || matches!(studio["phase"].as_str(), Some(p) if p != "idle");
+        if !still {
+            return Ok(answer);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
 
 #[cfg(test)]
 mod tests {

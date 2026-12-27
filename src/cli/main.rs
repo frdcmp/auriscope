@@ -29,7 +29,7 @@ use auriscope::effects::{self, Preset};
 use auriscope::plot::figure::{ColorBar, Overlay, WaveScale};
 use auriscope::plot::{Figure, Lane, Text, Theme, write_png};
 use auriscope::project::{self, Session, Start};
-use auriscope::{export, report, sheet, take};
+use auriscope::{export, report, sheet};
 
 const HELP: &str = "\
 Auriscope CLI — audio analysis without a window
@@ -44,6 +44,7 @@ Usage:
   auriscope-cli project new      SCRIPT.xlsx | SOUND | FOLDER/NAME
   auriscope-cli project check    NAME.auri
   auriscope-cli project export   NAME.auri [OPTION ...]
+  auriscope-cli mics
   auriscope-cli ctl     COMMAND ...
 
 PATH is a file, or a folder: a folder is walked to any depth and every audio
@@ -59,9 +60,9 @@ Commands:
             as JSON; exit 1 if it can't be recorded yet
   project   the tracks, effects and markers of the Studio, in one .auri file:
             `new` makes one beside a script or a sound, or an empty one;
-            `check` says what is in it and what is wrong, as JSON; exit 1 if a
-            line is not done; `export` makes the finished files, with the
+            `check` says what is in it and what is wrong, as JSON; `export` makes the finished files, with the
             project's own options or the ones given here
+  mics      the microphones there are
   ctl       control the open Auriscope window: the same as `auriscope ctl`, for
             Windows, where a window's program can't write to a terminal
 
@@ -235,6 +236,12 @@ fn run() -> Result<()> {
         "fx" => fx(&args),
         "script" => script(&args),
         "project" => projects(&args),
+        "mics" => {
+            auriscope::audio::input::devices()?
+                .iter()
+                .for_each(|d| println!("{d}"));
+            Ok(())
+        }
         other => bail!("unknown command {other:?}; try --help"),
     }
 }
@@ -838,17 +845,9 @@ fn script(args: &Args) -> Result<()> {
         }
         "check" => {
             let read = sheet::read(path)?;
-            let folder = path.parent().unwrap_or(Path::new(""));
             let ready = read.problems.iter().all(|p| !p.stops);
             let lines = read.lines.iter().zip(&read.rows).map(|(l, row)| {
-                let reference = l.reference.as_ref().map(|r| folder.join(r));
-                let asked = l.target_secs.or(l.min_secs).or(l.max_secs).is_some();
-                let heard = reference.filter(|_| !asked).filter(|r| r.is_file());
-                let heard = heard.and_then(|r| take::voice_length(&r));
-                let about = l
-                    .target_secs
-                    .or(heard)
-                    .or_else(|| sheet::guess_secs(&l.text));
+                let about = sheet::guess_secs(&l.text);
                 json!({
                     "row": row,
                     "file": l.file,
@@ -899,9 +898,6 @@ fn projects(args: &Args) -> Result<()> {
         "check" => {
             let report = Session::open(path)?.report();
             println!("{}", serde_json::to_string_pretty(&report)?);
-            if !report.complete {
-                std::process::exit(1);
-            }
             Ok(())
         }
         "export" => {

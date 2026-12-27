@@ -21,8 +21,6 @@ pub struct Prefs {
     pub channel: Option<usize>,
     pub folder: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
-    /// The reference is heard before each recording.
-    pub reference_first: bool,
     /// The other tracks are heard while recording.
     pub hear_others: bool,
     /// When a newer version was last looked for, in seconds.
@@ -36,7 +34,6 @@ impl Default for Prefs {
             channel: None,
             folder: None,
             recent: Vec::new(),
-            reference_first: true,
             hear_others: true,
             update_checked: 0,
         }

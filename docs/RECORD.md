@@ -1,28 +1,30 @@
 # The Studio: recording, editing and mixing
 
-The Studio has tracks, each with its own effects, and **markers**: a marker is a stretch of
-the timeline with the name of a file. Exporting makes those files, out of the tracks you
-choose. A script, in Excel or CSV, brings the markers by itself: the person reads, listens
-and says what they like; you, a person or a program, write the lines and get the files.
+The Studio is a multitrack editor: tracks, each with its own effects, and **markers**. A
+marker is a stretch of the timeline with the name of a file, and exporting makes those files
+out of the tracks you choose. Everything in it can be done by a person and, at the same
+time, by a program: an agent sets the session up, plays, records, puts effects and exports in
+the window the person is looking at.
+
+A script, in Excel or CSV, makes a session by itself: a track for each folder, a marker for
+each line, and the references on a track of their own. **How** the lines are recorded, in what
+order, what is done again, is not Auriscope's business: it is the person's, or the agent's
+that leads them.
 
 ```bash
+auriscope LINES.xlsx                       # the Studio, on a script
+auriscope "Orc voices.auri"                # on a project
+auriscope ctl ...                          # drives the open window; see below
+
 auriscope-cli script template LINES.xlsx   # a script to fill in (or LINES.csv)
 auriscope-cli script check LINES.xlsx      # what is wrong in it, row by row, as JSON
-auriscope record LINES.xlsx                # the Studio, for a person; prints the report when it closes
-auriscope record LINES.xlsx --check        # no window: what is left to do
-auriscope record "Orc voices.auri"         # go on with a project
-auriscope record --mics                    # the microphones; choose one with --mic "part of its name"
-
 auriscope-cli project new LINES.xlsx       # no window: makes the project, prints its file
 auriscope-cli project new take.wav         # the same, to edit a sound
 auriscope-cli project new FOLDER/NAME      # an empty one
 auriscope-cli project check NAME.auri      # what is in it and what is wrong, as JSON
 auriscope-cli project export NAME.auri lufs=-16   # makes the files
+auriscope-cli mics                         # the microphones
 ```
-
-Exit code of `record`: `0` everything recorded, `3` something is left, `1` it did not work. On
-a desktop the command waits until the window closes, so run it in the background and read
-the report when it ends. In PowerShell add `| Out-String` to see what `auriscope` prints.
 
 ## The script
 
@@ -33,11 +35,10 @@ are left alone, so notes for yourself can stay in it.
 | Column | |
 | :--- | :--- |
 | `File` | the file's name; a `/` makes a folder: `ORC/Fight_1.wav`. Letters, digits, `_ - .`. Its ending chooses the format: `.wav` (also without an ending), `.mp3`, `.flac`, `.ogg` |
-| `Text` | what is said, shown big. A sound goes between stars: `*a long, tired growl*` |
+| `Text` | what is said. A sound goes between stars: `*a long, tired growl*` |
 | `Direction` | how it is acted: the mood and the situation, one short sentence |
-| `Reference` | an audio file to hear first; its path starts from the spreadsheet's folder |
-| `Min seconds`, `Max seconds` | the length to stay within. Both empty: from the reference, if there is one |
-| `Retake` | asks for a line already recorded to be done again, and says why |
+| `Reference` | an audio file to imitate; its path starts from the spreadsheet's folder |
+| `Min seconds`, `Max seconds` | how long it should be: a note for whoever records |
 
 `script check` answers with every line, its row and `about_secs`, how long the text takes to
 say: use it to choose the two limits. With mistakes it exits with `1` and says the row.
@@ -48,11 +49,12 @@ with the same name beside it, made the first time:
 
 - each line is a marker, on the track named as its folder: `ORC/Fight_1.wav` is recorded on
   the track *ORC*. Move it to another track and it stays there;
-- the references are clips on a track of their own, *Reference*, each where its line is. It
-  is muted, so it is not in the mix nor in what is exported: unmute it to compare.
+- the references are clips on a track like any other, *Reference*, each where its line is
+  and called `Reference/ORC/Fight_1`. It starts muted, so it is not in the mix nor in what is
+  exported. A clip played by itself is heard all the same.
 
 Save the spreadsheet while the Studio is open and the markers follow: a new row appears, a
-changed text is to be done again, a removed row takes its marker away, unless something was
+changed text is changed, a removed row takes its marker away, unless something was
 recorded for it. A save with a mistake in it is said in the window, and nothing changes.
 
 ## A project
@@ -90,7 +92,6 @@ volume_db = -1.5                # -60 to 12
 pan = 0.0                       # -1 left, 1 right
 mute = false
 solo = false
-reference = false               # true: heard before a marker is recorded
 preset = "Big orc"              # only where the effects came from: these count
 [[track.effect]]
 type = "pitch"
@@ -122,17 +123,14 @@ file = "ORC/Die.wav"
 start = 12.5
 end = 13.76
 track = "Orc"                   # where it is recorded
-status = "kept"                 # waiting, kept or skipped
 ```
 
-Of a line of the script the marker also has `line` (its name there), `text`, `direction` and
-the limits: they are copied from the spreadsheet, so change them there. `file` is yours:
+Of a line of the script the marker also has `line` (its name there), `text`, `direction`,
+`min_secs` and `max_secs`: they are copied from the spreadsheet, so change them there. `file` is yours:
 rename it and the line is still the same line.
 
 The master mixes everything as it plays, so effects that need a whole sound (normalize,
 pitch, speed, stretch, drive, double, reverse) go on tracks and clips.
-
-`[checks]` may set `min_peak_dbfs` (-24) and `min_voice_over_noise_db` (20).
 
 ## Exporting
 
@@ -144,7 +142,6 @@ the same ones as words, and the project remembers them.
 | `markers`, `tracks`, `mix` | a file for each marker, for each track, or one of them all |
 | `tracks=A,B` | the tracks that are in it; `tracks=all`: those that are not muted |
 | `markers=A,B` | only these; `markers=all` |
-| `kept=on` | of the script's lines, only the kept ones; `off`: all that are recorded |
 | `format=`, `bits=`, `quality=` | `wav`, `mp3`, `flac`, `ogg`, or `name`: as each marker's name says; `16`, `24`, `32f`; `best`, `good`, `small` |
 | `rate=`, `channels=` | in Hz, or `project`; `same`, `mono`, `stereo` |
 | `effects=`, `faders=`, `master=`, `tail=` | `on` or `off`: the effects; volume and pan; the master; what echoes after the end |
@@ -159,22 +156,20 @@ asked: too short to have a loudness, or held lower by its peaks.
 
 On the left the effects of the track, of the clip or of the master, each with its switch;
 drag one to another place, press it to open it under the tracks. In the middle the markers,
-and under them the tracks. On the right the list of the markers: a green dot is done, a
-yellow one is to look at, an empty one is to record.
+and under them the tracks. On the right the list of the markers, with a green dot where
+something is recorded. What the chosen marker says is above the tracks.
 
-**R** plays the reference, if there is one, then records; **R** again stops. While you speak
-the green part of the track is where to end. The voice is then found and cut out of the
-silence around it, and the marker takes its length. **Enter** keeps it and goes to the next
-line. A recording with no marker chosen goes at the playhead, on the chosen track, and gets
-a marker of its own; in a project without a script the other tracks are heard meanwhile,
-and what is recorded lands where it was said.
+**R** records, and **R** again stops: where the chosen marker is, on its track; with none, at the
+playhead on the chosen track, and it gets a marker of its own. What comes is put on the
+track as it is. The marker takes its length, and with **Ripple** what comes after makes room.
+Recorded again, the takes stay one beside the other, to choose from. Without a script the
+other tracks are heard meanwhile, and what is recorded lands where it was said.
 
 | Key | |
 | :--- | :--- |
 | **R** | record, and stop (Space stops too) |
-| **Enter**, **N** | keep and next; skip |
-| **Space** | play from the playhead, or the selection; stop. **Shift+Space**: the clip |
-| **O**, **P**, **L** | the clip without effects; the reference; over and over |
+| **Space** | play from the playhead, or the selection; stop. **Shift+Space**: the clip, by itself |
+| **O**, **L** | the clip without effects; over and over |
 | **↑ ↓** | the marker before, after |
 | **1 2 3** | the tools: move, select, split. **S** splits at the playhead |
 | **M** | a marker around the selection, or the clip. **Shift+M**: mutes the track |
@@ -187,57 +182,52 @@ A marker is moved by its body, with what is under it, and made longer or shorter
 edges; press it twice to change its name. A marker as long as its recording stays so when
 the recording is cut. On the chosen clip the white edges are the start and the end, the
 yellow dots its fades. What is cut away can always be pulled back. **Remove pauses** shortens
-every pause; **Reset the cut** goes back to the automatic one. Sounds are dropped onto a track,
-or brought with **Import**. The microphone is chosen at the top, with its input and a test.
-
-A take that is distorted, cut at an end, too quiet, noisy, too short or too long says so at
-once; it may be kept all the same. Everything is saved as it is done.
+every pause; **Trim silence** cuts what is before and after the voice. Sounds are dropped onto a
+track, or brought with **Import**. The microphone is chosen at the top, with its input and a
+test. Everything is saved as it is done.
 
 ## Driving it from outside
 
 `auriscope ctl` gives the open window any of these as a command, and answers with its state
-as JSON:
+as JSON. `auriscope ctl --help` has all of them. On Windows write `auriscope-cli ctl`, which can
+answer in a terminal.
 
 ```bash
 auriscope ctl open LINES.xlsx
 auriscope ctl track ORC
 auriscope ctl preset orc                 # on the chosen track; `rack clip` for the clip
 auriscope ctl knob 1 semitones -4
-auriscope ctl marker ORC/Die
-auriscope ctl record                     # again to stop
-auriscope ctl keep
+```
+
+An agent that leads a person through a recording does, for each line:
+
+```bash
+auriscope ctl marker ORC/Fight_1               # its text is on the screen
+auriscope ctl play_clip Reference/ORC/Fight_1  # if there is a reference
+auriscope ctl wait                             # answers when it is over
+auriscope ctl record                           # the person speaks, and presses R;
+auriscope ctl wait                             # or `ctl record` again stops it
+auriscope ctl trim
+```
+
+then looks at the take, whose file is in the answer, with `auriscope-cli analyze`, asks the
+person if they like it, and does it again or goes on. In the end:
+
+```bash
 auriscope ctl rename_marker ORC/Death.ogg
 auriscope ctl export tracks=ORC markers=all lufs=-16
+auriscope ctl wait
 ```
 
-`auriscope ctl --help` has all of them. On Windows write `auriscope-cli ctl`, which can answer
-in a terminal.
-
-## The report
-
-Printed when the window closes, and by `project check`:
+Of `studio` in the state, `markers` has each file with its text, direction, length and `clip`,
+null until it is recorded; `clips` has each clip with its takes, the `file` of the one on the
+track and where it is. `auriscope-cli project check` answers the same without a window:
 
 ```json
-{ "project": "…/Orc voices.auri", "script": "…/Orc voices.xlsx", "complete": true,
+{ "project": "…/Orc voices.auri", "script": "…/Orc voices.xlsx",
   "markers": [ { "file": "ORC/Fight_1.wav", "track": "ORC", "line": "ORC/Fight_1.wav",
-                 "text": "Get them!", "status": "kept", "span": [0.0, 0.93],
-                 "clip": "ORC/Fight_1" } ],
+                 "text": "Get them!", "direction": "Furious", "min_secs": 0.5, "max_secs": 1.1,
+                 "span": [0.0, 0.93], "clip": "ORC/Fight_1" } ],
   "clips": [ { "name": "ORC/Fight_1", "track": "ORC", "takes": 2, "take": 2,
-               "span": [0.0, 0.93] } ] }
+               "file": "audio/ORC/Fight_1.take2.wav", "span": [0.0, 0.93] } ] }
 ```
-
-`ctl state` also has how each recording is: `voice_secs` and `problems`.
-
-## Working with a person
-
-1. `auriscope-cli script template`, then write **few** lines: ten or fifteen at a time,
-   grouped by mood, the loud and tiring ones last.
-2. `auriscope-cli script check` it, then say to the person what is about to open and what it
-   will ask, and open it. The effects of each track can be there already: `project new`, then
-   write them in the `.auri`.
-3. Read the report, then `project export` it, and look at the files with `auriscope-cli analyze`
-   and `render`. You can measure a recording, not judge the acting: ask the person whether
-   they like it.
-4. To have some done again, write in their `Retake` column "more angry, and closer to the
-   microphone" and open it again. The reason is on the screen. The same reason asks once;
-   write another to ask again.

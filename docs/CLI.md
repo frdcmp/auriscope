@@ -29,6 +29,7 @@ auriscope-cli render  FILE [options]             # an annotated PNG of waveform 
 auriscope-cli fx      PATH --preset P -o OUT      # the sound with effects on it, in new files
 auriscope-cli script  template LINES.xlsx         # a recording script to fill in, .xlsx or .csv
 auriscope-cli script  check LINES.xlsx            # what is wrong in it, row by row, as JSON
+auriscope-cli mics                                # the microphones
 auriscope-cli project new LINES.xlsx|SOUND|NAME   # a project of the Studio, .auri
 auriscope-cli project check NAME.auri             # what is in it, and what is wrong, as JSON
 auriscope-cli project export NAME.auri [OPTION..] # its files: tracks and markers, any format

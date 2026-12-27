@@ -31,7 +31,7 @@
 Two rooms in one window:
 
 - the **Player** opens any audio file and shows it: the waveform, a spectrogram of the whole file, a live spectrum, and its loudness, levels and problems;
-- the **Studio** records, edits and mixes: tracks with their own effects, a marker for every file, and a script in Excel or CSV that leads whoever is speaking line by line.
+- the **Studio** records, edits and mixes: tracks with their own effects, a marker for every file, and sessions made from a script in Excel or CSV.
 
 Both can be driven from outside: whatever a button does, a command does too, and answers in JSON. Underneath sits a playback engine whose audio callback never blocks, never allocates and never takes a lock. Your files are never changed: effects and edits go into new ones.
 
@@ -96,7 +96,7 @@ WAV resolves to more than one MIME type. If a file still opens elsewhere, run `g
 | 📈 | **Realtime spectrum** | A separate, cheap FFT over whatever just went to the output device, with averaging and a decaying peak-hold trace. |
 | 📊 | **Measurements** | Integrated, short-term and momentary LUFS, loudness range and true peak (EBU R128). Clipping, DC offset, noise floor, stereo correlation, levels of each channel, the format and its tags, what a Broadcast Wave says of itself, and the file's own markers, on the views too. |
 | 🎛️ | **A real player** | Sample-accurate seeking, select and loop, volume, one channel on its own. Double-click, drag and drop, `Ctrl+O`, the command line, and the files opened last. |
-| 🎙️ | **The Studio** | Many tracks, each with its own effects. Record line by line from a spreadsheet, with references to imitate, a length to stay within and automatic cutting; edit, mix, and export tracks and markers in any format. [More below](#-the-studio). |
+| 🎙️ | **The Studio** | Many tracks, each with its own effects. A spreadsheet becomes a session, with a marker for each line and the references on their track. Record, edit, mix, and export tracks and markers in any format. [More below](#-the-studio). |
 | 🪄 | **Effects** | Equaliser, pitch, drive, compressor, delay, reverb and more, with presets such as Orc, Guardian or Cave. Heard at once, saved to a new file. [More below](#-effects). |
 | 📸 | **Pictures** | The camera saves the view as a PNG with time, frequency and decibel axes. |
 | 🤖 | **Made for programs too** | `auriscope ctl` drives the open window; `auriscope-cli` does the analysis with no window at all, for one file or thousands. [More below](#-command-line). |
@@ -214,9 +214,9 @@ Text is set in [Inter](https://rsms.me/inter/) and [JetBrains Mono](https://www.
 | Player | | Studio | |
 | :--- | :--- | :--- | :--- |
 | `Space` | Play, pause | `R` | Record, stop |
-| `←` `→` | One second | `Enter` / `N` | Keep and next / skip |
+| `←` `→` | One second | `S` | Split at the playhead |
 | `Home` `End` | The start, the end | `Space` | Play, stop (`Shift`: the clip) |
-| `L` | Loop | `O` / `P` | Without effects / the reference |
+| `L` | Loop | `O` | Without effects |
 | `F` `+` `-` | Everything, closer, further | `1` `2` `3` | Move, select, split |
 | `Esc` | Drop the selection | `Del` | Take out the selection |
 | wheel | Zoom at the pointer | `M` | Add a marker |
@@ -323,30 +323,27 @@ same way the window does, so a short span is as sharp as the window length allow
 
 ![The Studio: effects on the left, markers and tracks in the middle, the script on the right](docs/record.png)
 
-Tracks, each with its effects, volume and pan, and a marker for every file. It works by
-itself for any recording, and it leads a person through a script when there is one:
+Tracks, each with its effects, volume and pan, and a marker for every file. An agent can
+work in it while you look: everything in the window is a command too.
 
-1. **Write the script** in Excel or CSV: the file's name (`.wav`, `.mp3`, `.flac` or `.ogg`), the text, how it is acted, a
-   reference to hear first, the shortest and longest it may be.
+1. **Start from a script**, if there is one: Excel or CSV, with each file's name (`.wav`,
+   `.mp3`, `.flac` or `.ogg`), its text, how it is acted and a reference.
    `auriscope-cli script template LINES.xlsx` makes one to fill in, and so does the Studio.
-2. **Open it.** Each line is shown big, the reference plays, the recording starts. What was
-   said is found and cut by itself, and its marker takes that length. **Enter**: next.
-3. **Change the script whenever you like.** Save it and the open window follows.
+2. **Open it:** the tracks, the markers and the references are there. Save the script again
+   and the open window follows.
+3. **Record, edit, put effects, export.**
 
 - **Effects are the project's:** each track and each clip has its own, in the order you
   like, with switches and presets; you hear them as you turn them.
-- **References have a track:** each one is where its line is, heard before recording.
+- **References have a track** like any other, to compare with what is recorded.
 - **Edit on the tracks:** drag the edges, the fades and the pieces; select, cut, split;
   shorten every pause in one go; undo.
 - **Export what you choose:** which tracks, which markers, one file each or the mix; format,
   rate, bit depth, loudness in LUFS, true peak.
-- **Every take is measured:** distorted, too quiet, noisy, cut at an end, too short or too
-  long is said at once.
 - **Nothing is lost:** a project is one folder with the recordings as they were made in
   `audio/`, and everything else in a text file, `NAME.auri`, that a program can write too.
-- **For programs:** `auriscope record LINES.xlsx` opens the window for a person and prints
-  what was recorded, as JSON, when it closes; `auriscope-cli project` makes, checks and
-  exports projects with no window.
+- **For programs:** `auriscope ctl` drives the open window and answers in JSON;
+  `auriscope-cli project` makes, checks and exports projects with no window.
 
 See [docs/RECORD.md](docs/RECORD.md).
 

@@ -23,12 +23,10 @@ enum Column {
     Reference,
     Min,
     Max,
-    Target,
-    Retake,
 }
 
 /// The columns of the template: name, whether it is needed, what it is.
-const COLUMNS: [(&str, bool, &str); 7] = [
+const COLUMNS: [(&str, bool, &str); 6] = [
     (
         "File",
         true,
@@ -37,7 +35,7 @@ const COLUMNS: [(&str, bool, &str); 7] = [
     (
         "Text",
         true,
-        "What is said; it is shown big while recording. A sound goes between stars: *a long, tired growl*",
+        "What is said; it is shown while recording. A sound goes between stars: *a long, tired growl*",
     ),
     (
         "Direction",
@@ -47,22 +45,17 @@ const COLUMNS: [(&str, bool, &str); 7] = [
     (
         "Reference",
         false,
-        "An audio file to hear before recording. Its path starts from the folder of this spreadsheet: references/halt.wav",
+        "An audio file to imitate: it is put on a track of its own. Its path starts from the folder of this spreadsheet: references/halt.wav",
     ),
     (
         "Min seconds",
         false,
-        "The shortest it should be. Empty: from the length of the reference, if there is one.",
+        "The shortest it should be: a note for whoever records.",
     ),
     (
         "Max seconds",
         false,
-        "The longest it should be. Outside of the two there is a warning, and it can be kept all the same.",
-    ),
-    (
-        "Retake",
-        false,
-        "Asks for a line already recorded to be done again, and says why: angrier, and closer to the microphone",
+        "The longest it should be: a note too.",
     ),
 ];
 
@@ -79,8 +72,6 @@ fn column(name: &str) -> Option<Column> {
         "reference" | "referenceaudio" | "ref" => Column::Reference,
         "minseconds" | "min" | "minsecs" | "minduration" => Column::Min,
         "maxseconds" | "max" | "maxsecs" | "maxduration" => Column::Max,
-        "seconds" | "targetseconds" | "target" | "duration" => Column::Target,
-        "retake" => Column::Retake,
         _ => return None,
     })
 }
@@ -97,12 +88,8 @@ pub struct Line {
     /// A sound to hear before recording, from the spreadsheet's folder.
     pub reference: Option<PathBuf>,
     /// How long it should last, silence around it not counted.
-    pub target_secs: Option<f64>,
     pub min_secs: Option<f64>,
     pub max_secs: Option<f64>,
-    /// Asks for a line already recorded to be done again, and says why. The
-    /// same reason asks only once.
-    pub retake: Option<String>,
 }
 
 /// Something to put right in the spreadsheet.
@@ -278,7 +265,6 @@ pub fn read(path: &Path) -> Result<Sheet> {
             })
         };
         let (min_secs, max_secs) = (secs(Column::Min), secs(Column::Max));
-        let target_secs = secs(Column::Target);
         if let (Some(a), Some(b)) = (min_secs, max_secs)
             && a > b
         {
@@ -297,10 +283,8 @@ pub fn read(path: &Path) -> Result<Sheet> {
             text: get(Column::Text).to_owned(),
             direction: get(Column::Direction).to_owned(),
             reference: reference.map(PathBuf::from),
-            target_secs,
             min_secs,
             max_secs,
-            retake: some(get(Column::Retake)),
         });
     }
     if sheet.lines.is_empty() {
@@ -337,7 +321,7 @@ pub fn guess_secs(text: &str) -> Option<f64> {
     (letters > 0).then(|| (0.25 + letters as f64 / 13.0).max(0.4))
 }
 
-const EXAMPLES: [[&str; 7]; 3] = [
+const EXAMPLES: [[&str; 6]; 3] = [
     [
         "ORC/Fight_1.wav",
         "Get them!",
@@ -345,7 +329,6 @@ const EXAMPLES: [[&str; 7]; 3] = [
         "",
         "0.5",
         "1.1",
-        "",
     ],
     [
         "ORC/Laugh.wav",
@@ -354,13 +337,11 @@ const EXAMPLES: [[&str; 7]; 3] = [
         "",
         "1",
         "2.5",
-        "",
     ],
     [
         "GUARD/Halt.mp3",
         "Halt! Nobody crosses the bridge at night.",
         "Firm, and tired of saying it",
-        "",
         "",
         "",
         "",
@@ -398,7 +379,7 @@ fn workbook(path: &Path) -> Result<()> {
         .set_background_color(Color::RGB(0x1f3a5f));
     let wrap = Format::new().set_text_wrap().set_align(FormatAlign::Top);
     let sheet = book.add_worksheet().set_name("Script")?;
-    let wide = [22.0, 48.0, 44.0, 26.0, 13.0, 13.0, 36.0];
+    let wide = [22.0, 48.0, 44.0, 26.0, 13.0, 13.0];
     for (i, (name, _, _)) in COLUMNS.iter().enumerate() {
         sheet.write_with_format(0, i as u16, *name, &bold)?;
         sheet.set_column_width(i as u16, wide[i])?;

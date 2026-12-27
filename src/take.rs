@@ -1,11 +1,7 @@
-//! A recording of a voice: where the voice is in it, and whether it will do.
-
-use std::path::Path;
+//! A recording of a voice: where the voice is in it.
 
 use anyhow::{Result, bail};
-use serde::{Deserialize, Serialize};
 
-use crate::analysis::stats::CLIP_THRESHOLD;
 use crate::edit::Edit;
 
 /// What is left around the voice. More after than before: a voice starts at
@@ -17,28 +13,6 @@ const EDGE_FADE: f64 = 0.005;
 /// How far under its loudest instant a voice still counts as one. Further
 /// down there are breaths, chairs and the key being pressed.
 const VOICE_RANGE_DB: f32 = 25.0;
-
-/// When a recording is worth a warning. Nothing here stops a person from
-/// keeping it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct Checks {
-    pub min_peak_dbfs: f32,
-    /// The voice's level over the room's.
-    pub min_voice_over_noise_db: f32,
-}
-
-impl Default for Checks {
-    fn default() -> Self {
-        Self {
-            min_peak_dbfs: -24.0,
-            min_voice_over_noise_db: 20.0,
-        }
-    }
-}
-
-/// How long it should last, silence around it not counted.
-pub type Limits = (Option<f64>, Option<f64>);
 
 pub(crate) fn check_id(id: &str) -> Result<()> {
     let part_ok = |p: &str| {
@@ -53,50 +27,15 @@ pub(crate) fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-/// How long the voice in a sound lasts, the silence around it not counted.
-pub fn voice_length(path: &Path) -> Option<f64> {
-    let audio = crate::audio::decode_file(path, &|_| {})
-        .inspect_err(|e| log::warn!("reference {}: {e:#}", path.display()))
-        .ok()?;
-    let m = Measure::of(audio.channels.first()?, audio.sample_rate());
-    let secs = if m.voice_secs > 0.0 {
-        m.voice_secs
-    } else {
-        audio.info.duration_secs()
-    };
-    (secs > 0.0).then_some(secs)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Problem {
-    /// Nothing was said.
-    Silent,
-    Clipped,
-    TooQuiet,
-    Noisy,
-    TooShort,
-    TooLong,
-    /// The voice was already there at the first instant, or still at the last.
-    CutStart,
-    CutEnd,
-}
-
 /// What a recording measures.
-#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Measure {
     /// The whole recording.
     pub recorded_secs: f64,
     /// From the first sound to the last; 0: there is no voice.
     pub voice_secs: f64,
     pub voice_start_secs: f64,
-    pub peak_dbfs: f32,
     pub noise_dbfs: f32,
-    pub loudest_dbfs: f32,
-    pub clipped_samples: usize,
-    /// The voice was already there at the first instant, or still at the last.
-    pub starts_cut: bool,
-    pub ends_cut: bool,
 }
 
 /// The samples of the channel the voice is in. An interface with two inputs
@@ -169,10 +108,7 @@ impl Measure {
         let (noise, loud) = (at(0.1), at(1.0));
         let mut out = Self {
             recorded_secs: secs(samples.len()),
-            peak_dbfs: db(peak),
             noise_dbfs: noise,
-            loudest_dbfs: loud,
-            clipped_samples: samples.iter().filter(|s| s.abs() >= CLIP_THRESHOLD).count(),
             ..Self::default()
         };
         if db(peak) < -50.0 || loud - noise < 6.0 {
@@ -191,33 +127,10 @@ impl Measure {
         let to = ((end + 2) * size).min(samples.len());
         out.voice_start_secs = secs(first * size);
         out.voice_secs = secs(to - first * size);
-        out.starts_cut = first == 0;
-        out.ends_cut = end + 2 >= frames.len();
         out
     }
 
-    /// What is wrong with it for a line this long.
-    pub fn problems(&self, (min, max): Limits, checks: &Checks) -> Vec<Problem> {
-        if self.voice_secs <= 0.0 {
-            return vec![Problem::Silent];
-        }
-        let over_noise = self.loudest_dbfs - self.noise_dbfs;
-        [
-            (self.clipped_samples > 0, Problem::Clipped),
-            (self.peak_dbfs < checks.min_peak_dbfs, Problem::TooQuiet),
-            (over_noise < checks.min_voice_over_noise_db, Problem::Noisy),
-            (min.is_some_and(|m| self.voice_secs < m), Problem::TooShort),
-            (max.is_some_and(|m| self.voice_secs > m), Problem::TooLong),
-            (self.starts_cut, Problem::CutStart),
-            (self.ends_cut, Problem::CutEnd),
-        ]
-        .into_iter()
-        .filter_map(|(yes, p)| yes.then_some(p))
-        .collect()
-    }
-
-    /// The voice alone, with a little air around it and no click at the ends:
-    /// how a recording is cut until somebody edits it.
+    /// The voice alone, with a little air around it and no click at the ends.
     pub fn cut(&self) -> Edit {
         if self.voice_secs <= 0.0 {
             return Edit::span(0.0, self.recorded_secs, 0.0);
@@ -253,30 +166,20 @@ mod tests {
     }
 
     #[test]
-    fn a_good_take_has_no_problems_and_bad_ones_say_why() {
-        let checks = Checks::default();
-        let limits = (Some(0.52), Some(1.08));
+    fn the_voice_is_found() {
         let m = Measure::of(&take(2.0, 0.5, 0.8, 0.5), RATE);
-        assert_eq!(m.problems(limits, &checks), []);
         assert!((m.voice_secs - 0.8).abs() < 0.03, "{}", m.voice_secs);
         assert!((m.voice_start_secs - 0.5).abs() < 0.02);
-        let problems = |v: &[f32]| Measure::of(v, RATE).problems(limits, &checks);
-        assert_eq!(problems(&take(3.0, 0.5, 2.0, 0.5)), [Problem::TooLong]);
-        assert_eq!(problems(&take(2.0, 0.5, 0.2, 0.5)), [Problem::TooShort]);
-        assert_eq!(problems(&take(2.0, 0.5, 0.8, 0.03)), [Problem::TooQuiet]);
-        assert_eq!(problems(&take(1.6, 0.8, 0.8, 0.5)), [Problem::CutEnd]);
-        assert_eq!(problems(&take(2.0, 0.0, 0.8, 0.5)), [Problem::CutStart]);
-        assert_eq!(problems(&take(2.0, 0.0, 0.0, 0.5)), [Problem::Silent]);
-        assert_eq!(problems(&[]), [Problem::Silent]);
-        let loud: Vec<f32> = take(2.0, 0.5, 0.8, 3.0)
-            .iter()
-            .map(|s| s.clamp(-1.0, 1.0))
-            .collect();
-        assert_eq!(problems(&loud), [Problem::Clipped]);
+        let cut = m.cut();
+        assert!((cut.end() - cut.start() - 0.98).abs() < 0.05);
+        // Without one, nothing is cut.
+        let m = Measure::of(&take(2.0, 0.0, 0.0, 0.5), RATE);
+        assert_eq!((m.voice_secs, m.cut().end()), (0.0, 2.0));
+        assert_eq!(Measure::of(&[], RATE).voice_secs, 0.0);
     }
 
     /// From the first real session: a rustle and a key, well over the room but
-    /// far under the voice, made every take "too long".
+    /// far under the voice, made every take too long.
     #[test]
     fn small_noises_around_the_voice_are_not_voice() {
         let mut v = take(2.5, 1.0, 0.8, 0.4);
@@ -288,7 +191,6 @@ mod tests {
             *s += (i as f32 / RATE as f32 * std::f32::consts::TAU * 25.0).sin() * 0.03;
         }
         let m = Measure::of(&v, RATE);
-        assert_eq!(m.problems((None, Some(1.08)), &Checks::default()), []);
         assert!((m.voice_secs - 0.8).abs() < 0.03, "{}", m.voice_secs);
     }
 

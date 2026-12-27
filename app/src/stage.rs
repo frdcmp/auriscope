@@ -3,7 +3,7 @@
 //! the right, and the deck at the bottom.
 
 use auriscope::audio::input;
-use auriscope::project::{MASTER, Marker, Rack, Status, Track, VOLUME};
+use auriscope::project::{MASTER, Marker, Rack, Track, VOLUME};
 use auriscope::sheet;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -21,7 +21,7 @@ use gpui_kit::{
 use crate::control::{Command, Tool};
 use crate::rack::Knob;
 use crate::side::{add_menu, choice, editor, heading, preset_menu, slid};
-use crate::studio::{Clip, Grip, Phase, RATE, Studio, problem_text, pulled};
+use crate::studio::{Clip, Grip, Phase, RATE, Studio, pulled};
 use crate::suite::Suite;
 use crate::track::{self, Edge, Hold, TOP, flag_at, hold, lane_at, lanes, secs, time_at};
 use crate::window::{CLICK, Held, Shell};
@@ -161,12 +161,8 @@ fn lit(b: Button, on: bool) -> Button {
     }
 }
 
-fn dot(status: Status, recorded: bool) -> impl IntoElement {
-    let colour = match status {
-        Status::Kept => Some(theme::good()),
-        Status::Waiting if recorded => Some(theme::warn()),
-        _ => None,
-    };
+fn dot(recorded: bool) -> impl IntoElement {
+    let colour = recorded.then(theme::good);
     div()
         .size(px(9.))
         .mt(px(5.))
@@ -725,17 +721,10 @@ impl Shell {
             .collect();
         let bars = channel.map(|t| {
             let who = t.name.clone();
-            let refers = (rack == Rack::Track).then(|| {
-                let (on, track) = (!t.reference, None);
-                let command = Command::ReferenceTrack { on, track };
-                choice(suite, "refers", text::REFERENCE_TRACK, t.reference, command)
-                    .tooltip(text::REFERENCE_TRACK_HINT)
-            });
             v_flex()
                 .gap_2()
                 .child(slid(&fader(t.volume_db), Held::Fader(who.clone()), cx))
                 .child(slid(&pan(t.pan), Held::Pan(who), cx))
-                .children(refers)
         });
         let typing = self.typing.as_ref().filter(|t| t.what == What::Preset);
         let typing = typing.map(|t| Input::new(&t.input).small());
@@ -1191,13 +1180,12 @@ impl Shell {
     fn script(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let s = self.studio.read(cx);
         let lines = lines(s);
-        let markers = s.project().map_or(&[][..], |p| &p.markers);
         let title = if s.has_script() {
             text::SCRIPT
         } else {
             text::MARKERS
         };
-        let done = |i: &&usize| markers[**i].status == Status::Kept;
+        let done = |i: &&usize| s.project().is_some_and(|p| p.clip_of(**i).is_some());
         let (of, kept) = (lines.len(), lines.iter().filter(done).count());
         let part = kept as f32 / of.max(1) as f32;
         let trouble = s.trouble.clone();
@@ -1364,11 +1352,11 @@ impl Shell {
             )
     }
 
-    /// The line to say, how, and what is known of it. Always as tall, so that
+    /// What the marker says, and how to say it. Always as tall, so that
     /// the tracks stay still from one line to the next.
     fn prompt(&self, cx: &mut Context<Self>) -> AnyElement {
         let s = self.studio.read(cx);
-        let Some((mark, line)) = s.mark.zip(s.marker()) else {
+        let Some(line) = s.marker() else {
             return div().into_any_element();
         };
         let bar = || {
@@ -1379,75 +1367,23 @@ impl Shell {
                 .border_color(theme::line())
                 .bg(theme::card())
         };
-        let problems = s.idle().then(|| {
-            let all = s.problems(mark).into_iter().map(problem_text);
-            all.collect::<Vec<_>>().join(" · ")
-        });
-        let problems = problems.filter(|p| !p.is_empty()).map(|p| {
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(theme::warn())
-                .child(format!("⚠ {p}"))
-        });
         let small = || h_flex().h(px(24.)).gap_3().text_size(px(12.5));
-        let how = match &line.retake {
-            Some(why) if s.redo() => why.clone(),
-            _ => line.direction.clone(),
-        };
         let guess = sheet::guess_secs(&line.text);
         let length = text::length(line.min_secs, line.max_secs, guess);
-        let heard = matches!(s.phase, Phase::Reference { .. });
-        let reference = s.has_reference().then(|| {
-            let first = s.prefs.reference_first;
-            let label = match heard {
-                true => text::STOP.to_owned(),
-                false => format!("▶ {}", text::REFERENCE),
-            };
-            h_flex()
-                .flex_none()
-                .gap_1()
-                .child(lit(
-                    act(&self.suite, "reference", label, "P", Command::Reference)
-                        .ghost()
-                        .xsmall(),
-                    heard,
-                ))
-                .child(lit(
-                    act(
-                        &self.suite,
-                        "reference-first",
-                        text::REFERENCE_FIRST,
-                        "",
-                        Command::ReferenceFirst { on: !first },
-                    )
-                    .ghost()
-                    .xsmall()
-                    .tooltip(text::REFERENCE_FIRST_HINT),
-                    first,
-                ))
-        });
         // Long lines get smaller letters rather than more room.
         let size = match line.text.chars().count() {
-            0..=60 => 26.,
-            61..=180 => 20.,
-            _ => 16.,
+            0..=60 => 21.,
+            61..=180 => 17.,
+            _ => 14.,
         };
         bar()
-            .h(px(126.))
+            .h(px(104.))
             .py_2()
             .child(
                 small()
                     .text_color(theme::dim())
-                    .child(div().flex_none().child({
-                        let all = lines(s);
-                        let at = all.iter().position(|i| *i == mark);
-                        text::done(at.map_or(0, |a| a + 1), all.len())
-                    }))
                     .child(file_name(&line.file).text_color(theme::ink()))
-                    .children(length.map(|l| div().flex_none().child(l)))
-                    .child(div().flex_1())
-                    .children(reference),
+                    .children(length.map(|l| div().flex_none().child(l))),
             )
             .child(
                 v_flex()
@@ -1462,16 +1398,13 @@ impl Shell {
                     .child(line.text.clone()),
             )
             .child(
-                small()
-                    .text_size(px(14.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme::warn())
-                            .child(how),
-                    )
-                    .children(problems),
+                small().text_size(px(14.)).child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme::warn())
+                        .child(line.direction.clone()),
+                ),
             )
             .into_any_element()
     }
@@ -1490,9 +1423,6 @@ impl Shell {
         let id = id.unwrap_or_default();
         let (note, colour) = match (&s.phase, &s.error, &s.said) {
             (Phase::Recording { .. }, _, _) => (text::recording(&id), theme::red()),
-            (Phase::Reference { record: true, .. }, _, _) => {
-                (text::LISTEN.to_owned(), theme::accent())
-            }
             (Phase::Testing(_), _, _) => (text::TESTING.to_owned(), theme::accent()),
             (_, Some(e), _) => (e.clone(), theme::red()),
             (_, _, Some((said, _))) => (said.clone(), theme::soft()),
@@ -1505,7 +1435,7 @@ impl Shell {
         let sheet = s.sheet();
         let takes = sheet.map_or(0, |c| c.takes.len());
         let take = sheet.and_then(|c| c.take).unwrap_or(0);
-        let (led, has) = (s.line(), s.recorded().is_some());
+        let has = s.recorded().is_some();
         let playing = s.is_playing();
         let play = if playing {
             IconName::Pause
@@ -1573,7 +1503,7 @@ impl Shell {
                     IconName::SquarePlay,
                     text::PLAY_CLIP,
                     false,
-                    Command::PlayClip,
+                    Command::PlayClip { which: None },
                 ))
                 .child(self.key(
                     "loop-tracks",
@@ -1616,31 +1546,15 @@ impl Shell {
                             )),
                     )
                 })
-                .map(|h| match (busy, led) {
-                    (true, _) => h.child(act(
+                .map(|h| match busy {
+                    true => h.child(act(
                         suite,
                         "stop",
-                        if recording {
-                            text::STOP
-                        } else {
-                            text::RECORD_NOW
-                        },
+                        text::STOP,
                         "R",
                         Command::Record { again: false },
                     )),
-                    (_, true) => h
-                        .child(act(suite, "skip", text::SKIP, "N", Command::Skip).ghost())
-                        .when(has, |h| {
-                            h.child(act(
-                                suite,
-                                "again",
-                                text::RECORD_AGAIN,
-                                "R",
-                                Command::Record { again: true },
-                            ))
-                            .child(act(suite, "keep", text::KEEP, "Enter", Command::Keep).primary())
-                        }),
-                    _ => h.when(has, |h| {
+                    false => h.when(has, |h| {
                         h.child(
                             act(
                                 suite,
@@ -1796,18 +1710,12 @@ fn rows(studio: &Entity<Studio>, suite: &Suite, lines: &[usize], cx: &App) -> Ve
             .cursor_pointer()
             .when(on, |d| d.bg(theme::raised()))
             .when(!on, |d| d.hover(|d| d.bg(theme::card())))
-            .child(dot(line.status, clip.is_some()))
+            .child(dot(clip.is_some()))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        file_name(&line.file)
-                            .text_size(px(13.))
-                            .when(line.status == Status::Skipped, |d| {
-                                d.text_color(theme::dim())
-                            }),
-                    )
+                    .child(file_name(&line.file).text_size(px(13.)))
                     .child(
                         div()
                             .truncate()
@@ -1871,17 +1779,12 @@ fn mic_menu(
             menu = menu.item(item(text::mic_input(n), chosen == Some(n - 1), command));
         }
     }
-    let (first, others) = (s.prefs.reference_first, s.prefs.hear_others);
+    let others = s.prefs.hear_others;
     menu.separator()
         .item(item(
             text::HEAR_OTHERS.into(),
             others,
             Command::HearOthers { on: !others },
-        ))
-        .item(item(
-            text::REFERENCE_FIRST_HINT.into(),
-            first,
-            Command::ReferenceFirst { on: !first },
         ))
         .item(item(text::MIC_TEST.into(), false, Command::MicTest))
 }

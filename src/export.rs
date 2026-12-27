@@ -14,7 +14,7 @@ use crate::analysis::db_to_amp;
 use crate::analysis::stats::compute_stats;
 use crate::audio::{Bits, DecodedAudio, Format, Quality, at_rate, decode_file, encode};
 use crate::mix::{Heard, Program, Ready, Recipe};
-use crate::project::{Clip, Project, Status, Track};
+use crate::project::{Clip, Project, Track};
 use crate::take::check_id;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -50,8 +50,6 @@ pub struct Export {
     /// Only these. Empty: all.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<String>,
-    /// Of the script's lines, only the ones that were kept.
-    pub kept: bool,
     /// From the project's folder.
     pub folder: PathBuf,
     /// Of the mix's file, and before the name of each track. Empty: the
@@ -91,7 +89,6 @@ impl Default for Export {
             what: What::Markers,
             tracks: Vec::new(),
             markers: Vec::new(),
-            kept: true,
             folder: "export".into(),
             name: String::new(),
             format: None,
@@ -119,7 +116,6 @@ markers | tracks | mix   what to make: a file for each marker, for each
                          track, or one of them all
 tracks=A,B               the tracks in it; tracks=all: those not muted
 markers=A,B              only these; markers=all
-kept=on|off              of the script's lines, only the kept ones
 folder=PATH              from the project's folder; left out, export
 name=NAME                of the mix, and before each track's name
 format=wav|mp3|flac|ogg  format=name: as each marker's name says
@@ -161,7 +157,6 @@ impl Export {
             match key {
                 "tracks" => self.tracks = names(value),
                 "markers" => self.markers = names(value),
-                "kept" => self.kept = on()?,
                 "folder" => self.folder = value.into(),
                 "name" => self.name = value.into(),
                 "format" if value == "name" => self.format = None,
@@ -252,8 +247,7 @@ impl Export {
     pub fn markers(&self, project: &Project) -> Vec<usize> {
         let wanted = |i: &usize| {
             let m = &project.markers[*i];
-            (!self.kept || !m.is_line() || m.status == Status::Kept)
-                && (self.markers.is_empty() || self.markers.iter().any(|n| m.is(n)))
+            (self.markers.is_empty() || self.markers.iter().any(|n| m.is(n)))
                 && !self.within(project, *i).is_empty()
         };
         (0..project.markers.len()).filter(wanted).collect()
@@ -336,9 +330,7 @@ pub fn run(
     }
     let of = with.count(project);
     if of == 0 {
-        bail!(
-            "there is nothing to export: no marker has a kept recording on the tracks that are chosen"
-        );
+        bail!("there is nothing to export: no marker has a sound on the tracks that are chosen");
     }
     progress.of.store(of, Ordering::Relaxed);
     let job = Job {

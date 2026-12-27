@@ -7,8 +7,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
@@ -21,13 +21,13 @@ use auriscope::export::{self, Made, Progress};
 use auriscope::mix::{Desk, Heard, Program, Ready, Recipe};
 use auriscope::project::{
     self, Changed, Clip as Sheet, EXTENSION, GAP, MASTER, Marker, Project, Rack, Session, Start,
-    Status, Take, Track, VOLUME, not_on_master,
+    Take, Track, VOLUME, not_on_master,
 };
-use auriscope::take::{Measure, Problem, voice_channel};
+use auriscope::take::{Measure, voice_channel};
 use auriscope::{effects, sheet};
 use gpui_kit::{AppContext as _, Context};
 
-use crate::control::{Command, ExportState, MarkerState, StudioState, Tool, hex};
+use crate::control::{Command, ExportState, StudioState, Tool, hex};
 use crate::model::View;
 use crate::prefs::Prefs;
 use crate::{rack, text};
@@ -36,12 +36,6 @@ use crate::{rack, text};
 pub const RATE: f64 = 48_000.0;
 /// One bar of the picture of what is being recorded.
 pub const BIN_SECS: f64 = 0.004;
-/// Kept from before the key was pressed: people start with the key, not after.
-const LEAD_SECS: f64 = 0.4;
-/// Recorded after the key: the last consonant is still in the room.
-const TAIL: Duration = Duration::from_millis(200);
-/// Between the end of the reference and the recording.
-const BREATH: Duration = Duration::from_millis(150);
 /// Somebody forgot the key.
 const LONGEST: Duration = Duration::from_secs(3600);
 const TEST: Duration = Duration::from_secs(3);
@@ -57,9 +51,6 @@ const SETTLED: Duration = Duration::from_millis(300);
 const UNDOS: usize = 300;
 /// Of the key of a change made by pulling something about.
 const PULL: &str = "pull";
-
-/// The project that was open last, for the report when the window closes.
-pub static LAST: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// A recording, as it is on disk.
 pub struct Sound {
@@ -116,15 +107,8 @@ impl Clip {
 
 pub enum Phase {
     Idle,
-    /// The reference is heard; then, if so, the recording starts.
-    Reference {
-        engine: Box<Engine>,
-        record: bool,
-        over: Option<Instant>,
-    },
     Recording {
         since: Instant,
-        stop_at: Option<Instant>,
         /// The other tracks are playing: where the first sample would be on
         /// the timeline, as it was reckoned each time.
         along: Option<Vec<f64>>,
@@ -190,7 +174,6 @@ pub struct Studio {
 
     pub phase: Phase,
     pub mic: Result<Input, String>,
-    lead: Vec<f32>,
     buffer: Vec<f32>,
     pub level: f32,
     pub live: Vec<(f32, f32)>,
@@ -202,6 +185,8 @@ pub struct Studio {
     /// Something changed that is not heard yet.
     stir: bool,
     dry: bool,
+    /// The only clip that is heard.
+    alone: Option<usize>,
     desk: Option<Desk>,
     engine: Option<Engine>,
     /// To play as soon as everything is ready.
@@ -323,19 +308,6 @@ pub fn pulled(edit: &Edit, i: usize, grip: Grip, t: f64, long: f64) -> Edit {
     edit
 }
 
-pub fn problem_text(p: Problem) -> &'static str {
-    match p {
-        Problem::Silent => "Nothing was heard",
-        Problem::Clipped => "Distorted: further from the microphone, or lower its gain",
-        Problem::TooQuiet => "Too quiet: closer, or louder",
-        Problem::Noisy => "Noisy: the room is almost as loud as the voice",
-        Problem::TooShort => "Shorter than asked",
-        Problem::TooLong => "Longer than asked",
-        Problem::CutStart => "The start is cut: press the key, then speak",
-        Problem::CutEnd => "The end is cut: finish, then press the key",
-    }
-}
-
 fn said(e: anyhow::Error) -> String {
     format!("{e:#}")
 }
@@ -371,7 +343,6 @@ impl Studio {
             gain_db: 0.0,
             phase: Phase::Idle,
             mic: Err(String::new()),
-            lead: Vec::new(),
             buffer: Vec::new(),
             level: 0.0,
             live: Vec::new(),
@@ -380,6 +351,7 @@ impl Studio {
             making: HashSet::new(),
             stir: false,
             dry: false,
+            alone: None,
             desk: None,
             engine: None,
             wanted: None,
@@ -435,12 +407,6 @@ impl Studio {
         self.project()?.clip_of(self.mark?)
     }
 
-    /// The line has to be done again.
-    pub fn redo(&self) -> bool {
-        let waits = self.marker().is_some_and(|m| m.status == Status::Waiting);
-        waits && self.recorded().is_some()
-    }
-
     pub fn track_now(&self) -> Option<&Track> {
         self.project()?.tracks.get(self.track)
     }
@@ -463,13 +429,6 @@ impl Studio {
         })
     }
 
-    /// How the recording of a marker is.
-    pub fn measure(&self, marker: usize) -> Option<&Measure> {
-        let project = self.project()?;
-        let take = project.clips[project.clip_of(marker)?].chosen()?;
-        Some(&self.sounds.get(&take.file)?.measure)
-    }
-
     /// An effect is open as long as its list is the one that is shown.
     fn shut_other(&mut self) {
         let which = match self.rack {
@@ -482,16 +441,6 @@ impl Studio {
             self.opened_of = of;
             self.effect = None;
         }
-    }
-
-    /// What is wrong with the recording of a line.
-    pub fn problems(&self, marker: usize) -> Vec<Problem> {
-        let of = || {
-            let project = self.project()?;
-            let m = project.markers.get(marker).filter(|m| m.is_line())?;
-            Some(self.measure(marker)?.problems(m.limits(), &project.checks))
-        };
-        of().unwrap_or_default()
     }
 
     pub fn recording(&self) -> bool {
@@ -574,10 +523,10 @@ impl Studio {
     fn start_with(&mut self, cx: &mut Context<Self>) {
         let Some(s) = &self.session else { return };
         self.prefs.opened(&s.file);
-        *LAST.lock().unwrap() = Some(s.file.clone());
         self.script_open = s.sheet.is_some();
-        let first = s.project.next_waiting(0);
-        let first = first.or((!s.project.markers.is_empty()).then_some(0));
+        let markers = 0..s.project.markers.len();
+        let first = markers.clone().find(|i| s.project.clip_of(*i).is_none());
+        let first = first.or(markers.clone().next());
         self.past.clear();
         self.future.clear();
         self.last = None;
@@ -894,16 +843,6 @@ impl Studio {
         }
     }
 
-    fn go_on(&mut self) {
-        let next = self
-            .project()
-            .and_then(|p| p.next_waiting(self.mark.map_or(0, |m| m + 1)));
-        match next {
-            Some(next) => self.go(next),
-            None => self.say(text::ALL_DONE),
-        }
-    }
-
     /// The clip at a time of a track.
     pub fn under(&self, t: f64, lane: usize) -> Option<&Clip> {
         let on = |c: &&Clip| c.lane == lane && t >= c.start() && t <= c.end();
@@ -1048,21 +987,6 @@ impl Studio {
         Ok(())
     }
 
-    fn keep(&mut self) -> Result<(), String> {
-        let mark = self.mark.ok_or(text::NO_MARKER)?;
-        if self.recorded().is_none() {
-            return Err(text::NO_RECORDING.into());
-        }
-        self.change("", |s| {
-            let m = &mut s.project.markers[mark];
-            m.status = Status::Kept;
-            m.retake_done.clone_from(&m.retake);
-            Ok(())
-        })?;
-        self.go_on();
-        Ok(())
-    }
-
     // ---- markers ------------------------------------------------------------------
 
     /// Around the selection, or the chosen clip, or a few seconds from the
@@ -1102,20 +1026,6 @@ impl Studio {
             s.project.place_marker(marker, a, b, carry);
             Ok(())
         })
-    }
-
-    /// There is something to hear before it is recorded.
-    pub fn has_reference(&self) -> bool {
-        self.references().is_some_and(|r| !r.is_empty())
-    }
-
-    /// The clips on the tracks with references, where the marker is.
-    fn references(&self) -> Option<Vec<usize>> {
-        let (project, m) = (self.project()?, self.marker()?);
-        let on = |c: &&Clip| {
-            project.tracks[c.lane].reference && c.start() < m.end - 0.01 && c.end() > m.start + 0.01
-        };
-        Some(self.clips.iter().filter(on).map(|c| c.of).collect())
     }
 
     // ---- tracks ----------------------------------------------------------------
@@ -1208,7 +1118,6 @@ impl Studio {
     // ---- the microphone ----------------------------------------------------------
 
     pub fn open_mic(&mut self) {
-        self.lead.clear();
         self.rest.clear();
         self.live.clear();
         // The old one is closed first: some cards open only once.
@@ -1238,21 +1147,15 @@ impl Studio {
         let Ok(mic) = &mut self.mic else { return };
         let (channels, rate) = (mic.channels, mic.sample_rate);
         let taking = matches!(self.phase, Phase::Recording { .. } | Phase::Testing(_));
-        let into = if taking {
-            &mut self.buffer
-        } else {
-            &mut self.lead
-        };
-        let before = into.len();
-        mic.drain(into);
-        let new = &into[before..];
+        if !taking {
+            self.buffer.clear();
+        }
+        let before = self.buffer.len();
+        mic.drain(&mut self.buffer);
+        let new = &self.buffer[before..];
         let peak = new.iter().fold(0.0f32, |p, s| p.max(s.abs()));
         if taking {
             self.rest.extend_from_slice(new);
-        } else {
-            let keep = (LEAD_SECS * f64::from(rate)) as usize * channels;
-            let extra = self.lead.len().saturating_sub(keep);
-            self.lead.drain(..extra);
         }
         let step = ((f64::from(rate) * BIN_SECS) as usize * channels).max(1);
         let whole = self.rest.len() - self.rest.len() % step;
@@ -1315,17 +1218,12 @@ impl Studio {
     }
 
     fn record(&mut self, again: bool) -> Result<(), String> {
-        match &mut self.phase {
-            Phase::Recording { stop_at, .. } => {
-                stop_at.get_or_insert(Instant::now() + TAIL);
+        match &self.phase {
+            Phase::Recording { .. } => {
+                self.listen();
+                self.finish();
                 return Ok(());
             }
-            // Enough of the reference.
-            Phase::Reference { record: true, .. } => {
-                self.begin(false);
-                return Ok(());
-            }
-            Phase::Reference { .. } => self.phase = Phase::Idle,
             Phase::Testing(_) => return Ok(()),
             Phase::Idle => {}
         }
@@ -1341,69 +1239,18 @@ impl Studio {
         self.error = None;
         self.selection = None;
         self.room = self.room_for(again);
-        let line = self.room.is_some_and(|r| r.marker.is_some());
-        if line && self.prefs.reference_first && self.reference(true)? {
-            return Ok(());
-        }
-        self.begin(true);
+        self.begin();
         Ok(())
     }
 
-    /// Plays what the marker is to sound like. `false`: there is nothing.
-    fn reference(&mut self, record: bool) -> Result<bool, String> {
-        let these = self.references().unwrap_or_default();
-        let Some(project) = self.project().filter(|_| !these.is_empty()) else {
-            return Ok(false);
-        };
-        let ready = |i: usize| {
-            let made = |dry| self.made.get(&(project.clips[i].name.clone(), dry));
-            let there = these.contains(&i).then(|| made(false).or(made(true)));
-            there.flatten().map(|m| m.1.clone())
-        };
-        let how = Heard {
-            tracks: Some((0..project.tracks.len()).collect()),
-            dry: false,
-            faders: true,
-            master: false,
-        };
-        let program = Program::new(project, ready, &how);
-        let starts = these.iter().map(|i| project.clips[*i].start);
-        let from = starts.fold(f64::INFINITY, f64::min);
-        let (to, rate) = (program.rung_secs(), project.sample_rate);
-        if to <= from {
-            return Err(text::PREPARING.into());
-        }
-        let made = Engine::new(sound(program.render(from, to), rate));
-        self.stop();
-        let engine = made.map_err(said)?;
-        engine.shared.set_gain(self.gain());
-        engine.play();
-        self.phase = Phase::Reference {
-            engine: Box::new(engine),
-            record,
-            over: None,
-        };
-        self.live.clear();
-        self.arrange();
-        if let Some(r) = self.room.filter(|_| record) {
-            self.show((r.at - 0.3).max(0.0), r.at + r.long + 0.3);
-        }
-        Ok(true)
-    }
-
-    /// Starts taking. `lead`: with the instant before, unless the speakers were
-    /// playing in it.
-    fn begin(&mut self, lead: bool) {
+    fn begin(&mut self) {
         let along = self.others_play();
-        self.buffer = std::mem::take(&mut self.lead);
-        if !lead || along {
-            self.buffer.clear();
-        }
+        self.listen();
+        self.buffer.clear();
         self.live.clear();
-        self.rest = self.buffer.clone();
+        self.rest.clear();
         self.phase = Phase::Recording {
             since: Instant::now(),
-            stop_at: None,
             along: along.then(Vec::new),
         };
         self.arrange();
@@ -1478,8 +1325,8 @@ impl Studio {
         }
     }
 
-    /// A new take, cut around the voice, on the track. `first`: where its
-    /// first sample goes, when it was said to other tracks.
+    /// A new take on the track, all of it. `first`: where its first sample
+    /// goes, when it was said to other tracks.
     fn take_in(&mut self, samples: Vec<f32>, hz: u32, first: Option<f64>) -> Result<(), String> {
         self.live.clear();
         let Some(room) = self.room.take().or_else(|| self.room_for(false)) else {
@@ -1493,21 +1340,20 @@ impl Studio {
             };
             s.add_take(of, &samples, hz)?;
             let c = &mut s.project.clips[of];
-            let take = c.chosen().context(text::NO_RECORDING)?;
-            let (file, cut) = (take.file.clone(), take.edit().start());
+            let take = c.chosen_mut().context(text::NO_RECORDING)?;
+            let file = take.file.clone();
             if let Some(first) = first {
-                c.start = (first + cut).max(0.0);
+                // What was heard before it was to begin is cut away.
+                let early = (room.at - first).max(0.0);
+                if early > 0.0 && early < take.secs {
+                    take.pieces = Edit::span(early, take.secs, 0.0).pieces;
+                }
+                c.start = first + early;
             }
             let (name, p) = (c.name.clone(), &mut s.project);
             let there = p.span(of).unwrap_or_default();
             match room.marker {
-                Some(m) => {
-                    p.fit_marker(m, of);
-                    // Only a line is chosen among its takes.
-                    if !p.markers[m].is_line() {
-                        p.markers[m].status = Status::Kept;
-                    }
-                }
+                Some(m) => p.fit_marker(m, of),
                 None => drop(p.add_marker(&name, &track, there)?),
             }
             Ok((of, file))
@@ -1537,9 +1383,6 @@ impl Studio {
         if let Some(e) = &self.engine {
             e.shared.set_gain(gain);
         }
-        if let Phase::Reference { engine, .. } = &self.phase {
-            engine.shared.set_gain(gain);
-        }
     }
 
     /// Silence, and the playhead back where it started.
@@ -1552,9 +1395,8 @@ impl Studio {
             e.pause();
         }
         self.test = None;
-        if matches!(self.phase, Phase::Reference { .. }) {
-            self.phase = Phase::Idle;
-        }
+        // The others are heard again.
+        self.stir |= self.alone.take().is_some();
     }
 
     /// Makes ready the clips that changed, and gives the mixer what there is.
@@ -1580,7 +1422,16 @@ impl Studio {
             }
         }
         if !self.recording() {
-            let project = s.project.clone();
+            let mut project = s.project.clone();
+            if let Some(alone) = self.alone {
+                let track = project.clips.get(alone).map(|c| c.track.clone());
+                for (i, c) in project.clips.iter_mut().enumerate() {
+                    c.mute = i != alone;
+                }
+                for t in &mut project.tracks {
+                    (t.solo, t.mute) = (false, Some(&t.name) != track.as_ref());
+                }
+            }
             self.put(&project);
         }
         let opened = self.opened;
@@ -1647,13 +1498,14 @@ impl Studio {
         from: f64,
         until: Option<f64>,
         dry: bool,
+        alone: Option<usize>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if self.clips.is_empty() {
             return Err(text::NO_RECORDING.into());
         }
         self.stop();
-        self.dry = dry;
+        (self.dry, self.alone) = (dry, alone);
         self.refresh(cx);
         self.wanted = Some(Playing { back: from, until });
         self.start_wanted();
@@ -1692,15 +1544,30 @@ impl Studio {
             None if self.head < end - 0.01 => (self.head, None),
             None => (0.0, None),
         };
-        self.play(from, until, false, cx)
+        self.play(from, until, false, None, cx)
     }
 
-    /// The clip, from the playhead when it is on it.
-    fn play_clip(&mut self, dry: bool, cx: &mut Context<Self>) -> Result<(), String> {
-        let clip = self.clip().ok_or(text::NO_RECORDING)?;
+    /// A clip by itself, whatever is muted; from the playhead when it is the
+    /// chosen one and the playhead is on it.
+    fn play_clip(
+        &mut self,
+        which: Option<&str>,
+        dry: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let named = match which {
+            Some(name) => {
+                let of = self.project().and_then(|p| p.clip(name));
+                Some(of.ok_or_else(|| format!("no clip is called “{name}”"))?)
+            }
+            None => None,
+        };
+        let of = named.or(self.cur);
+        let clip = self.clips.iter().find(|c| Some(c.of) == of);
+        let clip = clip.ok_or(text::NO_RECORDING)?;
         let (a, b) = (clip.start(), clip.end());
-        let on = self.head >= a && self.head < b - 0.01;
-        self.play(if on { self.head } else { a }, Some(b), dry, cx)
+        let on = named.is_none() && self.head >= a && self.head < b - 0.01;
+        self.play(if on { self.head } else { a }, Some(b), dry, of, cx)
     }
 
     /// The playhead follows what is heard, and goes back when it is over.
@@ -1741,11 +1608,9 @@ impl Studio {
         let level = self.level;
         self.shut_other();
         self.listen();
-        let now = Instant::now();
-        let mut next = None;
-        match &mut self.phase {
-            Phase::Recording { since, stop_at, .. } => {
-                if since.elapsed() > LONGEST || stop_at.is_some_and(|t| now >= t) {
+        match &self.phase {
+            Phase::Recording { since, .. } => {
+                if since.elapsed() > LONGEST {
                     self.finish();
                 } else {
                     self.arrange();
@@ -1771,27 +1636,7 @@ impl Studio {
                     }
                 }
             }
-            Phase::Reference {
-                engine,
-                record,
-                over,
-            } if !engine.is_playing() => {
-                let since = *over.get_or_insert(now);
-                if !*record {
-                    next = Some(false);
-                } else if since.elapsed() > BREATH {
-                    next = Some(true);
-                }
-            }
             _ => {}
-        }
-        match next {
-            Some(true) => self.begin(false),
-            Some(false) => {
-                self.phase = Phase::Idle;
-                self.arrange();
-            }
-            None => {}
         }
         self.follow();
         if self.stir {
@@ -2068,11 +1913,11 @@ impl Studio {
 
             Record { again } => self.record(again)?,
             Toggle | Pause if self.recording() => self.record(false)?,
-            Toggle | PlayClip | PlayDry if self.is_playing() => self.stop(),
+            Toggle | PlayClip { which: None } | PlayDry if self.is_playing() => self.stop(),
             Pause => self.stop(),
             Toggle | Play => self.play_on(cx)?,
-            PlayClip => self.play_clip(false, cx)?,
-            PlayDry => self.play_clip(true, cx)?,
+            PlayClip { which } => self.play_clip(which.as_deref(), false, cx)?,
+            PlayDry => self.play_clip(None, true, cx)?,
             Escape if self.export_open => self.export_open = false,
             Escape => {
                 self.selection = None;
@@ -2081,30 +1926,9 @@ impl Studio {
                     self.arrange();
                 }
             }
-            Reference => {
-                if matches!(self.phase, Phase::Reference { .. }) {
-                    self.stop();
-                } else if !self.reference(false)? {
-                    return Err(text::NO_REFERENCE.into());
-                }
-            }
-            ReferenceFirst { on } => {
-                self.prefs.reference_first = on;
-                self.prefs.save();
-            }
             HearOthers { on } => {
                 self.prefs.hear_others = on;
                 self.prefs.save();
-            }
-            Keep => self.keep()?,
-            Skip => {
-                let mark = self.mark.filter(|_| self.line());
-                let mark = mark.ok_or(text::NOT_A_LINE)?;
-                self.change("", |s| {
-                    s.project.markers[mark].status = Status::Skipped;
-                    Ok(())
-                })?;
-                self.go_on();
             }
             self::Command::Clip { which } => {
                 let project = self.project().ok_or(text::NOTHING_OPEN)?;
@@ -2155,10 +1979,6 @@ impl Studio {
                     s.project.markers.remove(mark);
                     Ok(())
                 })?;
-            }
-            ReferenceTrack { on, track } => {
-                self.not_master(track.as_deref())?;
-                self.on_track("reference", track.as_deref(), |t| t.reference = on)?;
             }
             self::Command::Take { number } => {
                 if self.sheet().is_none() {
@@ -2338,11 +2158,6 @@ impl Studio {
         let s = self.session.as_ref()?;
         let p = &s.project;
         let (markers, clips) = p.report();
-        let marker = |(i, marker): (usize, _)| MarkerState {
-            marker,
-            voice_secs: self.measure(i).map(|m| m.voice_secs),
-            problems: self.problems(i),
-        };
         Some(StudioState {
             project: s.file.clone(),
             script: s.sheet.clone(),
@@ -2354,7 +2169,6 @@ impl Studio {
             phase: match self.phase {
                 Phase::Idle if self.is_playing() => "playing",
                 Phase::Idle => "idle",
-                Phase::Reference { .. } => "reference",
                 Phase::Recording { .. } => "recording",
                 Phase::Testing(_) => "testing",
             },
@@ -2364,16 +2178,14 @@ impl Studio {
             view: (self.view.start / RATE, self.view.end / RATE),
             looping: self.looping,
             ripple: p.ripple,
-            reference_first: self.prefs.reference_first,
             hear_others: self.prefs.hear_others,
             microphone: self.mic.as_ref().ok().map(|m| m.device_name.clone()),
-            complete: p.complete(),
             busy: self.busy.map(Into::into),
             error: self.error.clone().or(self.trouble.clone()),
             master: p.master.clone(),
             tracks: p.tracks.clone(),
             presets: p.presets.iter().map(|p| p.name.clone()).collect(),
-            markers: markers.into_iter().enumerate().map(marker).collect(),
+            markers,
             clips,
             export_options: p.export.clone(),
             export: self.export_state(),
@@ -2442,7 +2254,7 @@ mod tests {
     }
 
     #[test]
-    fn lines_are_recorded_one_after_the_other() {
+    fn lines_are_recorded_where_their_markers_are() {
         let (dir, mut s) = studio(
             "track",
             "File,Text,Min seconds,Max seconds\na,One,0.5,2\nb,Two,,\nc,Three,,\n",
@@ -2451,11 +2263,11 @@ mod tests {
         assert_eq!(s.room.unwrap().long, 2.0, "room for the longest");
         s.take_in(voice(3.0), HZ, None).unwrap();
         let long = |s: &Studio, i: usize| s.clips[i].end() - s.clips[i].start();
-        // Two seconds of voice, and the air around it.
-        assert!((long(&s, 0) - 2.18).abs() < 0.05);
+        // All of it, as it came.
+        assert!((long(&s, 0) - 3.0).abs() < 1e-6);
         assert_eq!(s.clips[0].start(), 0.0);
-        s.keep().unwrap();
-        assert_eq!(s.mark, Some(1));
+        assert_eq!(s.mark, Some(0), "and nothing goes on by itself");
+        s.go(1);
         s.take_in(voice(2.0), HZ, None).unwrap();
         assert!((s.clips[1].start() - s.clips[0].end() - GAP).abs() < 1e-6);
 
@@ -2481,7 +2293,7 @@ mod tests {
         // Before the second take there was the first.
         s.step(true).unwrap();
         s.step(true).unwrap();
-        assert!((long(&s, 0) - 2.18).abs() < 0.05);
+        assert!((long(&s, 0) - 3.0).abs() < 1e-6);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2490,7 +2302,7 @@ mod tests {
         let (dir, mut s) = studio("free", "");
         s.take_in(voice(4.0), HZ, None).unwrap();
         let mine = s.marker().unwrap();
-        assert_eq!((&*mine.file, mine.status), ("rec_1.wav", Status::Kept));
+        assert_eq!(mine.file, "rec_1.wav");
         s.head = 1.0;
         s.split().unwrap();
         assert_eq!((s.clips.len(), s.cur), (2, Some(1)));
@@ -2503,7 +2315,14 @@ mod tests {
         s.track = two;
         s.take_in(voice(3.0), HZ, Some(2.0)).unwrap();
         let c = s.clip().unwrap();
-        assert!((c.start() - 2.44).abs() < 0.05 && c.lane == 1);
+        assert!((c.start() - 2.0).abs() < 1e-6 && c.lane == 1);
+        // What came before the place it was asked at is cut away.
+        s.head = 9.0;
+        s.take_in(voice(2.0), HZ, Some(8.9)).unwrap();
+        let c = s.clip().unwrap();
+        assert!((c.start() - 9.0).abs() < 1e-6 && (c.end() - 10.9).abs() < 1e-6);
+        s.step(true).unwrap();
+        s.choose(2, 0);
         s.move_clip("", s.cur.unwrap(), 0.0, Some(0)).unwrap();
         assert_eq!(s.marker().unwrap().start, 0.0, "its marker goes along");
         assert_eq!(s.clip().unwrap().lane, 0);

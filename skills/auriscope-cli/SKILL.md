@@ -1,6 +1,6 @@
 ---
 name: auriscope-cli
-description: Measure and look at audio files with auriscope-cli — loudness (LUFS), true peak, clipping, DC offset, WAV/Broadcast-Wave headers and cue markers as JSON, plus annotated spectrogram and waveform PNGs that you can actually read, with time, frequency and decibel axes drawn on. Use this whenever a question touches an audio file's levels, loudness, noise floor, silence, breaths, pauses, clicks, spikes, edits, gaps, hum, crosstalk or codec artefacts; whenever you need to *see* what is inside a .wav/.mp3/.flac/.aiff; and for batch QC of a whole folder tree against a delivery spec — including writing or editing that spec, which is a TOML file this skill documents. Reach for it even when the user only says "check these takes", "what's wrong with this recording", "is this clipped", "how loud is this", or points at a folder of audio. Also use it to install or update Auriscope itself, on Windows or Linux, to have a person record voice lines from lines you write (`auriscope record`: a script in Excel or CSV with the text to read, mood, reference audio, shortest and longest length, effect; checks, retakes and a DAW-like editor), to drive the open Auriscope window (`auriscope ctl`), and to put effects, an equaliser or a voice preset (orc, guardian, demon, ghost, robot, radio, cave…) on audio files.
+description: Measure and look at audio files with auriscope-cli — loudness (LUFS), true peak, clipping, DC offset, WAV/Broadcast-Wave headers and cue markers as JSON, plus annotated spectrogram and waveform PNGs that you can actually read, with time, frequency and decibel axes drawn on. Use this whenever a question touches an audio file's levels, loudness, noise floor, silence, breaths, pauses, clicks, spikes, edits, gaps, hum, crosstalk or codec artefacts; whenever you need to *see* what is inside a .wav/.mp3/.flac/.aiff; and for batch QC of a whole folder tree against a delivery spec — including writing or editing that spec, which is a TOML file this skill documents. Reach for it even when the user only says "check these takes", "what's wrong with this recording", "is this clipped", "how loud is this", or points at a folder of audio. Also use it to install or update Auriscope itself, on Windows or Linux, to set up and drive a recording session in its multitrack Studio, live, while the person looks (`auriscope ctl`: a script in Excel or CSV becomes tracks, markers and references; play, record, cut, effects on tracks, mix, export), to make or export its projects without a window (`auriscope-cli project`), and to put effects, an equaliser or a voice preset (orc, guardian, demon, ghost, robot, radio, cave…) on audio files.
 ---
 
 # Auriscope CLI
@@ -13,6 +13,7 @@ auriscope-cli analyze PATH [options]              # what it is and what it measu
 auriscope-cli qc      PATH --spec SPEC.toml [..]  # check it against a delivery spec
 auriscope-cli render  FILE [options]              # an annotated PNG of waveform + spectrogram
 auriscope-cli script  template LINES.xlsx         # a script for a person to record; `check` it after
+auriscope-cli project new LINES.xlsx              # a Studio project from it; also `check` and `export`
 ```
 
 `analyze` and `qc` take **a file or a folder**; a folder is walked to any depth and every
@@ -53,7 +54,7 @@ what you need:
 | `reference/CLI.md` | every option, the full JSON shape, exit codes |
 | `reference/QC_SPECS.md` | **how to write a QC spec** — every key, and how to choose its number |
 | `reference/starter.toml` | a commented spec to copy |
-| `reference/RECORD.md` | **recording and editing**: the script (Excel, CSV), having a person record lines you write, the editor, `auriscope ctl`: read it before asking anyone for a recording |
+| `reference/RECORD.md` | **the Studio**: scripts (Excel, CSV), tracks, markers, the `.auri` project, export, and `auriscope ctl` to do all of it live. You lead the session, line by line; Auriscope is the desk: read it before asking anyone for a recording |
 | `reference/EFFECTS.md` | **effects, EQ and presets** (orc, guardian, cave…): `auriscope-cli fx`, and how to write a preset |
 
 `auriscope-cli --help` is the other source of truth, and it is always the installed

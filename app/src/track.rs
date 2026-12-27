@@ -2,7 +2,6 @@
 //! with their names and their sound, and what is being recorded.
 
 use auriscope::analysis::pyramid::Bin;
-use auriscope::project::Status;
 use gpui_kit::{
     App, Bounds, ContentMask, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled,
     Window, canvas, fill, point, px,
@@ -27,8 +26,6 @@ const AIR: f32 = 3.0;
 const LANE: (f32, f32) = (92.0, 240.0);
 /// From the top of the sound to the dots of the fades.
 const DOTS: f32 = 8.0;
-/// As loud as this somebody is speaking.
-const ONSET: f32 = 0.03;
 /// How near to an edge is on it.
 const NEAR: f32 = 7.0;
 
@@ -139,11 +136,8 @@ struct Live {
     from: f32,
     to: f32,
     bins: Vec<(f32, f32)>,
-    min: Option<f32>,
-    max: Option<f32>,
     recording: bool,
     name: String,
-    limits: (Option<f64>, Option<f64>),
 }
 
 struct Scene {
@@ -339,20 +333,13 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
                 .iter()
                 .fold((0.0f32, 0.0f32), |(l, h), v| (l.min(v.0), h.max(v.1)))
         });
-        // The limits are the voice's: counted from the first sound.
-        let onset = s.live.iter().position(|(a, b)| b.max(-a) > ONSET);
-        let voice = r.at + onset.map_or(0.0, |i| i as f64 * BIN_SECS);
-        let limits = sheet.map_or((None, None), |c| c.limits());
         Live {
             lane: r.lane,
             from,
             to,
             bins: bins.collect(),
-            min: limits.0.map(|m| place(voice + m)),
-            max: limits.1.map(|m| place(voice + m)),
             recording,
             name: sheet.map_or(text::NEW_CLIP.into(), |c| c.id().to_owned()),
-            limits,
         }
     });
     let flag = |(i, m): (usize, &auriscope::project::Marker)| {
@@ -362,9 +349,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
             to,
             name: m.id().to_owned(),
             colour: colour(project.track(&m.track).map(|t| &project.tracks[t])),
-            status: m
-                .is_line()
-                .then(|| status(m.status, project.clip_of(i).is_some())),
+            status: m.is_line().then(|| recorded(project.clip_of(i).is_some())),
             current: Some(i) == s.mark,
         })
     };
@@ -390,30 +375,15 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     })
 }
 
-/// How far a line is.
-pub fn status(status: Status, recorded: bool) -> Hsla {
-    match status {
-        Status::Kept => theme::good(),
-        Status::Waiting if recorded => theme::warn(),
-        Status::Waiting | Status::Skipped => theme::dim(),
-    }
+/// Of the dot of a line of the script.
+pub fn recorded(yes: bool) -> Hsla {
+    if yes { theme::good() } else { theme::dim() }
 }
 
 /// The part that is inside the lane.
 fn bar(l: f32, r: f32, (x, w): (f32, f32), y: f32, h: f32) -> Bounds<Pixels> {
     let (l, r) = (l.clamp(x, x + w), r.clamp(x, x + w));
     rect(l, y, (r - l).max(0.0), h)
-}
-
-fn dashed(at: f32, y: f32, h: f32, window: &mut Window) {
-    let mut to = 0.0;
-    while to < h {
-        window.paint_quad(fill(
-            rect(at, y + to, 1.0, 4.0f32.min(h - to)),
-            theme::good(),
-        ));
-        to += 8.0;
-    }
 }
 
 fn name_tag(name: &str, colour: Hsla, area: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -589,7 +559,7 @@ fn handles(m: &Mark, (x, w): (f32, f32), (top, tall): (f32, f32), window: &mut W
 
 /// What has no recording on the track yet: room for it, or it growing.
 fn live(l: &Live, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
-    let (x, w) = lane;
+    let (x, _) = lane;
     let (top, tall) = (y + NAME, h - NAME);
     let (mid, half) = (top + tall / 2.0, (tall / 2.0 - 4.0).max(4.0));
     let head = bar(l.from, l.to, lane, y, NAME);
@@ -614,28 +584,5 @@ fn live(l: &Live, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx:
         let edge = gpui_kit::outline(all, theme::dim(), gpui_kit::BorderStyle::Dashed);
         window.paint_quad(edge.corner_radii(px(5.0)));
         name_tag(&l.name, theme::soft(), head, window, cx);
-    }
-    let Some(end) = l.max.or(l.min.map(|_| x + w)) else {
-        return;
-    };
-    let from = l.min.unwrap_or(l.from);
-    let zone = bar(from, end, lane, top, tall);
-    window.paint_quad(fill(zone, theme::good().opacity(0.10)));
-    for at in [l.min, l.max].into_iter().flatten() {
-        if (x..=x + w).contains(&at) {
-            dashed(at, top, tall, window);
-        }
-    }
-    if (x..x + w).contains(&from) {
-        let good = theme::good();
-        let ends = [("min", l.limits.0), ("max", l.limits.1)];
-        let ends = ends
-            .into_iter()
-            .filter_map(|(n, v)| Some(format!("{n} {:.1}", v?)));
-        let lines = std::iter::once(text::END_HERE.to_owned()).chain(ends);
-        for (i, line) in lines.enumerate() {
-            let at = y + h - 40.0 + i as f32 * 14.0;
-            label(line, (from + 8.0, at), good, window, cx);
-        }
     }
 }
