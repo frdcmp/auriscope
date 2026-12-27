@@ -89,7 +89,7 @@ impl Input {
                 found
             }
         };
-        let mut failure = anyhow!("no microphone");
+        let mut failure = anyhow!("none is connected");
         for device in candidates {
             match Self::open_device(&device) {
                 Ok(input) => return Ok(input),

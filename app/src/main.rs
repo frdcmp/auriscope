@@ -141,10 +141,21 @@ fn open(start: Start, cx: &mut App) {
     if let Some(path) = start.file {
         suite.run(Command::Open { path }, cx).ok();
     }
+    // A small screen gets a smaller window, with room for the taskbar.
+    let screen = cx.primary_display().map(|d| d.bounds().size);
+    let fit = |want: f32, screen: Option<gpui_kit::gpui::Pixels>, least: f32| {
+        px(want
+            .min(screen.map_or(want, |s| f32::from(s) * 0.92))
+            .max(least))
+    };
+    let (wide, high) = (
+        fit(1360., screen.map(|s| s.width), 1040.),
+        fit(860., screen.map(|s| s.height), 560.),
+    );
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(1360.), px(860.)),
+            size(wide, high),
             cx,
         ))),
         window_min_size: Some(size(px(1040.), px(560.))),
