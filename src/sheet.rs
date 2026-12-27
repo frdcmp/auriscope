@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use calamine::{Data, Reader};
 use serde::Serialize;
 
+use crate::audio::Format;
 use crate::effects::{self, Preset};
 use crate::session::{Line, check_id};
 
@@ -33,7 +34,7 @@ const COLUMNS: [(&str, bool, &str); 8] = [
     (
         "File",
         true,
-        "The file's name, without .wav. A / makes a folder: ORC/Fight_1. Every row has its own.",
+        "The file's name: Halt.wav, or .mp3, .flac, .ogg; without an ending, .wav. A / makes a folder: ORC/Fight_1.wav",
     ),
     (
         "Text",
@@ -242,10 +243,17 @@ pub fn read(path: &Path) -> Result<Sheet> {
         }
         if id.is_empty() {
             say(true, "File is empty".into());
-        } else if let Err(e) = check_id(&id) {
-            say(true, e.to_string());
-        } else if let Some(first) = seen.insert(id.to_lowercase(), row) {
-            say(true, format!("“{id}” is already in row {first}"));
+        } else {
+            // Its takes have the name without the ending: that is what is single.
+            let bare = Format::split(&id).and_then(|(bare, _)| check_id(bare).map(|()| bare));
+            match bare {
+                Err(e) => say(true, e.to_string()),
+                Ok(bare) => {
+                    if let Some(first) = seen.insert(bare.to_lowercase(), row) {
+                        say(true, format!("“{bare}” is already in row {first}"));
+                    }
+                }
+            }
         }
         if get(Column::Text).is_empty() {
             say(true, "Text is empty".into());
@@ -326,7 +334,7 @@ pub fn guess_secs(text: &str) -> Option<f64> {
 
 const EXAMPLES: [[&str; 8]; 3] = [
     [
-        "ORC/Fight_1",
+        "ORC/Fight_1.wav",
         "Get them!",
         "Furious: you are throwing it in somebody's face",
         "",
@@ -336,7 +344,7 @@ const EXAMPLES: [[&str; 8]; 3] = [
         "",
     ],
     [
-        "ORC/Laugh",
+        "ORC/Laugh.wav",
         "*a low, mean laugh*",
         "You have just found the key to the cellar",
         "",
@@ -346,7 +354,7 @@ const EXAMPLES: [[&str; 8]; 3] = [
         "",
     ],
     [
-        "GUARD/Halt",
+        "GUARD/Halt.mp3",
         "Halt! Nobody crosses the bridge at night.",
         "Firm, and tired of saying it",
         "",

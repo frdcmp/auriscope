@@ -27,7 +27,7 @@ columns it does not know are left alone, so notes for yourself can stay in it.
 
 | Column | |
 | :--- | :--- |
-| `File` | the file's name without `.wav`; a `/` makes a folder: `ORC/Fight_1`. Letters, digits, `_ - .` |
+| `File` | the file's name; a `/` makes a folder: `ORC/Fight_1.wav`. Letters, digits, `_ - .`. Its ending chooses the format: `.wav` (16 bit; also without an ending), `.mp3`, `.flac`, `.ogg` |
 | `Text` | what is said, shown big. A sound goes between stars: `*a long, tired growl*` |
 | `Direction` | how it is acted: the mood and the situation, one short sentence |
 | `Reference` | an audio file to hear first; its path starts from the spreadsheet's folder |
@@ -50,7 +50,7 @@ is said in the window, and the list stays as it was.
 Orc voices/
   Orc voices.auri     the lines, and under them the takes and how each was edited
   audio/              the recordings as they came from the microphone, 24 bit; never changed
-  export/             the finished files, 16 bit: edits and effects on them
+  export/             the finished files: edits and effects on them, in the format of their names
   effects/            the presets it uses that are not Auriscope's own, if any
 ```
 
@@ -109,7 +109,7 @@ file follows at the next opening (remove it from `export/`, then `--check`).
 
 | Key of a line | |
 | :--- | :--- |
-| `id` | the file's name; letters, digits, `_ - .`, and `/` for folders |
+| `id` | the file's name, with `.mp3`, `.flac` or `.ogg` at the end for one of those; letters, digits, `_ - .`, and `/` for folders |
 | `text` | what is on the screen, big. For a sound: `*a long, tired growl*` |
 | `direction` | the mood and the situation, one short sentence |
 | `target_secs` | how long the voice should last. Within 35% is fine (`[checks] tolerance`) |
@@ -156,7 +156,8 @@ made again when you leave the line. **Export markers** makes
 them all in `export/` and shows the folder.
 
 **Without a script**: *New recording*, or open a sound. **M** cuts it into markers, each
-becomes a file; their names and effects are chosen above the track.
+becomes a file; their names and effects are chosen above the track. A name that ends in `.mp3`,
+`.flac` or `.ogg` is written in that format.
 
 ## Driving it from outside
 

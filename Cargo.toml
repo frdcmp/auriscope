@@ -52,6 +52,9 @@ calamine = "0.41"
 csv = "1.4"
 encoding_rs = "0.8"
 rust_xlsxwriter = "0.107"
+mp3lame-encoder = "0.3"
+vorbis_rs = "0.5"
+flacenc = { version = "0.5", default-features = false }
 
 # Dependencies at full optimisation even in debug builds. This is what makes
 # `cargo run` usable: FFT, decoding and resampling live in dependencies.

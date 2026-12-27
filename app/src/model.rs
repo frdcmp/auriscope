@@ -13,7 +13,7 @@ use auriscope::analysis::pyramid::WaveformPyramid;
 use auriscope::analysis::spectrum::LiveSpectrum;
 use auriscope::analysis::stats::{FileStats, compute_stats};
 use auriscope::analysis::stft::{DetailTile, Spectrogram, StftParams, ViewParams, render_view};
-use auriscope::audio::{DecodedAudio, Engine, decode_file, decoder::write_wav_i16};
+use auriscope::audio::{DecodedAudio, Engine, decode_file, decoder::write_wav_i16, encode};
 use auriscope::effects::{Band, BandKind, Effect, Preset, TABLE};
 use gpui_kit::{App, AppContext as _, Context, RenderImage};
 
@@ -452,7 +452,7 @@ impl Player {
                 Some(p) => processed(&original, &p)?,
                 None => original,
             };
-            write_wav_i16(&path, a.sample_rate(), &a.channels)?;
+            encode::write(&path, a.sample_rate(), &a.channels)?;
             Ok(format!("{}: {}", text::SAVED, path.display()))
         });
         Ok(())

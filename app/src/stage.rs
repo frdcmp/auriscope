@@ -671,7 +671,7 @@ impl Shell {
                             None => div()
                                 .font_family(theme::MONO)
                                 .text_size(px(15.))
-                                .child(slot.id.clone())
+                                .child(slot.file_name())
                                 .into_any_element(),
                         })
                         .child(
@@ -754,14 +754,7 @@ impl Shell {
                             .flex_none()
                             .child(text::done(s.cur + 1, session.slots.len())),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(theme::MONO)
-                            .text_color(theme::soft())
-                            .child(slot.id.clone()),
-                    )
+                    .child(file_name(&slot.file_name()).text_color(theme::ink()))
                     .children(length.map(|l| div().flex_none().child(l)))
                     .child(effect)
                     .child(div().flex_1())
@@ -1011,6 +1004,25 @@ impl Shell {
     }
 }
 
+/// The file a line becomes. In a narrow place its folder gives way first.
+fn file_name(whole: &str) -> gpui_kit::Div {
+    let (folder, name) = match whole.rfind('/') {
+        Some(at) => whole.split_at(at + 1),
+        None => ("", whole),
+    };
+    h_flex()
+        .min_w_0()
+        .font_family(theme::MONO)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(theme::dim())
+                .child(folder.to_owned()),
+        )
+        .child(div().flex_none().child(name.to_owned()))
+}
+
 fn rows(
     studio: &Entity<Studio>,
     suite: &Suite,
@@ -1050,21 +1062,18 @@ fn rows(
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .truncate()
+                        file_name(&slot.file_name())
                             .text_size(px(13.))
                             .when(entry.status == Status::Skipped, |d| {
                                 d.text_color(theme::dim())
-                            })
-                            .child(slot.text.clone()),
+                            }),
                     )
                     .child(
                         div()
                             .truncate()
-                            .font_family(theme::MONO)
-                            .text_size(px(11.))
-                            .text_color(theme::dim())
-                            .child(slot.id.clone()),
+                            .text_size(px(12.))
+                            .text_color(theme::soft())
+                            .child(slot.text.clone()),
                     ),
             )
             .child(

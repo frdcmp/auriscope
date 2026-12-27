@@ -1556,7 +1556,9 @@ impl Studio {
                     "next" => cur + 1,
                     "previous" => cur.saturating_sub(1),
                     id => (session.slots.iter())
-                        .position(|s| s.id.eq_ignore_ascii_case(id))
+                        .position(|s| {
+                            s.id.eq_ignore_ascii_case(id) || s.file_name().eq_ignore_ascii_case(id)
+                        })
                         .or_else(|| id.parse::<usize>().ok()?.checked_sub(1))
                         .filter(|i| *i < session.slots.len())
                         .ok_or_else(|| format!("no line is called “{id}”"))?,

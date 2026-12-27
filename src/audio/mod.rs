@@ -1,11 +1,13 @@
 //! Decoding and playback.
 
 pub mod decoder;
+pub mod encode;
 pub mod engine;
 pub mod input;
 pub mod riff;
 
 pub use decoder::{DecodedAudio, FileInfo, decode_file};
+pub use encode::Format;
 pub use engine::{Engine, Shared};
 pub use riff::WavHeader;
 

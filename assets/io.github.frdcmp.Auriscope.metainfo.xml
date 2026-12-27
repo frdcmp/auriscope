@@ -81,6 +81,7 @@
       <description>
         <p>A new window, drawn from nothing, with two rooms: the Player and the Studio.</p>
         <p>The Studio records and edits on one track, with a marker for every file. A script in Excel or CSV leads the session: each line is shown big, its reference plays first, the recording is cut around the voice and its marker takes that length. Save the spreadsheet and the open window follows. Shortest and longest durations are drawn on the track while you speak.</p>
+        <p>Finished files are WAV, MP3, FLAC or OGG, as their names say.</p>
         <p>auriscope-cli makes a script template and checks a script, row by row. On Linux, auriscope ctl drives the open window from a script or an assistant.</p>
         <p>Projects and scripts made with 0.3 open as before. Not in the new window yet: dragging the equaliser's curve, custom colours, the waveform over the spectrogram.</p>
       </description>

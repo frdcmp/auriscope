@@ -196,6 +196,7 @@ Three rules shape everything:
 | **Loudness** | `ebur128` | The reference R128 implementation, run in the same pass as the pyramid. |
 | **Thread plumbing** | `rtrb` 0.4 | Lock-free SPSC rings, for both the playback ring and the analysis tap. |
 | **Colour maps** | `colorous` plus our own | Amber and Ember are ours. Magma, inferno, viridis, plasma and turbo come from `colorous`. |
+| **Encoding** | LAME, `flacenc`, `vorbis_rs` | MP3, FLAC and OGG, chosen by the file's name. |
 | **Spreadsheets** | `calamine`, `csv`, `rust_xlsxwriter` | Scripts from Excel, LibreOffice or CSV, and the template to fill in. |
 
 **Why not Tauri.** It would mean drawing a spectrogram into a canvas from JavaScript and moving audio frames across the webview boundary sixty times a second. For a tool whose whole job is high-rate custom drawing, that boundary is the wrong place to be.
@@ -324,7 +325,7 @@ same way the window does, so a short span is as sharp as the window length allow
 One track, and a marker for every file. It works by itself for any recording, and it leads a
 person through a script when there is one:
 
-1. **Write the script** in Excel or CSV: the file's name, the text, how it is acted, a
+1. **Write the script** in Excel or CSV: the file's name (`.wav`, `.mp3`, `.flac` or `.ogg`), the text, how it is acted, a
    reference to hear first, the shortest and longest it may be, the effect.
    `auriscope-cli script template LINES.xlsx` makes one to fill in, and so does the Studio.
 2. **Open it.** Each line is shown big, the reference plays, the recording starts. What was
@@ -464,7 +465,7 @@ Everything a distribution needs is in the repo: the desktop entry and AppStream 
 
 **GPL-3.0-or-later.** Anyone may use it. Anyone who changes it and distributes it must publish their changes under the same terms. See [LICENSE](LICENSE).
 
-The bundled JetBrains Mono Nerd Font (`assets/fonts/`) is © The JetBrains Mono Project Authors under the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`). The Nerd Fonts glyph patch is MIT. Inter is © The Inter Project Authors under the same licence (`assets/fonts/OFL-Inter.txt`).
+The bundled JetBrains Mono Nerd Font (`assets/fonts/`) is © The JetBrains Mono Project Authors under the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`). The Nerd Fonts glyph patch is MIT. MP3 files are written by LAME (LGPL). Inter is © The Inter Project Authors under the same licence (`assets/fonts/OFL-Inter.txt`).
 
 ### Open decisions
 

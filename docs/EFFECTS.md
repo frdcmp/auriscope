@@ -6,12 +6,13 @@ line and the recorder all use the same ones.
 ```bash
 auriscope-cli fx voice.wav --preset orc -o voice_orc.wav
 auriscope-cli fx takes/ --preset ./effects/goblin.toml -o takes_goblin/    # a whole folder
+auriscope-cli fx voice.wav --preset orc -o voice_orc.mp3   # or .flac, .ogg
 auriscope-cli fx --list                    # the presets there are
 auriscope-cli fx --effects                 # every effect, its values, limits and defaults
 ```
 
 One line of JSON for each file: `output`, `duration_secs`, `peak_dbfs`. The results are
-16-bit WAV with as many channels as the source, longer when there is an echo or a room. The originals are never written over.
+16-bit WAV, or what the name of the new file says, with as many channels as the source, longer when there is an echo or a room. The originals are never written over.
 
 ## Where a preset is looked for
 

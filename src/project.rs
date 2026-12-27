@@ -423,14 +423,19 @@ pub fn add_line(file: &Path, text: &str) -> Result<String> {
 }
 
 /// Gives a line another name, in the lines and in what was recorded.
-pub(crate) fn rename_line(file: &Path, line: usize, from: &str, to: &str) -> Result<()> {
+pub(crate) fn rename_line(
+    file: &Path,
+    line: usize,
+    in_line: (&str, &str),
+    in_recording: (&str, &str),
+) -> Result<()> {
     let old = std::fs::read_to_string(file)?;
     let (head, tail) = halves(&old);
     let places = blocks(head);
     let (Some(a), Some(b)) = (places.get(line), places.get(line + 1)) else {
         bail!("no such line");
     };
-    let swap = |text: &str| -> String {
+    let swap = |text: &str, (from, to): (&str, &str)| -> String {
         let is_id = |l: &str| {
             let value = l.trim().strip_prefix("id").map(str::trim_start);
             let value = value.and_then(|v| v.strip_prefix('=')).map(str::trim);
@@ -444,7 +449,13 @@ pub(crate) fn rename_line(file: &Path, line: usize, from: &str, to: &str) -> Res
             })
             .collect()
     };
-    let new = [&head[..*a], &swap(&head[*a..*b]), &head[*b..], &swap(tail)].concat();
+    let new = [
+        &head[..*a],
+        &swap(&head[*a..*b], in_line),
+        &head[*b..],
+        &swap(tail, in_recording),
+    ]
+    .concat();
     write(file, &new)
 }
 
@@ -544,6 +555,59 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.starts_with("# mine\n"), "{text}");
         assert_eq!(text.matches(MARK).count(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_name_chooses_the_format() {
+        let dir = std::env::temp_dir().join(format!("auriscope-format-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let sheet = dir.join("Orc.csv");
+        let write = |rows: &str| std::fs::write(&sheet, format!("File,Text\n{rows}")).unwrap();
+        write("ORC/a.mp3,Grr\n");
+        let file = of_sheet(&sheet).unwrap();
+        let mut s = open(&file);
+        s.add_take(0, &voice(2.0), 48_000).unwrap();
+        s.keep(0, 0).unwrap();
+        let out = dir.join("Orc");
+        assert!(
+            out.join("audio/ORC/a.take1.wav").exists() && out.join("export/ORC/a.mp3").exists()
+        );
+        // Another ending is the same line, made again from its take.
+        write("ORC/a.ogg,Grr\n");
+        let s = open(&file);
+        assert_eq!(s.report.lines[0].status, Status::Kept);
+        assert!(out.join("export/ORC/a.ogg").exists() && !out.join("export/ORC/a.mp3").exists());
+        write("ORC/a.ogg,Grr\nORC/a.wav,Again\nb.m4a,No\n");
+        let e = Script::load(&file).unwrap_err().to_string();
+        assert!(e.contains("Row 3") && e.contains("Row 4"), "{e}");
+
+        // And in a project with its own lines, by its name.
+        let sound = dir.join("day.wav");
+        crate::audio::decoder::write_wav_i24(&sound, 48_000, &[voice(3.0)]).unwrap();
+        let file = create(&dir, "Day", Start::Audio(&sound)).unwrap();
+        let mut s = open(&file);
+        s.keep(0, 0).unwrap();
+        s.rename(0, "night.flac").unwrap();
+        assert_eq!(s.split(0, 0, 1.5).unwrap(), 1);
+        s.keep(1, 0).unwrap();
+        let s = open(&file);
+        let files: Vec<_> = s
+            .report
+            .lines
+            .iter()
+            .map(|l| l.file.clone().unwrap())
+            .collect();
+        assert_eq!(
+            files,
+            [
+                Path::new("export/night.flac"),
+                Path::new("export/night_1.flac")
+            ]
+        );
+        assert!(files.iter().all(|f| dir.join("Day").join(f).exists()));
+        assert!(!dir.join("Day/export/day.wav").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 

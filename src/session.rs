@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::stats::CLIP_THRESHOLD;
 use crate::audio::DecodedAudio;
-use crate::audio::decoder::{write_wav_i16, write_wav_i24};
+use crate::audio::decoder::write_wav_i24;
+use crate::audio::{Format, encode};
 use crate::edit::{Edit, Piece};
 use crate::effects::Preset;
 use crate::project;
@@ -91,7 +92,8 @@ fn recordings() -> PathBuf {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Line {
-    /// The name of its file, without `.wav`; `/` makes folders.
+    /// The name of its file; `/` makes folders. Its ending is the format:
+    /// `.mp3`, `.flac`, `.ogg`, or `.wav`, which may be left out.
     pub id: String,
     /// What is read, or done.
     pub text: String,
@@ -145,7 +147,9 @@ impl Default for Checks {
 /// One file to be recorded: a line, or one of its variants.
 #[derive(Debug, Clone, Default)]
 pub struct Slot {
+    /// The name of its file, without the ending.
     pub id: String,
+    pub format: Format,
     pub text: String,
     pub direction: String,
     pub reference: Option<PathBuf>,
@@ -161,6 +165,11 @@ pub struct Slot {
 }
 
 impl Slot {
+    /// The name of its file.
+    pub fn file_name(&self) -> String {
+        format!("{}.{}", self.id, self.format.ending())
+    }
+
     fn wear(&mut self, name: &str, folder: &Path) -> Result<()> {
         self.preset = match name {
             "" => None,
@@ -261,7 +270,8 @@ impl Script {
     pub fn slots(&self) -> Result<Vec<Slot>> {
         let mut slots: Vec<Slot> = Vec::new();
         for line in &self.lines {
-            check_id(&line.id)?;
+            let (id, format) = Format::split(&line.id)?;
+            check_id(id)?;
             if line.text.trim().is_empty() {
                 bail!("line “{}” has no text", line.id);
             }
@@ -287,9 +297,10 @@ impl Script {
             for i in 1..=n {
                 slots.push(Slot {
                     id: match line.variants {
-                        Some(_) => format!("{}_{i}", line.id),
-                        None => line.id.clone(),
+                        Some(_) => format!("{id}_{i}"),
+                        None => id.to_owned(),
                     },
+                    format: format.unwrap_or_default(),
                     text: line.text.clone(),
                     direction: line.direction.clone(),
                     reference: line.reference.as_ref().map(|r| self.folder.join(r)),
@@ -630,7 +641,10 @@ impl Session {
             let entry = &session.report.lines[slot];
             match (entry.status, entry.kept_take) {
                 (Status::Kept, Some(take))
-                    if moved || session.lost(slot) || session.other_effects(slot) =>
+                    if moved
+                        || session.lost(slot)
+                        || session.other_effects(slot)
+                        || session.other_format(slot) =>
                 {
                     session.cut(slot, take)?
                 }
@@ -654,6 +668,12 @@ impl Session {
     fn other_effects(&self, slot: usize) -> bool {
         let with = self.report.lines[slot].made_with.as_ref();
         with.is_some_and(|w| *w != self.slots[slot].preset_name)
+    }
+
+    /// The script asks for another format than the finished file has.
+    fn other_format(&self, slot: usize) -> bool {
+        let file = self.report.lines[slot].file.as_ref();
+        file.is_some_and(|f| Format::of_file(f).ok() != Some(self.slots[slot].format))
     }
 
     fn own_lines(&self) -> Result<PathBuf> {
@@ -722,6 +742,10 @@ impl Session {
         let base = base.strip_suffix('_').unwrap_or(&entry.id).to_owned();
         let text = entry.text.clone();
         let new = self.insert(Some(slot), &base, &text)?;
+        if self.slots[slot].format != Format::Wav {
+            let ending = self.slots[slot].format.ending();
+            self.rename(new, &format!("{}.{ending}", self.slots[new].id))?;
+        }
         if let Some(name) = self.report.lines[slot].preset.clone() {
             self.slots[new].wear(&name, &self.script.folder)?;
             self.report.lines[new].preset = Some(name);
@@ -739,7 +763,9 @@ impl Session {
     /// Another name for a line, and for its file.
     pub fn rename(&mut self, slot: usize, to: &str) -> Result<()> {
         let from = self.slots[slot].id.clone();
-        if from == to {
+        let (to, format) = Format::split(to)?;
+        let format = format.unwrap_or(self.slots[slot].format);
+        if from == to && format == self.slots[slot].format {
             return Ok(());
         }
         check_id(to)?;
@@ -749,9 +775,15 @@ impl Session {
         }
         let file = self.own_lines()?;
         self.save()?;
-        project::rename_line(&file, slot, &from, to)?;
-        self.script.lines[slot].id = to.to_owned();
+        let written = match format {
+            Format::Wav => to.to_owned(),
+            _ => format!("{to}.{}", format.ending()),
+        };
+        let line = &mut self.script.lines[slot].id;
+        project::rename_line(&file, slot, (&*line, &written), (&from, to))?;
+        *line = written;
         self.slots[slot].id = to.to_owned();
+        self.slots[slot].format = format;
         self.report.lines[slot].id = to.to_owned();
         let old = self.report.lines[slot].file.take();
         if let (Some(old), Some(take)) = (old, self.report.lines[slot].kept_take) {
@@ -870,7 +902,7 @@ impl Session {
         let entry = &self.report.lines[slot];
         let chosen = entry.takes.get(take).context("no such take")?;
         let audio = crate::audio::decode_file(&self.script.out.join(&chosen.file), &|_| {})?;
-        let name = format!("{}.wav", entry.id);
+        let name = self.slots[slot].file_name();
         // A project's file is the finished one; a script's comes both ways.
         let project = self.script.project.is_some();
         let sound = self.finished(slot, &audio, &chosen.edit(), !project)?;
@@ -880,9 +912,13 @@ impl Session {
             name.into()
         };
         let rate = audio.sample_rate();
-        write(&self.script.out.join(&file), &sound, rate, write_wav_i16)?;
+        write(&self.script.out.join(&file), &sound, rate, encode::write)?;
         let entry = &mut self.report.lines[slot];
-        entry.file = Some(file);
+        let before = entry.file.replace(file.clone());
+        if let Some(old) = before.filter(|old| *old != file) {
+            // The same sound, in the format or with the name it had.
+            std::fs::remove_file(self.script.out.join(old)).ok();
+        }
         entry.kept_take = Some(take);
         if project {
             entry.made_with = Some(self.slots[slot].preset_name.clone());
@@ -919,21 +955,27 @@ impl Session {
 
     /// Makes the kept recording's version with the effects on.
     fn process(&mut self, slot: usize) -> Result<()> {
-        let entry = &mut self.report.lines[slot];
-        entry.processed = None;
+        self.report.lines[slot].processed = None;
+        let entry = &self.report.lines[slot];
         let (Some(preset), Some(file)) = (&self.slots[slot].preset, &entry.file) else {
             return Ok(());
         };
-        let audio = crate::audio::decode_file(&self.script.out.join(file), &|_| {})?;
-        let out = preset.apply(&audio.channels, audio.sample_rate())?;
+        // From the take: an MP3 made from an MP3 loses twice.
+        let take = entry.kept_take.and_then(|t| entry.takes.get(t));
+        let from = take.map_or(file, |t| &t.file);
+        let audio = crate::audio::decode_file(&self.script.out.join(from), &|_| {})?;
+        let out = match take {
+            Some(t) => self.finished(slot, &audio, &t.edit(), false)?,
+            None => preset.apply(&audio.channels, audio.sample_rate())?,
+        };
         let to = PathBuf::from(EFFECTS).join(file);
         write(
             &self.script.out.join(&to),
             &out,
             audio.sample_rate(),
-            write_wav_i16,
+            encode::write,
         )?;
-        entry.processed = Some(to);
+        self.report.lines[slot].processed = Some(to);
         Ok(())
     }
 
