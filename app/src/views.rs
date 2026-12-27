@@ -13,7 +13,8 @@ use gpui_kit::{
     SharedString, Styled, TextAlign, TextRun, Window, canvas, fill, font, point, px, size,
 };
 
-use crate::model::{EQ_DB, EQ_HZ, METER_DB, MIN_HZ, Player, View, is_cut};
+use crate::model::{METER_DB, MIN_HZ, Player, View};
+use crate::rack::{EQ_DB, EQ_HZ, is_cut};
 use crate::{text, theme};
 
 /// Room for the scales, at the right of every view.

@@ -59,17 +59,38 @@ fn coefficients(shape: Shape, hz: f64, q: f64, rate: f64) -> [f64; 5] {
     [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0]
 }
 
-pub fn filter(x: &[f32], shape: Shape, hz: f64, q: f64, rate: f64) -> Vec<f32> {
-    let k = coefficients(shape, hz, q, rate);
-    let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
-    x.iter()
-        .map(|v| {
-            let v = f64::from(*v);
+/// A two-pole filter at work.
+#[derive(Debug, Clone)]
+pub struct Biquad {
+    pub k: [f64; 5],
+    z: [f64; 4],
+}
+
+impl Biquad {
+    pub fn new(shape: Shape, hz: f64, q: f64, rate: f64) -> Self {
+        Self {
+            k: coefficients(shape, hz, q, rate),
+            z: [0.0; 4],
+        }
+    }
+
+    pub fn run(&mut self, x: &mut [f32]) {
+        let k = self.k;
+        let [mut x1, mut x2, mut y1, mut y2] = self.z;
+        for s in x {
+            let v = f64::from(*s);
             let y = k[0] * v + k[1] * x1 + k[2] * x2 - k[3] * y1 - k[4] * y2;
             (x2, x1, y2, y1) = (x1, v, y1, y);
-            y as f32
-        })
-        .collect()
+            *s = y as f32;
+        }
+        self.z = [x1, x2, y1, y2];
+    }
+}
+
+pub fn filter(x: &[f32], shape: Shape, hz: f64, q: f64, rate: f64) -> Vec<f32> {
+    let mut out = x.to_vec();
+    Biquad::new(shape, hz, q, rate).run(&mut out);
+    out
 }
 
 /// What a filter does to one frequency, in dB. For drawing an EQ's curve.
@@ -206,49 +227,64 @@ pub fn pitch(channels: &[Vec<f32>], semitones: f64, rate: f64) -> Vec<Vec<f32>> 
         .collect()
 }
 
-/// Eight combs and three all-passes. `spread` moves their lengths a little,
-/// so that two channels hear two sides of the same room.
-#[allow(clippy::too_many_arguments)]
-pub fn reverb(
-    x: &[f32],
-    out_len: usize,
-    size: f64,
-    tail: f64,
-    dark: f32,
-    pre: usize,
-    spread: usize,
-    rate: f64,
-) -> Vec<f32> {
-    let scale = rate / 44_100.0;
-    let mut out = vec![0f32; out_len];
-    for d in [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617] {
-        let len = (((d + spread) as f64) * scale * (0.45 + 0.75 * size)) as usize;
-        // Each keeps what makes it die by 60 dB in about the tail's length.
-        let back = 10f64.powf(-3.0 * len as f64 / rate / (tail * 1.1).max(0.15)) as f32;
-        let (mut line, mut k, mut low) = (vec![0f32; len.max(1)], 0, 0f32);
-        for (i, v) in out.iter_mut().enumerate() {
-            let y = line[k];
-            low = y * (1.0 - dark) + low * dark;
-            let dry = i
-                .checked_sub(pre)
-                .and_then(|i| x.get(i))
-                .copied()
-                .unwrap_or(0.0);
-            line[k] = dry + low * back;
-            k = (k + 1) % line.len();
-            *v += y * 0.16;
-        }
+/// One of a reverb's eight echoes that feed themselves. `spread` moves their
+/// lengths a little, so that two channels hear two sides of the same room.
+pub struct Comb {
+    line: Vec<f32>,
+    k: usize,
+    low: f32,
+    back: f32,
+}
+
+impl Comb {
+    pub fn all(size: f64, spread: usize, rate: f64) -> Vec<Self> {
+        let scale = rate / 44_100.0 * (0.45 + 0.75 * size);
+        [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617]
+            .map(|d| Self {
+                line: vec![0.0; (((d + spread) as f64 * scale) as usize).max(1)],
+                k: 0,
+                low: 0.0,
+                back: 0.0,
+            })
+            .into()
     }
-    for d in [556, 341, 225] {
-        let len = (((d + spread) as f64) * scale) as usize;
-        let (mut line, mut k) = (vec![0f32; len.max(1)], 0);
-        for v in &mut out {
-            let y = line[k];
-            let z = *v + y * 0.5;
-            line[k] = z;
-            *v = y - z * 0.5;
-            k = (k + 1) % line.len();
-        }
+
+    /// Each keeps what makes it die by 60 dB in about this long.
+    pub fn last(&mut self, tail: f64, rate: f64) {
+        let turns = self.line.len() as f64 / rate / (tail * 1.1).max(0.15);
+        self.back = 10f64.powf(-3.0 * turns) as f32;
     }
-    out
+
+    pub fn step(&mut self, dry: f32, dark: f32) -> f32 {
+        let y = self.line[self.k];
+        self.low = y * (1.0 - dark) + self.low * dark;
+        self.line[self.k] = dry + self.low * self.back;
+        self.k = (self.k + 1) % self.line.len();
+        y * 0.16
+    }
+}
+
+/// And one of its three all-passes, that blur them.
+pub struct Pass {
+    line: Vec<f32>,
+    k: usize,
+}
+
+impl Pass {
+    pub fn all(spread: usize, rate: f64) -> Vec<Self> {
+        [556, 341, 225]
+            .map(|d| Self {
+                line: vec![0.0; (((d + spread) as f64 * rate / 44_100.0) as usize).max(1)],
+                k: 0,
+            })
+            .into()
+    }
+
+    pub fn step(&mut self, x: f32) -> f32 {
+        let y = self.line[self.k];
+        let z = x + y * 0.5;
+        self.line[self.k] = z;
+        self.k = (self.k + 1) % self.line.len();
+        y - z * 0.5
+    }
 }

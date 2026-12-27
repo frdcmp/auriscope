@@ -251,8 +251,7 @@ fn raw_value_to_string(v: &RawValue) -> Option<String> {
     })
 }
 
-/// Write a 16-bit PCM WAV. Only used by tests and tools; kept here so the
-/// decoder tests have no extra dependency.
+/// Write a 16-bit PCM WAV.
 pub fn write_wav_i16(path: &Path, sample_rate: u32, channels: &[Vec<f32>]) -> Result<()> {
     write_wav(path, sample_rate, channels, 2)
 }
@@ -260,6 +259,11 @@ pub fn write_wav_i16(path: &Path, sample_rate: u32, channels: &[Vec<f32>]) -> Re
 /// The same in 24 bits: for what comes straight from a microphone.
 pub fn write_wav_i24(path: &Path, sample_rate: u32, channels: &[Vec<f32>]) -> Result<()> {
     write_wav(path, sample_rate, channels, 3)
+}
+
+/// And in 32, with a point: nothing is rounded, nothing is cut at the top.
+pub fn write_wav_f32(path: &Path, sample_rate: u32, channels: &[Vec<f32>]) -> Result<()> {
+    write_wav(path, sample_rate, channels, 4)
 }
 
 fn write_wav(path: &Path, sample_rate: u32, channels: &[Vec<f32>], bytes: u16) -> Result<()> {
@@ -274,7 +278,9 @@ fn write_wav(path: &Path, sample_rate: u32, channels: &[Vec<f32>], bytes: u16) -
     out.extend_from_slice(&(36 + data_len + pad).to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
+    // 1 is whole numbers, 3 is floating point.
+    let kind: u16 = if bytes == 4 { 3 } else { 1 };
+    out.extend_from_slice(&kind.to_le_bytes());
     out.extend_from_slice(&nch.to_le_bytes());
     out.extend_from_slice(&sample_rate.to_le_bytes());
     out.extend_from_slice(&(sample_rate * u32::from(nch * bytes)).to_le_bytes());
@@ -282,9 +288,13 @@ fn write_wav(path: &Path, sample_rate: u32, channels: &[Vec<f32>], bytes: u16) -
     out.extend_from_slice(&(bytes * 8).to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
-    let top = f64::from((1i32 << (bytes * 8 - 1)) - 1);
+    let top = f64::from((1i64 << (bytes * 8 - 1)) as f32 - 1.0);
     for i in 0..frames {
         for ch in channels {
+            if bytes == 4 {
+                out.extend_from_slice(&ch[i].to_le_bytes());
+                continue;
+            }
             let s = (f64::from(ch[i].clamp(-1.0, 1.0)) * top).round() as i32;
             out.extend_from_slice(&s.to_le_bytes()[..usize::from(bytes)]);
         }

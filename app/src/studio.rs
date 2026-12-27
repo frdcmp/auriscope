@@ -1,37 +1,39 @@
-//! What the Studio knows: the session, one track with a marker for each line,
-//! the microphone, what is being recorded and heard. It takes [`Command`]s and
-//! draws nothing.
+//! What the Studio knows: the project, its tracks as they are heard and seen,
+//! the microphone, what is being recorded and exported. It takes [`Command`]s
+//! and draws nothing.
 //!
-//! On disk every take is a file of its own, never changed. The track is how
-//! they are seen: one after the other, in the order of the lines, each as it
-//! was cut.
+//! Every change goes through [`Studio::change`]: it can be undone, it is heard
+//! at once, and it is on disk a moment later.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use auriscope::analysis::db_to_amp;
 use auriscope::analysis::pyramid::WaveformPyramid;
 use auriscope::audio::input::Input;
 use auriscope::audio::{DecodedAudio, Engine, FileInfo, decode_file};
-use auriscope::edit::{Edit, MAX_GAIN, MIN_GAIN, Piece, SHORTEST, STRIP_STEP};
-use auriscope::effects::Preset;
-use auriscope::project::{self, EXTENSION, Start};
-use auriscope::session::{Problem, Script, Session, Slot, Status, Take, voice_channel};
-use auriscope::sheet;
+use auriscope::edit::{Edit, MAX_GAIN, MIN_GAIN, SHORTEST, STRIP_STEP};
+use auriscope::export::{self, Made, Progress};
+use auriscope::mix::{Desk, Heard, Program, Ready, Recipe};
+use auriscope::project::{
+    self, Changed, Clip as Sheet, EXTENSION, GAP, MASTER, Marker, Project, Rack, Session, Start,
+    Status, Take, Track, VOLUME, not_on_master,
+};
+use auriscope::take::{Measure, Problem, voice_channel};
+use auriscope::{effects, sheet};
 use gpui_kit::{AppContext as _, Context};
 
-use crate::control::{Command, LineState, StudioState, Tool};
+use crate::control::{Command, ExportState, MarkerState, StudioState, Tool, hex};
 use crate::model::View;
 use crate::prefs::Prefs;
-use crate::text;
+use crate::{rack, text};
 
-/// Frames of the track in a second, whatever the files have.
+/// Frames of the timeline in a second, whatever the project has.
 pub const RATE: f64 = 48_000.0;
-/// Between one marker and the next.
-pub const GAP: f64 = 0.4;
 /// One bar of the picture of what is being recorded.
 pub const BIN_SECS: f64 = 0.004;
 /// Kept from before the key was pressed: people start with the key, not after.
@@ -43,46 +45,72 @@ const BREATH: Duration = Duration::from_millis(150);
 /// Somebody forgot the key.
 const LONGEST: Duration = Duration::from_secs(3600);
 const TEST: Duration = Duration::from_secs(3);
-/// How often the spreadsheet is looked at.
+/// How often the files are looked at.
 const WATCH: Duration = Duration::from_millis(800);
 const SAID: Duration = Duration::from_secs(5);
 /// Pauses longer than this are shortened to it.
 const PAUSE: f64 = 0.12;
+/// A knob that goes on turning within this is one change.
+const SAME: Duration = Duration::from_secs(1);
+/// After a change, before it is written.
+const SETTLED: Duration = Duration::from_millis(300);
+const UNDOS: usize = 300;
+/// Of the key of a change made by pulling something about.
+const PULL: &str = "pull";
 
-/// The session that was open last, for the report when the window closes.
+/// The project that was open last, for the report when the window closes.
 pub static LAST: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// A recording, as it is on disk.
 pub struct Sound {
     pub audio: Arc<DecodedAudio>,
     pub pyramid: WaveformPyramid,
+    pub measure: Measure,
 }
 
 impl Sound {
     fn new(audio: Arc<DecodedAudio>) -> Arc<Self> {
         let pyramid = WaveformPyramid::build(&audio.channels);
-        Arc::new(Self { audio, pyramid })
+        let first = audio.channels.first().map_or(&[][..], |c| c);
+        let measure = Measure::of(first, audio.sample_rate());
+        Arc::new(Self {
+            audio,
+            pyramid,
+            measure,
+        })
     }
 }
 
-/// A line that has a recording, on the track.
+/// A clip that has a sound, where it is seen.
 #[derive(Clone)]
 pub struct Clip {
-    pub slot: usize,
-    pub take: usize,
-    /// Where the start of the recording would be; its edit is counted from
-    /// there.
-    pub base: f64,
+    /// Its number in the project, and its track's.
+    pub of: usize,
+    pub lane: usize,
+    pub at: f64,
+    /// How much longer than its cut it is: an effect may change the speed.
+    pub times: f64,
     pub edit: Edit,
     pub sound: Arc<Sound>,
 }
 
 impl Clip {
     pub fn start(&self) -> f64 {
-        self.base + self.edit.start()
+        self.at
     }
 
     pub fn end(&self) -> f64 {
-        self.base + self.edit.end()
+        self.place(self.edit.end())
+    }
+
+    /// Where a time of the recording's edit is.
+    pub fn place(&self, t: f64) -> f64 {
+        self.at + (t - self.edit.start()) * self.times
+    }
+
+    /// And the other way round.
+    pub fn within(&self, t: f64) -> f64 {
+        self.edit.start() + (t - self.at) / self.times
     }
 }
 
@@ -97,71 +125,67 @@ pub enum Phase {
     Recording {
         since: Instant,
         stop_at: Option<Instant>,
+        /// The other tracks are playing: where the first sample would be on
+        /// the timeline, as it was reckoned each time.
+        along: Option<Vec<f64>>,
     },
     Testing(Instant),
 }
 
-/// One marker in what is heard.
-struct Part {
-    /// Where it is in the sound, and on the track, in seconds.
-    from: f64,
-    at: f64,
-    long: f64,
-    /// How much longer than the edit it is: an effect may change the speed.
-    times: f64,
+/// Where a recording goes, and how long it may be.
+#[derive(Clone, Copy, Debug)]
+pub struct Room {
+    /// The marker it is for; none: it will have one of its own.
+    pub marker: Option<usize>,
+    /// The clip it is another take of.
+    pub of: Option<usize>,
+    pub lane: usize,
+    pub at: f64,
+    pub long: f64,
 }
 
-type Key = (Vec<(String, usize, Edit, String)>, bool);
-
-struct Mix {
-    key: Key,
-    engine: Engine,
-    /// Of the sound, whatever the loudspeakers have.
-    rate: f64,
-    parts: Vec<Part>,
-}
-
+#[derive(Clone, Copy)]
 struct Playing {
     /// Where the playhead goes back to, and where to stop.
     back: f64,
     until: Option<f64>,
 }
 
-struct Undo {
-    id: String,
-    file: PathBuf,
-    pieces: Option<Vec<Piece>>,
+struct Exporting {
+    progress: Arc<Progress>,
+    /// `None`: it is still going.
+    made: Option<Result<Vec<Made>, String>>,
 }
 
-/// Where a line goes that has no recording yet, and how long it may be.
-#[derive(Clone, Copy)]
-pub struct Room {
-    pub at: f64,
-    pub long: f64,
-}
-
-type Loaded = (PathBuf, Session, HashMap<PathBuf, Arc<Sound>>);
+type Loaded = (Session, HashMap<PathBuf, Arc<Sound>>);
 
 pub struct Studio {
     pub prefs: Prefs,
     pub session: Option<Session>,
-    file: PathBuf,
-    /// Which take of each line is on the track.
-    pub shown: Vec<Option<usize>>,
     sounds: HashMap<PathBuf, Arc<Sound>>,
     pub clips: Vec<Clip>,
     pub room: Option<Room>,
-    pub cur: usize,
-    /// Which piece of the current marker.
+    /// The chosen marker, the chosen clip, and which piece of it.
+    pub mark: Option<usize>,
+    pub cur: Option<usize>,
     pub piece: usize,
+    pub track: usize,
+    pub rack: Rack,
+    /// The effect that is open under the tracks, from 1.
+    pub effect: Option<usize>,
+    /// Whose it is.
+    opened_of: (Rack, usize),
     pub view: View,
     pub total: f64,
+    /// How far down the tracks are scrolled, in pixels.
+    pub scroll: f32,
     pub head: f64,
     pub selection: Option<(f64, f64)>,
     pub tool: Tool,
     pub looping: bool,
     pub snap: bool,
     pub script_open: bool,
+    pub export_open: bool,
     pub gain_db: f32,
 
     pub phase: Phase,
@@ -172,22 +196,34 @@ pub struct Studio {
     pub live: Vec<(f32, f32)>,
     rest: Vec<f32>,
 
-    mix: Option<Mix>,
+    /// Each clip with its effects, by its name, and whether they are left out.
+    made: HashMap<(String, bool), (Recipe, Ready)>,
+    making: HashSet<(String, bool)>,
+    /// Something changed that is not heard yet.
+    stir: bool,
+    dry: bool,
+    desk: Option<Desk>,
+    engine: Option<Engine>,
+    /// To play as soon as everything is ready.
+    wanted: Option<Playing>,
     playing: Option<Playing>,
+    pub meter: [f32; 2],
     test: Option<Engine>,
 
-    past: Vec<Undo>,
-    future: Vec<Undo>,
-    /// The finished file is older than its edit.
-    stale: bool,
-    /// Counts what changed, so that an answer that comes late is noticed.
-    touched: u64,
-    stamp: Option<SystemTime>,
+    past: Vec<Project>,
+    future: Vec<Project>,
+    /// What the last change was, and when.
+    last: Option<(String, Instant)>,
+    dirty: Option<Instant>,
+    /// Counts what is opened, so that an answer that comes late is noticed.
+    opened: u64,
+    stamp: Option<(SystemTime, Option<SystemTime>)>,
     watched: Instant,
+    exporting: Option<Exporting>,
     pub busy: Option<&'static str>,
     pub said: Option<(String, Instant)>,
     pub error: Option<String>,
-    /// The spreadsheet as it is now does not work.
+    /// The spreadsheet, or the project's file, does not work as it is now.
     pub trouble: Option<String>,
 }
 
@@ -211,47 +247,31 @@ fn sound(channels: Vec<Vec<f32>>, rate: u32) -> Arc<DecodedAudio> {
 
 /// What opens in the Studio and not in the Player.
 pub fn opens(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|e| e == EXTENSION || e == "toml")
-        || sheet::is_sheet(path)
+    path.extension().is_some_and(|e| e == EXTENSION) || sheet::is_sheet(path)
 }
 
-fn first_shown(session: &Session) -> Vec<Option<usize>> {
-    let lines = session.report.lines.iter();
-    lines
-        .map(|e| {
-            let n = e.takes.len();
-            e.kept_take.filter(|t| *t < n).or(n.checked_sub(1))
-        })
-        .collect()
-}
-
-fn load_sound(session: &Session, take: &Take) -> Result<Arc<Sound>> {
-    let audio = decode_file(&session.script.out.join(&take.file), &|_| {})?;
+fn load_sound(folder: &Path, take: &Take) -> Result<Arc<Sound>> {
+    let audio = decode_file(&folder.join(&take.file), &|_| {})
+        .with_context(|| take.file.display().to_string())?;
     Ok(Sound::new(audio))
 }
 
 /// Everything slow about opening, away from the window.
 fn load(path: &Path, projects: &Path) -> Result<Loaded> {
-    let is = |e: &str| path.extension().is_some_and(|x| x == e);
-    let file = if sheet::is_sheet(path) {
-        project::of_sheet(path)?
-    } else if is(EXTENSION) || is("toml") {
+    let file = if opens(path) {
         path.to_path_buf()
     } else {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
         project::create(projects, &free_name(projects, &stem), Start::Audio(path))?
     };
-    let session = Session::open(Script::load(&file)?)?;
+    let session = Session::open(&file)?;
     let mut sounds = HashMap::new();
-    for (entry, take) in session.report.lines.iter().zip(first_shown(&session)) {
-        if let Some(take) = take.and_then(|t| entry.takes.get(t))
-            && !sounds.contains_key(&take.file)
-        {
-            sounds.insert(take.file.clone(), load_sound(&session, take)?);
+    for take in session.project.clips.iter().filter_map(Sheet::chosen) {
+        if !sounds.contains_key(&take.file) {
+            sounds.insert(take.file.clone(), load_sound(session.folder(), take)?);
         }
     }
-    Ok((file, session, sounds))
+    Ok((session, sounds))
 }
 
 /// A folder that is not there yet.
@@ -262,35 +282,6 @@ fn free_name(folder: &Path, name: &str) -> String {
         .chain(numbered)
         .find(|n| !taken(n))
         .unwrap_or_else(|| name.to_owned())
-}
-
-/// How much longer a preset makes a sound, without what rings after it.
-fn times(preset: Option<&Preset>) -> f64 {
-    let mut times = 1.0;
-    for f in preset.iter().flat_map(|p| &p.effects) {
-        if f.on && matches!(f.kind.key, "speed" | "stretch") {
-            let at = f.kind.params.iter().position(|p| p.key == "times");
-            let by = at.map_or(1.0, |i| f.values[i]);
-            // Twice the speed is half the length; stretched twice, double.
-            times *= if f.kind.key == "speed" { 1.0 / by } else { by };
-        }
-    }
-    times
-}
-
-fn at_rate(ch: &[f32], from: u32, to: u32) -> Vec<f32> {
-    if from == to {
-        return ch.to_vec();
-    }
-    let k = f64::from(from) / f64::from(to);
-    (0..(ch.len() as f64 / k) as usize)
-        .map(|i| {
-            let x = i as f64 * k;
-            let (a, f) = (x as usize, x.fract() as f32);
-            let at = |i: usize| ch.get(i).copied().unwrap_or(0.0);
-            at(a) * (1.0 - f) + at(a + 1) * f
-        })
-        .collect()
 }
 
 /// What the pointer holds of a piece.
@@ -332,42 +323,6 @@ pub fn pulled(edit: &Edit, i: usize, grip: Grip, t: f64, long: f64) -> Edit {
     edit
 }
 
-/// The markers one after the other, as they are heard.
-fn mixed(clips: Vec<(Clip, Option<Preset>)>) -> Result<(Arc<DecodedAudio>, Vec<Part>)> {
-    let first = clips.first().context("nothing to play")?;
-    let rate = first.0.sound.audio.sample_rate();
-    let wide = clips.iter().map(|c| c.0.sound.audio.channels.len()).max();
-    let mut out: Vec<Vec<f32>> = vec![Vec::new(); wide.unwrap_or(1)];
-    let mut parts = Vec::new();
-    let mut from = 0.0;
-    for (clip, preset) in clips {
-        let audio = &clip.sound.audio;
-        let mut made = clip.edit.render(&audio.channels, audio.sample_rate());
-        if made.first().is_none_or(Vec::is_empty) {
-            continue;
-        }
-        if let Some(p) = &preset {
-            made = p.apply(&made, audio.sample_rate())?;
-        }
-        let times = times(preset.as_ref());
-        let start = (from * f64::from(rate)) as usize;
-        for (i, o) in out.iter_mut().enumerate() {
-            let ch = at_rate(&made[i.min(made.len() - 1)], audio.sample_rate(), rate);
-            o.resize(o.len().max(start + ch.len()), 0.0);
-            o[start..].iter_mut().zip(&ch).for_each(|(a, b)| *a += b);
-        }
-        let long = clip.edit.end() - clip.edit.start();
-        parts.push(Part {
-            from,
-            at: clip.start(),
-            long,
-            times,
-        });
-        from += long * times + GAP;
-    }
-    Ok((sound(out, rate), parts))
-}
-
 pub fn problem_text(p: Problem) -> &'static str {
     match p {
         Problem::Silent => "Nothing was heard",
@@ -381,14 +336,8 @@ pub fn problem_text(p: Problem) -> &'static str {
     }
 }
 
-/// How long a line should be: the limits, and what to draw.
-pub fn expected(slot: &Slot) -> f64 {
-    let guess = || sheet::guess_secs(&slot.text);
-    slot.max_secs
-        .or(slot.target_secs)
-        .or_else(|| slot.min_secs.map(|m| m * 1.5))
-        .or_else(guess)
-        .unwrap_or(2.0)
+fn said(e: anyhow::Error) -> String {
+    format!("{e:#}")
 }
 
 impl Studio {
@@ -396,24 +345,29 @@ impl Studio {
         Self {
             prefs: Prefs::load(),
             session: None,
-            file: PathBuf::new(),
-            shown: Vec::new(),
             sounds: HashMap::new(),
             clips: Vec::new(),
             room: None,
-            cur: 0,
+            mark: None,
+            cur: None,
             piece: 0,
+            track: 0,
+            rack: Rack::Track,
+            effect: None,
+            opened_of: (Rack::Track, 0),
             view: View {
                 start: 0.0,
                 end: 10.0 * RATE,
             },
             total: 10.0,
+            scroll: 0.0,
             head: 0.0,
             selection: None,
             tool: Tool::Move,
             looping: false,
             snap: true,
             script_open: true,
+            export_open: false,
             gain_db: 0.0,
             phase: Phase::Idle,
             mic: Err(String::new()),
@@ -422,15 +376,24 @@ impl Studio {
             level: 0.0,
             live: Vec::new(),
             rest: Vec::new(),
-            mix: None,
+            made: HashMap::new(),
+            making: HashSet::new(),
+            stir: false,
+            dry: false,
+            desk: None,
+            engine: None,
+            wanted: None,
             playing: None,
+            meter: [0.0; 2],
             test: None,
             past: Vec::new(),
             future: Vec::new(),
-            stale: false,
-            touched: 0,
+            last: None,
+            dirty: None,
+            opened: 0,
             stamp: None,
             watched: Instant::now(),
+            exporting: None,
             busy: None,
             said: None,
             error: None,
@@ -440,43 +403,95 @@ impl Studio {
 
     // ---- what is open ------------------------------------------------------
 
-    pub fn slot(&self) -> Option<&Slot> {
-        self.session.as_ref()?.slots.get(self.cur)
+    pub fn project(&self) -> Option<&Project> {
+        self.session.as_ref().map(|s| &s.project)
     }
 
+    /// The chosen clip, as the project has it.
+    pub fn sheet(&self) -> Option<&Sheet> {
+        self.project()?.clips.get(self.cur?)
+    }
+
+    /// And where it is seen, when it has a sound.
     pub fn clip(&self) -> Option<&Clip> {
-        self.clips.iter().find(|c| c.slot == self.cur)
+        self.clips.iter().find(|c| Some(c.of) == self.cur)
     }
 
-    /// The take of the current line that is on the track.
-    pub fn take(&self) -> Option<&Take> {
-        let take = (*self.shown.get(self.cur)?)?;
-        self.session.as_ref()?.report.lines[self.cur]
-            .takes
-            .get(take)
+    pub fn marker(&self) -> Option<&Marker> {
+        self.project()?.markers.get(self.mark?)
     }
 
-    /// The current line has to be done again.
+    /// The chosen marker is a line of the script.
+    pub fn line(&self) -> bool {
+        self.marker().is_some_and(Marker::is_line)
+    }
+
+    pub fn has_script(&self) -> bool {
+        self.project().is_some_and(|p| p.script.is_some())
+    }
+
+    /// There is a recording of the chosen marker.
+    pub fn recorded(&self) -> Option<usize> {
+        self.project()?.clip_of(self.mark?)
+    }
+
+    /// The line has to be done again.
     pub fn redo(&self) -> bool {
-        let entry = self
-            .session
-            .as_ref()
-            .and_then(|s| s.report.lines.get(self.cur));
-        entry.is_some_and(|e| e.status == Status::Waiting && !e.takes.is_empty())
+        let waits = self.marker().is_some_and(|m| m.status == Status::Waiting);
+        waits && self.recorded().is_some()
     }
 
-    /// The lines come from a spreadsheet, or from somebody's TOML.
-    pub fn led(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|s| s.script.sheet.is_some() || s.script.project.is_none())
+    pub fn track_now(&self) -> Option<&Track> {
+        self.project()?.tracks.get(self.track)
     }
 
-    /// The effects may be chosen here: no spreadsheet says them.
-    pub fn free_effects(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|s| s.script.sheet.is_none())
+    /// The effects that are shown: whose, the preset, whether they are heard.
+    pub fn racked(&self) -> Option<(&str, bool, &[effects::Effect])> {
+        Some(match self.rack {
+            Rack::Track => {
+                let t = self.track_now()?;
+                (&t.preset, t.effects_on, &t.effects)
+            }
+            Rack::Clip => {
+                let c = self.sheet()?;
+                (&c.preset, c.effects_on, &c.effects)
+            }
+            Rack::Master => {
+                let m = &self.project()?.master;
+                (&m.preset, m.effects_on, &m.effects)
+            }
+        })
+    }
+
+    /// How the recording of a marker is.
+    pub fn measure(&self, marker: usize) -> Option<&Measure> {
+        let project = self.project()?;
+        let take = project.clips[project.clip_of(marker)?].chosen()?;
+        Some(&self.sounds.get(&take.file)?.measure)
+    }
+
+    /// An effect is open as long as its list is the one that is shown.
+    fn shut_other(&mut self) {
+        let which = match self.rack {
+            Rack::Track => self.track,
+            Rack::Clip => self.cur.unwrap_or(usize::MAX),
+            Rack::Master => 0,
+        };
+        let of = (self.rack.clone(), which);
+        if self.opened_of != of {
+            self.opened_of = of;
+            self.effect = None;
+        }
+    }
+
+    /// What is wrong with the recording of a line.
+    pub fn problems(&self, marker: usize) -> Vec<Problem> {
+        let of = || {
+            let project = self.project()?;
+            let m = project.markers.get(marker).filter(|m| m.is_line())?;
+            Some(self.measure(marker)?.problems(m.limits(), &project.checks))
+        };
+        of().unwrap_or_default()
     }
 
     pub fn recording(&self) -> bool {
@@ -488,7 +503,7 @@ impl Studio {
     }
 
     pub fn is_playing(&self) -> bool {
-        self.playing.is_some()
+        self.playing.is_some() || self.wanted.is_some()
     }
 
     pub fn live_secs(&self) -> f64 {
@@ -497,34 +512,27 @@ impl Studio {
 
     /// The name of what is open, for the window.
     pub fn name(&self) -> Option<String> {
-        let s = self.session.as_ref()?;
-        if s.script.project.is_none() && !s.script.title.is_empty() {
-            return Some(s.script.title.clone());
-        }
-        let path = s.script.sheet.as_ref().unwrap_or(&self.file);
-        let name = match s.script.sheet {
-            Some(_) => path.file_name(),
-            None => path.file_stem(),
-        };
-        Some(name?.to_string_lossy().into_owned())
+        self.session.as_ref().map(Session::name)
     }
 
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.leave();
         self.busy = Some(text::OPENING);
         self.error = None;
-        self.touched += 1;
         self.load(path, true, cx);
     }
 
     fn load(&mut self, path: PathBuf, fresh: bool, cx: &mut Context<Self>) {
         let projects = self.prefs.projects();
-        let touched = self.touched;
+        self.opened += 1;
+        let opened = self.opened;
         let work = cx.background_spawn(async move { load(&path, &projects) });
         cx.spawn(async move |this, cx| {
             let loaded = work.await;
             this.update(cx, |this, cx| {
-                this.loaded(loaded, fresh, touched, cx);
+                if this.opened == opened {
+                    this.loaded(loaded, fresh, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -532,173 +540,299 @@ impl Studio {
         .detach();
     }
 
-    fn loaded(
-        &mut self,
-        loaded: Result<Loaded>,
-        fresh: bool,
-        touched: u64,
-        cx: &mut Context<Self>,
-    ) {
+    fn loaded(&mut self, loaded: Result<Loaded>, fresh: bool, cx: &mut Context<Self>) {
         self.busy = None;
-        // Something was recorded or cut meanwhile: read again what is there now.
-        if !fresh && (touched != self.touched || !self.idle()) {
+        // Something was done meanwhile: that is written first, then it is read
+        // again.
+        if !fresh && (self.dirty.is_some() || !self.idle()) {
             self.stamp = None;
             return;
         }
-        let (file, session, sounds) = match loaded {
+        let (session, sounds) = match loaded {
             Ok(l) => l,
-            Err(e) if fresh => {
-                self.error = Some(format!("{e:#}"));
-                return;
-            }
-            Err(e) => {
-                self.trouble = Some(format!("{e:#}"));
-                return;
-            }
+            Err(e) if fresh => return self.error = Some(said(e)),
+            Err(e) => return self.trouble = Some(said(e)),
         };
         self.trouble = None;
-        let before = self.slot().map(|s| s.id.clone());
-        let shown = first_shown(&session);
-        let same = before.and_then(|id| session.slots.iter().position(|s| s.id == id));
-        let cur = same
-            .filter(|_| !fresh)
-            .or_else(|| session.next_waiting(0))
-            .unwrap_or(0);
         self.stamp = stamp(&session);
-        self.file = std::path::absolute(&file).unwrap_or(file);
+        let before = self.session.replace(session);
         if fresh {
-            if session.script.project.is_some() {
-                self.prefs.opened(&self.file);
-            }
-            if let Some(mic) = &session.script.mic {
-                self.prefs.mic = Some(mic.clone());
-            }
-            *LAST.lock().unwrap() = Some(self.file.clone());
-            self.past.clear();
-            self.future.clear();
-            self.script_open = session.script.sheet.is_some() || session.slots.len() > 1;
-        }
-        self.session = Some(session);
-        self.shown = shown;
-        self.sounds = sounds;
-        self.cur = cur;
-        self.stop();
-        self.arrange();
-        if fresh {
-            self.fit();
-            self.go(cur);
-            if self.mic.is_err() {
-                self.open_mic();
-            }
+            self.sounds = sounds;
+            self.start_with(cx);
         } else {
-            self.say(text::SCRIPT_CHANGED);
+            self.sounds.extend(sounds);
+            if let Some(b) = before {
+                self.changed_under(b.project);
+            }
         }
+        // What the script has that the file does not know yet.
+        self.dirty = Some(Instant::now());
         cx.notify();
     }
 
-    /// Before the session goes: nothing said or cut is lost.
+    /// Another project is open: nothing of the one before is left.
+    fn start_with(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = &self.session else { return };
+        self.prefs.opened(&s.file);
+        *LAST.lock().unwrap() = Some(s.file.clone());
+        self.script_open = s.sheet.is_some();
+        let first = s.project.next_waiting(0);
+        let first = first.or((!s.project.markers.is_empty()).then_some(0));
+        self.past.clear();
+        self.future.clear();
+        self.last = None;
+        self.made.clear();
+        (self.desk, self.engine) = (None, None);
+        (self.track, self.effect, self.rack) = (0, None, Rack::Track);
+        (self.selection, self.exporting, self.export_open) = (None, None, false);
+        (self.head, self.scroll) = (0.0, 0.0);
+        (self.mark, self.cur) = (None, None);
+        self.arrange();
+        self.fit();
+        if let Some(first) = first {
+            self.go(first);
+        }
+        self.refresh(cx);
+        if self.mic.is_err() {
+            self.open_mic();
+        }
+    }
+
+    /// The project was written by somebody else: what was here can be had back.
+    fn changed_under(&mut self, was: Project) {
+        let Some(s) = &self.session else { return };
+        if s.project == was {
+            return;
+        }
+        let clip = self.cur.and_then(|c| was.clips.get(c));
+        let clip = clip.and_then(|c| s.project.clip(&c.name));
+        let mark = self.mark.and_then(|m| was.markers.get(m));
+        let mark = mark.and_then(|m| s.project.marker(m.id()));
+        let track = was.tracks.get(self.track);
+        let track = track.and_then(|t| s.project.track(&t.name));
+        (self.mark, self.cur) = (mark, clip);
+        self.track = track.unwrap_or(0);
+        self.remember(was);
+        self.last = None;
+        self.say(text::PROJECT_CHANGED);
+        self.arrange();
+        self.stir = true;
+    }
+
+    fn remember(&mut self, was: Project) {
+        self.past.push(was);
+        self.future.clear();
+        if self.past.len() > UNDOS {
+            self.past.remove(0);
+        }
+    }
+
+    /// Before the project goes: nothing said or changed is lost.
     pub fn leave(&mut self) {
         if self.recording() {
             self.listen();
             self.finish();
         }
         self.phase = Phase::Idle;
-        self.put_away();
         self.stop();
-        self.mix = None;
-        if let Some(s) = &self.session {
-            s.save().ok();
+        if self.dirty.is_some()
+            && let Err(e) = self.save()
+            && let Some(s) = &self.session
+        {
+            // Somebody else's is in its place: ours goes beside it.
+            log::error!("{e:#}");
+            if let Err(e) = s.save_beside() {
+                log::error!("{e:#}");
+            }
         }
+        self.dirty = None;
         self.prefs.save();
     }
 
     pub fn close(&mut self) {
         self.leave();
+        if let Some(e) = &self.exporting {
+            e.progress.stop.store(true, Ordering::Relaxed);
+        }
+        self.opened += 1;
         self.session = None;
         self.clips.clear();
         self.room = None;
-        self.shown.clear();
         self.sounds.clear();
+        self.made.clear();
+        (self.desk, self.engine, self.exporting) = (None, None, None);
+        self.export_open = false;
         self.trouble = None;
         self.error = None;
         // Nobody is being recorded: the microphone's light goes off.
         self.mic = Err(String::new());
     }
 
-    fn new_project(&mut self, cx: &mut Context<Self>) {
-        let folder = self.prefs.projects();
-        let made = project::create(&folder, &free_name(&folder, "Recording"), Start::Empty);
-        match made {
-            Ok(file) => self.open(file, cx),
-            Err(e) => self.error = Some(format!("{e:#}")),
+    fn save(&mut self) -> Result<()> {
+        if let Some(s) = &mut self.session {
+            s.save()?;
+            self.stamp = stamp(s);
         }
+        self.dirty = None;
+        Ok(())
+    }
+
+    fn new_project(&mut self, name: Option<String>, cx: &mut Context<Self>) -> Result<(), String> {
+        let folder = self.prefs.projects();
+        let name = name.unwrap_or_else(|| free_name(&folder, text::NEW_PROJECT_NAME));
+        let file = project::create(&folder, &name, Start::Empty).map_err(said)?;
+        self.open(file, cx);
+        Ok(())
     }
 
     pub fn say(&mut self, what: impl Into<String>) {
         self.said = Some((what.into(), Instant::now()));
     }
 
-    fn attempt<T>(&mut self, what: Result<T>) -> Option<T> {
-        self.touched += 1;
-        match what {
-            Ok(t) => {
-                self.error = None;
-                Some(t)
-            }
-            Err(e) => {
-                self.error = Some(format!("{e:#}"));
-                None
-            }
+    // ---- changes -------------------------------------------------------------
+
+    /// Changes the project. The same `key` again soon after goes on with the
+    /// same change; an empty one never does. While something is pulled about
+    /// it always starts from how it was.
+    pub fn change<T>(
+        &mut self,
+        key: &str,
+        how: impl FnOnce(&mut Session) -> Result<T>,
+    ) -> Result<T, String> {
+        let s = self.session.as_mut().ok_or(text::NOTHING_OPEN)?;
+        let pulled = key.starts_with(PULL);
+        let on = |(k, t): &(String, Instant)| k == key && (pulled || t.elapsed() < SAME);
+        let same = !key.is_empty() && self.last.as_ref().is_some_and(on);
+        let was = s.project.clone();
+        if let Some(first) = self.past.last().filter(|_| same && pulled) {
+            s.project = first.clone();
         }
+        let before = s.project.clone();
+        let done = match how(s) {
+            Ok(done) => done,
+            Err(e) => {
+                s.project = was;
+                return Err(said(e));
+            }
+        };
+        s.project.follow_change(&before);
+        if s.project == was {
+            return Ok(done);
+        }
+        if !same {
+            self.remember(was);
+        }
+        self.future.clear();
+        self.last = Some((key.to_owned(), Instant::now()));
+        self.error = None;
+        self.changed();
+        Ok(done)
     }
 
-    // ---- the track -----------------------------------------------------------
+    fn changed(&mut self) {
+        self.dirty = Some(Instant::now());
+        self.stir = true;
+        self.arrange();
+    }
 
-    /// Puts the markers one after the other. The playhead stays where it was
-    /// in the current one.
-    pub fn arrange(&mut self) {
-        let into = self.clip().map(|c| self.head - c.start());
-        let recording = !self.idle() && !matches!(self.phase, Phase::Testing(_));
-        let live = self.live_secs();
-        // Seeing everything, one goes on seeing everything.
-        let all = self.view.len() >= self.total * RATE - 1.0;
-        let Some(session) = &self.session else { return };
-        self.clips.clear();
-        self.room = None;
-        let mut x = GAP;
-        for (slot, entry) in session.report.lines.iter().enumerate() {
-            let take = self.shown[slot].filter(|_| !(recording && slot == self.cur));
-            let there = take.and_then(|t| {
-                let k = entry.takes.get(t)?;
-                Some((t, k.edit(), self.sounds.get(&k.file)?.clone()))
-            });
-            match there {
-                Some((take, edit, sound)) if !edit.pieces.is_empty() => {
-                    let long = edit.end() - edit.start();
-                    self.clips.push(Clip {
-                        slot,
-                        take,
-                        base: x - edit.start(),
-                        edit,
-                        sound,
-                    });
-                    x += long + GAP;
+    fn step(&mut self, back: bool) -> Result<(), String> {
+        let s = self.session.as_mut().ok_or(text::NOTHING_OPEN)?;
+        let (from, to) = match back {
+            true => (&mut self.past, &mut self.future),
+            false => (&mut self.future, &mut self.past),
+        };
+        let then = from
+            .pop()
+            .ok_or(if back { text::NO_UNDO } else { text::NO_REDO })?;
+        let export = s.project.export.clone();
+        to.push(std::mem::replace(&mut s.project, then));
+        s.project.export = export;
+        s.settle();
+        self.last = None;
+        self.need_sounds();
+        self.changed();
+        Ok(())
+    }
+
+    /// The recordings that are on a track again.
+    fn need_sounds(&mut self) {
+        let Some(s) = &self.session else { return };
+        let mut failed = None;
+        for take in s.project.clips.iter().filter_map(Sheet::chosen) {
+            if !self.sounds.contains_key(&take.file) {
+                match load_sound(s.folder(), take) {
+                    Ok(sound) => drop(self.sounds.insert(take.file.clone(), sound)),
+                    Err(e) => failed = Some(said(e)),
                 }
-                _ if slot == self.cur => {
-                    let long = expected(&session.slots[slot]);
-                    self.room = Some(Room { at: x, long });
-                    x += if recording { long.max(live) } else { long } + GAP;
-                }
-                _ => {}
             }
         }
-        self.total = (x + 0.6).max(4.0);
+        self.error = failed.or(self.error.take());
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.past.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.future.is_empty()
+    }
+
+    // ---- the timeline ----------------------------------------------------------
+
+    /// Where everything is seen.
+    fn arrange(&mut self) {
+        // Seeing everything, one goes on seeing everything.
+        let all = self.view.len() >= self.total * RATE - 1.0;
+        let recording = !self.idle() && !matches!(self.phase, Phase::Testing(_));
+        let live = self.live_secs();
+        let Some(session) = &self.session else { return };
+        let project = &session.project;
+        self.cur = self.cur.filter(|c| *c < project.clips.len());
+        self.mark = self.mark.filter(|m| *m < project.markers.len());
+        self.track = self.track.min(project.tracks.len().saturating_sub(1));
+        self.clips.clear();
+        for (of, c) in project.clips.iter().enumerate() {
+            let (Some(take), Some(lane)) = (c.chosen(), project.track(&c.track)) else {
+                continue;
+            };
+            let Some(sound) = self.sounds.get(&take.file) else {
+                continue;
+            };
+            let edit = take.edit();
+            let long = edit.end() - edit.start();
+            if long <= 0.0 {
+                continue;
+            }
+            self.clips.push(Clip {
+                of,
+                lane,
+                at: c.start,
+                times: project.long(of) / long,
+                edit,
+                sound: sound.clone(),
+            });
+        }
+        if !recording {
+            // A marker that has nothing yet shows where it will be.
+            let empty = self.mark.filter(|m| project.clip_of(*m).is_none());
+            self.room = empty.map(|m| {
+                let there = &project.markers[m];
+                Room {
+                    marker: Some(m),
+                    of: None,
+                    lane: project.track(&there.track).unwrap_or(0),
+                    at: there.start,
+                    long: there.end - there.start,
+                }
+            });
+        }
+        let room = self.room.map_or(0.0, |r| r.at + r.long.max(live));
+        let marks = project.markers.iter().map(|m| m.end);
+        let end = marks.fold(project.end().max(room), f64::max);
+        self.total = (end + (end * 0.08).clamp(1.0, 20.0)).max(8.0);
         match all {
             true => self.fit(),
             false => self.view = self.view.moved(0.0, self.total * RATE),
-        }
-        if let (Some(into), Some(c)) = (into, self.clip()) {
-            self.head = c.start() + into.clamp(0.0, c.end() - c.start());
         }
         self.head = self.head.clamp(0.0, self.total);
         let pieces = self.clip().map_or(0, |c| c.edit.pieces.len());
@@ -724,19 +858,37 @@ impl Studio {
         }
     }
 
-    /// To a line; its marker comes into view.
-    pub fn go(&mut self, slot: usize) {
-        let Some(session) = &self.session else { return };
-        let slot = slot.min(session.slots.len() - 1);
-        self.put_away();
+    /// To a marker; it comes into view.
+    pub fn go(&mut self, marker: usize) {
         self.stop();
-        self.cur = slot;
-        self.piece = 0;
         self.selection = None;
+        self.choose_marker(marker);
+        if let Some((a, b)) = self.marker().map(|m| (m.start, m.end)) {
+            self.head = a;
+            self.show((a - 0.2).max(0.0), b + 0.2);
+        }
+    }
+
+    /// Chooses a marker, and its recording, without moving anything.
+    pub fn choose_marker(&mut self, marker: usize) {
+        let Some(project) = self.project() else {
+            return;
+        };
+        let Some(m) = project.markers.get(marker) else {
+            return;
+        };
+        let lane = project.track(&m.track).unwrap_or(0);
+        let clip = project.clip_of(marker);
+        (self.mark, self.cur, self.piece, self.track) = (Some(marker), clip, 0, lane);
         self.arrange();
-        let there = self.clip().map(|c| (c.start(), c.end()));
-        let there = there.or(self.room.map(|r| (r.at, r.at + r.long)));
-        if let Some((a, b)) = there {
+    }
+
+    /// To a clip; it comes into view.
+    fn go_clip(&mut self, clip: usize) {
+        self.stop();
+        self.selection = None;
+        self.choose(clip, 0);
+        if let Some((a, b)) = self.clip().map(|c| (c.start(), c.end())) {
             self.head = a;
             self.show((a - 0.2).max(0.0), b + 0.2);
         }
@@ -744,158 +896,94 @@ impl Studio {
 
     fn go_on(&mut self) {
         let next = self
-            .session
-            .as_ref()
-            .and_then(|s| s.next_waiting(self.cur + 1));
+            .project()
+            .and_then(|p| p.next_waiting(self.mark.map_or(0, |m| m + 1)));
         match next {
             Some(next) => self.go(next),
             None => self.say(text::ALL_DONE),
         }
     }
 
-    /// The playhead, and the marker under it.
+    /// The clip at a time of a track.
+    pub fn under(&self, t: f64, lane: usize) -> Option<&Clip> {
+        let on = |c: &&Clip| c.lane == lane && t >= c.start() && t <= c.end();
+        // The one drawn last is the one on top.
+        self.clips.iter().rfind(on)
+    }
+
+    /// Chooses a clip without moving anything.
+    pub fn choose(&mut self, clip: usize, piece: usize) {
+        self.cur = Some(clip);
+        self.mark = self.project().and_then(|p| p.marker_of(clip));
+        self.piece = piece;
+        if let Some(lane) = self.clip().map(|c| c.lane) {
+            self.track = lane;
+        }
+        self.arrange();
+    }
+
+    /// The playhead; what is playing goes on from there.
     pub fn seek(&mut self, t: f64) {
         let t = t.clamp(0.0, self.total);
-        let under = self
-            .clips
-            .iter()
-            .find(|c| t >= c.start() - 0.02 && t <= c.end() + 0.02);
-        let slot = under.map(|c| c.slot);
-        if let Some(slot) = slot.filter(|s| *s != self.cur) {
-            self.put_away();
-            self.stop();
-            // Leaving an empty line, its room closes: the marker moves.
-            let into = t - self.clips.iter().find(|c| c.slot == slot).unwrap().start();
-            self.cur = slot;
-            self.piece = 0;
-            self.arrange();
-            let start = self.clip().map_or(t, Clip::start);
-            self.head = start + into;
+        self.head = t;
+        let under = self.under(t, self.track);
+        if let Some((of, piece)) = under.map(|c| (c.of, c.edit.piece_at(c.within(t)))) {
+            self.choose(of, piece.unwrap_or(0));
+        } else if let Some(m) = self.project().and_then(|p| p.marker_at(t)) {
+            self.choose_marker(m);
         } else {
-            self.stop();
-            self.head = t;
+            (self.mark, self.cur) = (None, None);
+            self.arrange();
         }
-        if let Some(i) = self
-            .clip()
-            .and_then(|c| c.edit.piece_at(self.head - c.base))
-        {
-            self.piece = i;
+        if let (Some(p), Some(e)) = (&mut self.playing, &self.engine) {
+            *p = Playing {
+                back: t,
+                until: None,
+            };
+            e.shared.set_loop(None);
+            e.seek((t * self.session.as_ref().map_or(RATE, rate)) as u64);
         }
     }
 
     // ---- editing ---------------------------------------------------------------
 
-    /// Puts away an edit of the current marker, and remembers the one before.
-    pub fn commit(&mut self, edit: Option<Edit>) {
-        let (Some(take), Some(session)) =
-            (self.shown.get(self.cur).copied().flatten(), &self.session)
-        else {
-            return;
-        };
-        let entry = &session.report.lines[self.cur];
-        let before = &entry.takes[take];
-        let pieces = edit.as_ref().map(|e| e.pieces.clone());
-        if before.pieces == pieces || edit.as_ref().is_some_and(|e| *e == before.edit()) {
-            self.arrange();
-            return;
-        }
-        let undo = Undo {
-            id: entry.id.clone(),
-            file: before.file.clone(),
-            pieces: before.pieces.clone(),
-        };
-        self.past.push(undo);
-        self.future.clear();
-        self.put_edit(take, edit.as_ref());
-    }
-
-    /// How the current marker looks while it is being pulled about.
-    pub fn preview(&mut self, edit: Edit) {
-        let cur = self.cur;
-        if let Some(c) = self.clips.iter_mut().find(|c| c.slot == cur) {
-            c.edit = edit;
-        }
-    }
-
-    fn put_edit(&mut self, take: usize, edit: Option<&Edit>) {
-        let cur = self.cur;
-        let Some(session) = &mut self.session else {
-            return;
-        };
-        let done = session.set_edit(cur, take, edit);
-        let entry = &session.report.lines[cur];
-        self.stale |= entry.status == Status::Kept && entry.kept_take == Some(take);
-        self.attempt(done);
-        self.stop();
-        self.arrange();
-    }
-
-    fn step(&mut self, back: bool) -> Result<(), String> {
-        let from = if back {
-            &mut self.past
-        } else {
-            &mut self.future
-        };
-        let Some(undo) = from.pop() else {
-            return Err("nothing to undo".into());
-        };
-        let Some(session) = &self.session else {
-            return Ok(());
-        };
-        let lines = &session.report.lines;
-        let found = lines.iter().enumerate().find_map(|(i, e)| {
-            let take = e.takes.iter().position(|t| t.file == undo.file)?;
-            (e.id == undo.id).then_some((i, take))
-        });
-        // The line is gone: so is what was done to it.
-        let Some((slot, take)) = found else {
-            return Ok(());
-        };
-        let now = Undo {
-            pieces: lines[slot].takes[take].pieces.clone(),
-            id: undo.id,
-            file: undo.file,
-        };
-        if back {
-            self.future.push(now);
-        } else {
-            self.past.push(now);
-        }
-        if slot != self.cur {
-            self.go(slot);
-        }
-        self.show_take(take);
-        let edit = undo.pieces.map(|pieces| Edit { pieces });
-        self.put_edit(take, edit.as_ref());
-        Ok(())
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.past.is_empty()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.future.is_empty()
-    }
-
-    fn edit(&mut self, change: impl FnOnce(&mut Edit, f64)) -> Result<(), String> {
-        let clip = self.clip().ok_or(text::NO_RECORDING)?;
-        let (mut edit, base) = (clip.edit.clone(), clip.base);
-        change(&mut edit, base);
+    /// Changes how the chosen clip is cut. `whence` is the clip as it was, for
+    /// something that is being pulled; its start goes with the cut.
+    pub fn put_edit(&mut self, key: &str, whence: &Clip, edit: &Edit) -> Result<(), String> {
         if edit.pieces.is_empty() {
-            return Err("nothing would be left of it".into());
+            return Err(text::NOTHING_LEFT.into());
         }
-        self.commit(Some(edit));
-        Ok(())
+        let start = whence.at + (edit.start() - whence.edit.start()) * whence.times;
+        let (of, pieces) = (whence.of, edit.pieces.clone());
+        self.change(key, |s| {
+            let c = &mut s.project.clips[of];
+            c.start = start.max(0.0);
+            c.chosen_mut().context(text::NO_RECORDING)?.pieces = pieces;
+            Ok(())
+        })
     }
 
-    /// Takes out the selection, or the chosen piece.
+    fn edit(&mut self, how: impl FnOnce(&mut Edit, &Clip)) -> Result<(), String> {
+        let clip = self.clip().ok_or(text::NO_RECORDING)?.clone();
+        let mut edit = clip.edit.clone();
+        how(&mut edit, &clip);
+        self.put_edit("", &clip, &edit)
+    }
+
+    /// Takes out the selection, or the chosen piece, or the clip.
     fn cut(&mut self, close: bool) -> Result<(), String> {
         let (range, piece) = (self.selection, self.piece);
-        self.edit(|e, base| match range {
-            Some((a, b)) => e.cut(a - base, b - base, close),
-            None if e.pieces.len() > 1 => e.remove(piece, close),
-            None => e.pieces.clear(),
+        let clip = self.clip().ok_or(text::NO_RECORDING)?;
+        let all = match range {
+            Some((a, b)) => a <= clip.start() && b >= clip.end(),
+            None => clip.edit.pieces.len() < 2,
+        };
+        if all {
+            return self.remove();
+        }
+        self.edit(|e, c| match range {
+            Some((a, b)) => e.cut(c.within(a), c.within(b), close),
+            None => e.remove(piece, close),
         })?;
         if let Some((a, _)) = self.selection.take() {
             self.head = a;
@@ -903,10 +991,28 @@ impl Studio {
         Ok(())
     }
 
+    fn remove(&mut self) -> Result<(), String> {
+        let cur = self.cur.ok_or(text::NO_CLIP)?;
+        self.selection = None;
+        self.cur = None;
+        self.change("", |s| {
+            s.project.remove_clip(cur);
+            Ok(())
+        })
+    }
+
+    fn split(&mut self) -> Result<(), String> {
+        let (t, cur) = (self.head, self.cur.ok_or(text::NO_CLIP)?);
+        let at = self.clip().ok_or(text::NO_RECORDING)?.within(t);
+        let new = self.change("", |s| s.project.split(cur, at))?;
+        self.choose(new, 0);
+        Ok(())
+    }
+
     /// Shortens the pauses inside the voice.
     fn pauses(&mut self) -> Result<(), String> {
-        let floor = self.take().map_or(-60.0, |t| t.measure.noise_dbfs);
         let clip = self.clip().ok_or(text::NO_RECORDING)?;
+        let floor = clip.sound.measure.noise_dbfs;
         let audio = clip.sound.audio.clone();
         let rate = f64::from(audio.sample_rate());
         let quiet_db = (floor + 9.0).clamp(-65.0, -30.0);
@@ -926,95 +1032,177 @@ impl Studio {
         Ok(())
     }
 
-    /// Before leaving a line: its file follows its edit.
-    pub fn put_away(&mut self) {
-        if std::mem::take(&mut self.stale) {
-            let cur = self.cur;
-            if let Some(s) = &mut self.session {
-                let done = s.remake(cur);
-                self.attempt(done);
+    fn show_take(&mut self, take: usize) -> Result<(), String> {
+        let cur = self.cur.ok_or(text::NO_CLIP)?;
+        self.change("take", |s| {
+            let c = &mut s.project.clips[cur];
+            if take == 0 || take > c.takes.len() {
+                bail!("there are {} takes", c.takes.len());
             }
-        }
-    }
-
-    fn show_take(&mut self, take: usize) {
-        let Some(session) = &self.session else { return };
-        let Some(found) = session.report.lines[self.cur].takes.get(take) else {
-            return;
-        };
-        if !self.sounds.contains_key(&found.file) {
-            let file = found.file.clone();
-            let loaded = load_sound(session, found);
-            let Some(sound) = self.attempt(loaded) else {
-                return;
-            };
-            self.sounds.insert(file, sound);
-        }
-        self.stop();
-        self.shown[self.cur] = Some(take);
+            c.take = Some(take);
+            Ok(())
+        })?;
         self.piece = 0;
+        self.need_sounds();
         self.arrange();
-        if let Some(a) = self.clip().map(Clip::start) {
-            self.head = a;
-        }
+        Ok(())
     }
 
-    fn keep(&mut self, go_on: bool) -> Result<(), String> {
-        let take = self.shown.get(self.cur).copied().flatten();
-        let (Some(take), true) = (take, self.clip().is_some()) else {
+    fn keep(&mut self) -> Result<(), String> {
+        let mark = self.mark.ok_or(text::NO_MARKER)?;
+        if self.recorded().is_none() {
             return Err(text::NO_RECORDING.into());
+        }
+        self.change("", |s| {
+            let m = &mut s.project.markers[mark];
+            m.status = Status::Kept;
+            m.retake_done.clone_from(&m.retake);
+            Ok(())
+        })?;
+        self.go_on();
+        Ok(())
+    }
+
+    // ---- markers ------------------------------------------------------------------
+
+    /// Around the selection, or the chosen clip, or a few seconds from the
+    /// playhead on.
+    fn add_marker(&mut self, name: Option<String>) -> Result<(), String> {
+        let project = self.project().ok_or(text::NOTHING_OPEN)?;
+        let clip = self.clip();
+        let there = match (self.selection, clip) {
+            (Some(range), _) => range,
+            (None, Some(c)) => (c.start(), c.end()),
+            (None, None) => (self.head, self.head + 3.0),
         };
-        self.stale = false;
-        let cur = self.cur;
-        let done = self.session.as_mut().map(|s| s.keep(cur, take));
-        if self.attempt(done.transpose()).is_some() && go_on {
-            self.go_on();
-        }
+        let lane = clip.map_or(self.track, |c| c.lane);
+        let track = project.tracks[lane].name.clone();
+        let own = clip.and_then(|c| project.clips.get(c.of));
+        let own = own.map(|c| c.name.clone());
+        let name = name.map(|n| n.trim().replace(' ', "_")).or(own);
+        let name = name.unwrap_or_else(|| project.free_name(text::MARKER));
+        let new = self.change("", |s| s.project.add_marker(&name, &track, there))?;
+        self.choose_marker(new);
         Ok(())
     }
 
-    /// Without a script there is nothing to choose: whatever is on the track is
-    /// wanted.
-    fn keep_all(&mut self) {
-        if self.led() {
-            return;
+    /// `carry`: what is under it goes along.
+    pub fn place_marker(
+        &mut self,
+        key: &str,
+        marker: usize,
+        (a, b): (f64, f64),
+        carry: bool,
+    ) -> Result<(), String> {
+        let a = a.max(0.0);
+        if b - a < SHORTEST {
+            return Err(text::NOTHING_LEFT.into());
         }
-        for (slot, take) in self.shown.clone().into_iter().enumerate() {
-            let waits = |s: &Session| s.report.lines[slot].status == Status::Waiting;
-            if let (Some(take), Some(s)) = (take, self.session.as_mut())
-                && waits(s)
-            {
-                let done = s.keep(slot, take);
-                self.attempt(done);
+        self.change(key, |s| {
+            s.project.place_marker(marker, a, b, carry);
+            Ok(())
+        })
+    }
+
+    /// There is something to hear before it is recorded.
+    pub fn has_reference(&self) -> bool {
+        self.references().is_some_and(|r| !r.is_empty())
+    }
+
+    /// The clips on the tracks with references, where the marker is.
+    fn references(&self) -> Option<Vec<usize>> {
+        let (project, m) = (self.project()?, self.marker()?);
+        let on = |c: &&Clip| {
+            project.tracks[c.lane].reference && c.start() < m.end - 0.01 && c.end() > m.start + 0.01
+        };
+        Some(self.clips.iter().filter(on).map(|c| c.of).collect())
+    }
+
+    // ---- tracks ----------------------------------------------------------------
+
+    /// `Some(None)`: the master.
+    fn whose(&self, track: Option<&str>) -> Result<Option<usize>, String> {
+        let project = self.project().ok_or(text::NOTHING_OPEN)?;
+        match track {
+            None => Ok(Some(self.track)),
+            Some(t) if t.eq_ignore_ascii_case(MASTER) => Ok(None),
+            Some(t) => project
+                .track(t)
+                .or_else(|| t.parse::<usize>().ok()?.checked_sub(1))
+                .filter(|i| *i < project.tracks.len())
+                .map(Some)
+                .ok_or_else(|| format!("no track is called “{t}”")),
+        }
+    }
+
+    fn on_track(
+        &mut self,
+        what: &str,
+        track: Option<&str>,
+        how: impl FnOnce(&mut Track),
+    ) -> Result<(), String> {
+        let whose = self.whose(track)?;
+        self.change(&format!("{what} {whose:?}"), |s| {
+            how(match whose {
+                Some(i) => &mut s.project.tracks[i],
+                None => &mut s.project.master,
+            });
+            Ok(())
+        })
+    }
+
+    /// Only a track can be alone, or silent; the master has its volume.
+    fn not_master(&self, track: Option<&str>) -> Result<(), String> {
+        match self.whose(track)? {
+            Some(_) => Ok(()),
+            None => Err(text::NOT_MASTER.into()),
+        }
+    }
+
+    /// A command about effects, for the list that is shown.
+    fn effects(&mut self, command: &Command) -> Option<Result<(), String>> {
+        let (of, track, cur) = (self.rack.clone(), self.track, self.cur);
+        let key = match command {
+            Command::Knob { number, key, .. } => format!("{of:?} {track} {cur:?} {number} {key}"),
+            _ => String::new(),
+        };
+        if !rack::about(command) {
+            return None;
+        }
+        let done = self.change(&key, |s| {
+            let known = s.project.clone();
+            let chain = s
+                .project
+                .chain(&of, track, cur.unwrap_or(usize::MAX))
+                .context(text::NO_CLIP)?;
+            if let Some(Err(e)) = rack::change(command, chain, |name| known.preset(name)) {
+                bail!(e);
             }
+            let whole = s.project.master.effects.iter().find(|e| e.whole());
+            if let Some(e) = whole {
+                bail!(not_on_master(e.kind.label));
+            }
+            Ok(())
+        });
+        let of = self.racked().map_or(0, |r| r.2.len());
+        match command {
+            Command::AddEffect { .. } if done.is_ok() => self.effect = Some(of),
+            // The open one stays open, wherever it is now.
+            Command::MoveEffect { number, to } if done.is_ok() => {
+                self.effect = self.effect.map(|open| match open {
+                    o if o == *number => *to,
+                    o if o > *number && o <= *to => o - 1,
+                    o if o < *number && o >= *to => o + 1,
+                    o => o,
+                });
+            }
+            Command::RemoveEffect { number } if done.is_ok() => {
+                let open = self.effect.filter(|o| o != number);
+                self.effect = open.map(|o| if o > *number { o - 1 } else { o });
+            }
+            _ => self.effect = self.effect.filter(|n| *n <= of),
         }
-    }
-
-    /// After lines were added or taken out.
-    fn lines_moved(&mut self, cur: usize) {
-        if let Some(s) = &self.session {
-            self.cur = cur.min(s.slots.len() - 1);
-        }
-        self.piece = 0;
-        self.stop();
-        self.arrange();
-        if let Some(a) = self.clip().map(Clip::start) {
-            self.head = a;
-        }
-    }
-
-    /// Makes two markers of one, at the playhead.
-    fn marker(&mut self) -> Result<(), String> {
-        let clip = self.clip().ok_or(text::NO_RECORDING)?;
-        let (take, at) = (clip.take, self.head - clip.base);
-        let cur = self.cur;
-        self.put_away();
-        let done = self.session.as_mut().map(|s| s.split(cur, take, at));
-        if let Some(Some(new)) = self.attempt(done.transpose()) {
-            self.shown.insert(new, Some(0));
-            self.lines_moved(new);
-        }
-        Ok(())
+        Some(done)
     }
 
     // ---- the microphone ----------------------------------------------------------
@@ -1028,16 +1216,12 @@ impl Studio {
         if cfg!(test) {
             return;
         }
-        self.mic = Input::open(self.prefs.mic.as_deref()).map_err(|e| format!("{e:#}"));
-        if let (Ok(mic), Some(s)) = (&self.mic, &mut self.session) {
-            s.report.microphone = mic.device_name.clone();
-        }
+        self.mic = Input::open(self.prefs.mic.as_deref()).map_err(said);
     }
 
     /// The Player is in front: nothing plays here, and the microphone's light
     /// goes off.
     pub fn rest(&mut self) {
-        self.put_away();
         self.stop();
         self.mic = Err(String::new());
     }
@@ -1075,6 +1259,22 @@ impl Studio {
         self.live.extend(self.rest[..whole].chunks(step).map(edges));
         self.rest.drain(..whole);
         self.level = peak.max(self.level * 0.88);
+        // While the others play: which moment of them the first sample was
+        // said to. What is heard left the program a little before, and what
+        // was said gets here a little after.
+        if let (
+            Phase::Recording {
+                along: Some(first), ..
+            },
+            Some(e),
+            Some(s),
+        ) = (&mut self.phase, &self.engine, &self.session)
+            && e.is_playing()
+        {
+            let taken = (self.buffer.len() / channels.max(1)) as f64 / f64::from(rate);
+            let heard = e.playhead() as f64 / self::rate(s) - e.shared.late_secs();
+            first.push(heard - mic.late_secs() - taken);
+        }
         if mic.failed() {
             // What was said so far is kept.
             if self.recording() {
@@ -1083,6 +1283,35 @@ impl Studio {
             self.phase = Phase::Idle;
             self.mic = Err(text::MIC_GONE.into());
         }
+    }
+
+    /// Where a recording asked for now goes.
+    fn room_for(&self, again: bool) -> Option<Room> {
+        let project = self.project()?;
+        if let Some((mark, m)) = self.mark.zip(self.marker()) {
+            let of = project.clip_of(mark);
+            if of.is_none() || m.is_line() || again {
+                return Some(Room {
+                    marker: Some(mark),
+                    of,
+                    lane: project.track(&m.track).unwrap_or(0),
+                    at: of.map_or(m.start, |c| project.clips[c].start),
+                    long: m.end - m.start,
+                });
+            }
+        }
+        // At the playhead; over another clip of the track, after it.
+        let mut at = self.head;
+        while let Some(c) = self.under(at, self.track) {
+            at = c.end() + GAP;
+        }
+        Some(Room {
+            marker: None,
+            of: None,
+            lane: self.track,
+            at,
+            long: 2.0,
+        })
     }
 
     fn record(&mut self, again: bool) -> Result<(), String> {
@@ -1100,9 +1329,6 @@ impl Studio {
             Phase::Testing(_) => return Ok(()),
             Phase::Idle => {}
         }
-        if self.session.is_none() {
-            return Err(text::NOTHING_OPEN.into());
-        }
         if self.mic.is_err() {
             self.open_mic();
         }
@@ -1111,44 +1337,45 @@ impl Studio {
             self.error = Some(e.clone());
             return Err(e);
         }
-        self.put_away();
         self.stop();
         self.error = None;
         self.selection = None;
-        // Without a script every recording is a marker of its own.
-        if !self.led() && !again && self.take().is_some() {
-            let cur = self.cur;
-            let done = self
-                .session
-                .as_mut()
-                .map(|s| s.insert(Some(cur), "line", text::NEW_LINE));
-            let Some(Some(new)) = self.attempt(done.transpose()) else {
-                return Ok(());
-            };
-            self.shown.insert(new, None);
-            self.cur = new;
-        }
-        if self.prefs.reference_first && self.reference(true)? {
+        self.room = self.room_for(again);
+        let line = self.room.is_some_and(|r| r.marker.is_some());
+        if line && self.prefs.reference_first && self.reference(true)? {
             return Ok(());
         }
         self.begin(true);
         Ok(())
     }
 
-    /// Plays the reference of the line. `false`: it has none.
+    /// Plays what the marker is to sound like. `false`: there is nothing.
     fn reference(&mut self, record: bool) -> Result<bool, String> {
-        let Some(path) = self.slot().and_then(|s| s.reference.clone()) else {
+        let these = self.references().unwrap_or_default();
+        let Some(project) = self.project().filter(|_| !these.is_empty()) else {
             return Ok(false);
         };
-        if !path.is_file() {
-            self.say(format!("{}: {}", text::NO_REFERENCE, path.display()));
-            return Ok(false);
+        let ready = |i: usize| {
+            let made = |dry| self.made.get(&(project.clips[i].name.clone(), dry));
+            let there = these.contains(&i).then(|| made(false).or(made(true)));
+            there.flatten().map(|m| m.1.clone())
+        };
+        let how = Heard {
+            tracks: Some((0..project.tracks.len()).collect()),
+            dry: false,
+            faders: true,
+            master: false,
+        };
+        let program = Program::new(project, ready, &how);
+        let starts = these.iter().map(|i| project.clips[*i].start);
+        let from = starts.fold(f64::INFINITY, f64::min);
+        let (to, rate) = (program.rung_secs(), project.sample_rate);
+        if to <= from {
+            return Err(text::PREPARING.into());
         }
+        let made = Engine::new(sound(program.render(from, to), rate));
         self.stop();
-        let made = decode_file(&path, &|_| {}).and_then(Engine::new);
-        let Some(engine) = self.attempt(made) else {
-            return Ok(false);
-        };
+        let engine = made.map_err(said)?;
         engine.shared.set_gain(self.gain());
         engine.play();
         self.phase = Phase::Reference {
@@ -1167,8 +1394,9 @@ impl Studio {
     /// Starts taking. `lead`: with the instant before, unless the speakers were
     /// playing in it.
     fn begin(&mut self, lead: bool) {
+        let along = self.others_play();
         self.buffer = std::mem::take(&mut self.lead);
-        if !lead {
+        if !lead || along {
             self.buffer.clear();
         }
         self.live.clear();
@@ -1176,12 +1404,43 @@ impl Studio {
         self.phase = Phase::Recording {
             since: Instant::now(),
             stop_at: None,
+            along: along.then(Vec::new),
         };
         self.arrange();
         if let Some(r) = self.room {
             self.head = r.at;
             self.show((r.at - 0.3).max(0.0), r.at + r.long + 0.3);
         }
+    }
+
+    /// Plays the other clips while one is recorded, when there is something to
+    /// hear. Not with a script: there the next line would be heard.
+    fn others_play(&mut self) -> bool {
+        let (Some(room), Some(project)) = (self.room, self.project()) else {
+            return false;
+        };
+        let mut others = project.clone();
+        if let Some(of) = room.of {
+            others.clips[of].mute = true;
+        }
+        let later =
+            |c: &Clip| c.end() > room.at && !others.clips[c.of].mute && !others.tracks[c.lane].mute;
+        let any = self.clips.iter().any(later);
+        if !any || project.ripple || !self.prefs.hear_others {
+            return false;
+        }
+        self.put(&others);
+        if let Err(e) = self.ready_engine() {
+            self.error = Some(said(e));
+            return false;
+        }
+        let rate = self.session.as_ref().map_or(RATE, rate);
+        if let Some(e) = &self.engine {
+            e.shared.set_loop(None);
+            e.seek((room.at * rate) as u64);
+            e.play();
+        }
+        true
     }
 
     /// The channel the person chose, or the one the voice is in.
@@ -1197,38 +1456,70 @@ impl Studio {
     }
 
     fn finish(&mut self) {
-        self.phase = Phase::Idle;
-        if let Some((samples, rate)) = self.heard() {
-            self.take_in(samples, rate);
+        let was = std::mem::replace(&mut self.phase, Phase::Idle);
+        let Phase::Recording { along, .. } = was else {
+            return;
+        };
+        if let Some(e) = &self.engine {
+            e.pause();
+        }
+        // They are heard with this one again.
+        self.stir = true;
+        let first = along.and_then(|mut all| {
+            // Each was reckoned between two blocks of sound: the middle one is
+            // the nearest.
+            all.sort_by(f64::total_cmp);
+            all.get(all.len() / 2).copied()
+        });
+        if let Some((samples, rate)) = self.heard()
+            && let Err(e) = self.take_in(samples, rate, first)
+        {
+            self.error = Some(e);
         }
     }
 
-    /// A new take of the current line: cut around the voice, on the track.
-    fn take_in(&mut self, samples: Vec<f32>, rate: u32) {
+    /// A new take, cut around the voice, on the track. `first`: where its
+    /// first sample goes, when it was said to other tracks.
+    fn take_in(&mut self, samples: Vec<f32>, hz: u32, first: Option<f64>) -> Result<(), String> {
         self.live.clear();
-        let cur = self.cur;
-        let done = self.session.as_mut().map(|s| {
-            let take = s.add_take(cur, &samples, rate)?;
-            Ok(take.file.clone())
-        });
-        let Some(Some(file)) = self.attempt(done.transpose()) else {
-            self.arrange();
-            return;
+        let Some(room) = self.room.take().or_else(|| self.room_for(false)) else {
+            return Ok(());
         };
-        self.sounds
-            .insert(file, Sound::new(sound(vec![samples], rate)));
-        let n = self
-            .session
-            .as_ref()
-            .map_or(0, |s| s.report.lines[cur].takes.len());
-        self.show_take(n - 1);
+        let (of, file) = self.change("", |s| {
+            let track = s.project.tracks[room.lane].name.clone();
+            let of = match room.of {
+                Some(of) => of,
+                None => s.record(room.marker, &track, room.at)?,
+            };
+            s.add_take(of, &samples, hz)?;
+            let c = &mut s.project.clips[of];
+            let take = c.chosen().context(text::NO_RECORDING)?;
+            let (file, cut) = (take.file.clone(), take.edit().start());
+            if let Some(first) = first {
+                c.start = (first + cut).max(0.0);
+            }
+            let (name, p) = (c.name.clone(), &mut s.project);
+            let there = p.span(of).unwrap_or_default();
+            match room.marker {
+                Some(m) => {
+                    p.fit_marker(m, of);
+                    // Only a line is chosen among its takes.
+                    if !p.markers[m].is_line() {
+                        p.markers[m].status = Status::Kept;
+                    }
+                }
+                None => drop(p.add_marker(&name, &track, there)?),
+            }
+            Ok((of, file))
+        })?;
+        let sound = Sound::new(sound(vec![samples], hz));
+        self.sounds.insert(file, sound);
+        self.choose(of, 0);
         if let Some((a, b)) = self.clip().map(|c| (c.start(), c.end())) {
+            self.head = a;
             self.show((a - 0.2).max(0.0), b + 0.2);
         }
-        // With no script there is nothing to go on to: it is kept as it is.
-        if !self.led() {
-            self.keep(false).ok();
-        }
+        Ok(())
     }
 
     // ---- listening -----------------------------------------------------------------
@@ -1243,8 +1534,8 @@ impl Studio {
     pub fn set_gain(&mut self, db: f32) {
         self.gain_db = db;
         let gain = self.gain();
-        if let Some(m) = &self.mix {
-            m.engine.shared.set_gain(gain);
+        if let Some(e) = &self.engine {
+            e.shared.set_gain(gain);
         }
         if let Phase::Reference { engine, .. } = &self.phase {
             engine.shared.set_gain(gain);
@@ -1253,11 +1544,12 @@ impl Studio {
 
     /// Silence, and the playhead back where it started.
     pub fn stop(&mut self) {
+        self.wanted = None;
         if let Some(p) = self.playing.take() {
             self.head = p.back;
         }
-        if let Some(m) = &self.mix {
-            m.engine.pause();
+        if let Some(e) = &self.engine {
+            e.pause();
         }
         self.test = None;
         if matches!(self.phase, Phase::Reference { .. }) {
@@ -1265,125 +1557,165 @@ impl Studio {
         }
     }
 
-    /// The current marker from the playhead, or the selection; or everything
-    /// from there on.
-    fn play(&mut self, all: bool, dry: bool, cx: &mut Context<Self>) -> Result<(), String> {
-        let chosen: Vec<Clip> = if all {
-            let after = |c: &&Clip| c.end() > self.head + 0.01;
-            let some: Vec<_> = self.clips.iter().filter(after).cloned().collect();
-            if some.is_empty() {
-                self.clips.clone()
-            } else {
-                some
+    /// Makes ready the clips that changed, and gives the mixer what there is.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.stir = false;
+        let Some(s) = &self.session else { return };
+        let dry = self.dry;
+        let clips = &s.project.clips;
+        self.made.retain(|k, _| clips.iter().any(|c| c.name == k.0));
+        let mut missing = Vec::new();
+        for (i, c) in clips.iter().enumerate() {
+            let key = (c.name.clone(), dry);
+            let Some(recipe) = Recipe::of(&s.project, i, dry) else {
+                self.made.remove(&key);
+                continue;
+            };
+            let there = self.made.get(&key).is_some_and(|m| m.0 == recipe);
+            if there || self.making.contains(&key) {
+                continue;
             }
-        } else {
-            self.clip().cloned().into_iter().collect()
-        };
-        let session = self.session.as_ref().ok_or(text::NOTHING_OPEN)?;
-        let (Some(first), Some(last)) = (chosen.first(), chosen.last()) else {
-            return Err(text::NO_RECORDING.into());
-        };
-        let (start, end) = (first.start(), last.end());
-        let inside = |t: f64| t >= start && t < end - 0.01;
-        let (from, until) = match self.selection {
-            Some((a, b)) if !all && b > start && a < end => (a.max(start), Some(b.min(end))),
-            _ if inside(self.head) => (self.head, None),
-            _ => (start, None),
-        };
-        let slots = &session.slots;
-        let key: Key = (
-            chosen
-                .iter()
-                .map(|c| {
-                    let slot = &slots[c.slot];
-                    let preset = slot.preset_name.clone();
-                    (slot.id.clone(), c.take, c.edit.clone(), preset)
-                })
-                .collect(),
-            dry,
-        );
-        if self.mix.as_ref().is_some_and(|m| m.key == key) {
-            // The same sound; the markers may have moved since.
-            if let Some(m) = &mut self.mix {
-                m.parts
-                    .iter_mut()
-                    .zip(&chosen)
-                    .for_each(|(p, c)| p.at = c.start());
+            if let Some(sound) = self.sounds.get(&recipe.file) {
+                missing.push((key, recipe, sound.audio.clone()));
             }
-            self.start(from, until);
-            return Ok(());
         }
-        let work: Vec<_> = chosen
-            .into_iter()
-            .map(|c| {
-                let preset = slots[c.slot].preset.clone().filter(|_| !dry);
-                (c, preset)
-            })
-            .collect();
-        self.touched += 1;
-        let touched = self.touched;
-        let work = cx.background_spawn(async move { mixed(work) });
-        cx.spawn(async move |this, cx| {
-            let made = work.await;
-            this.update(cx, |this, cx| {
-                // Something else was asked for meanwhile.
-                if this.touched != touched || !this.idle() {
-                    return;
-                }
-                let made = made.and_then(|(audio, parts)| {
-                    let rate = f64::from(audio.sample_rate());
-                    Ok((Engine::new(audio)?, rate, parts))
-                });
-                match made {
-                    Ok((engine, rate, parts)) => {
-                        engine.shared.set_gain(this.gain());
-                        this.mix = Some(Mix {
-                            key,
-                            engine,
-                            rate,
-                            parts,
-                        });
-                        this.start(from, until);
+        if !self.recording() {
+            let project = s.project.clone();
+            self.put(&project);
+        }
+        let opened = self.opened;
+        for (key, recipe, audio) in missing {
+            self.making.insert(key.clone());
+            let work = cx.background_spawn(async move {
+                let made = recipe.make(&audio);
+                (recipe, made)
+            });
+            cx.spawn(async move |this, cx| {
+                let (recipe, made) = work.await;
+                this.update(cx, |this, cx| {
+                    this.making.remove(&key);
+                    if this.opened != opened {
+                        return;
                     }
-                    Err(e) => this.error = Some(format!("{e:#}")),
-                }
-                cx.notify();
+                    // Silent, until it is changed: the message says why.
+                    let made = made.unwrap_or_else(|e| {
+                        this.error = Some(format!("{}: {e:#}", key.0));
+                        Vec::new()
+                    });
+                    this.made.insert(key, (recipe, Arc::new(made)));
+                    // It may have changed again meanwhile.
+                    this.stir = true;
+                    if this.making.is_empty() {
+                        this.refresh(cx);
+                        this.start_wanted();
+                    }
+                    cx.notify();
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
+    }
+
+    /// What is to be heard from now on.
+    fn put(&mut self, project: &Project) {
+        let clips = &project.clips;
+        let ready = |i: usize| {
+            let key = (clips[i].name.clone(), self.dry);
+            self.made.get(&key).map(|m| m.1.clone())
+        };
+        let program = Program::new(project, ready, &Heard::all(self.dry));
+        match &self.desk {
+            Some(d) => d.put(program),
+            None => self.desk = Some(Desk::new(program)),
+        }
+    }
+
+    fn ready_engine(&mut self) -> Result<()> {
+        if let (None, Some(desk)) = (&self.engine, &self.desk) {
+            let desk = desk.clone();
+            self.engine = Some(Engine::live(move || desk.source())?);
+        }
+        if let Some(e) = &self.engine {
+            e.shared.set_gain(self.gain());
+        }
         Ok(())
     }
 
-    fn start(&mut self, from: f64, until: Option<f64>) {
-        let looping = self.looping;
-        let Some(m) = &self.mix else { return };
-        let rate = m.rate;
-        let frame = |t: f64| (m.place(t) * rate).max(0.0) as u64;
-        let (Some(first), Some(last)) = (m.parts.first(), m.parts.last()) else {
+    fn play(
+        &mut self,
+        from: f64,
+        until: Option<f64>,
+        dry: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.clips.is_empty() {
+            return Err(text::NO_RECORDING.into());
+        }
+        self.stop();
+        self.dry = dry;
+        self.refresh(cx);
+        self.wanted = Some(Playing { back: from, until });
+        self.start_wanted();
+        Ok(())
+    }
+
+    fn start_wanted(&mut self) {
+        if !self.making.is_empty() || !self.idle() {
             return;
+        }
+        let Some(p) = self.wanted.take() else { return };
+        if let Err(e) = self.ready_engine() {
+            self.error = Some(said(e));
+            return;
+        }
+        let rate = self.session.as_ref().map_or(RATE, rate);
+        let frame = |t: f64| (t * rate).max(0.0) as u64;
+        let end = self.project().map_or(0.0, Project::end);
+        let around = (p.back, p.until.unwrap_or(end));
+        let looped = self.looping && around.1 > around.0;
+        if let Some(e) = &self.engine {
+            let range = looped.then(|| (frame(around.0), frame(around.1)));
+            e.shared.set_loop(range);
+            e.seek(frame(p.back));
+            e.play();
+        }
+        self.head = p.back;
+        self.playing = Some(p);
+    }
+
+    /// The selection, or everything from the playhead on.
+    fn play_on(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let end = self.project().map_or(0.0, Project::end);
+        let (from, until) = match self.selection {
+            Some((a, b)) => (a, Some(b)),
+            None if self.head < end - 0.01 => (self.head, None),
+            None => (0.0, None),
         };
-        let around = match until {
-            Some(b) => (from, b),
-            None => (first.at, last.at + last.long),
-        };
-        m.engine
-            .shared
-            .set_loop(looping.then(|| (frame(around.0), frame(around.1))));
-        m.engine.seek(frame(from));
-        m.engine.play();
-        self.playing = Some(Playing { back: from, until });
-        self.head = from;
+        self.play(from, until, false, cx)
+    }
+
+    /// The clip, from the playhead when it is on it.
+    fn play_clip(&mut self, dry: bool, cx: &mut Context<Self>) -> Result<(), String> {
+        let clip = self.clip().ok_or(text::NO_RECORDING)?;
+        let (a, b) = (clip.start(), clip.end());
+        let on = self.head >= a && self.head < b - 0.01;
+        self.play(if on { self.head } else { a }, Some(b), dry, cx)
     }
 
     /// The playhead follows what is heard, and goes back when it is over.
     fn follow(&mut self) {
-        let (Some(p), Some(m)) = (&self.playing, &self.mix) else {
+        let (Some(e), Some(s)) = (&self.engine, &self.session) else {
             return;
         };
-        let t = m.time(m.engine.playhead() as f64 / m.rate);
+        let (l, r) = e.shared.take_out_peak();
+        for (m, now) in self.meter.iter_mut().zip([l, r]) {
+            *m = now.max(*m * 0.88);
+        }
+        let Some(p) = &self.playing else { return };
+        let t = e.playhead() as f64 / rate(s);
         let over = p.until.is_some_and(|b| t >= b) && !self.looping;
-        if !m.engine.is_playing() || over {
+        if !e.is_playing() || over {
             self.stop();
         } else {
             self.head = t;
@@ -1398,7 +1730,7 @@ impl Studio {
 
     /// Something is heard or recorded: every frame counts.
     pub fn moving(&self) -> bool {
-        !self.idle() || self.is_playing()
+        !self.idle() || self.is_playing() || self.meter.iter().any(|m| *m > 0.001)
     }
 
     /// What goes on by itself. `true`: something moves, and wants to be drawn.
@@ -1407,11 +1739,12 @@ impl Studio {
             return false;
         }
         let level = self.level;
+        self.shut_other();
         self.listen();
         let now = Instant::now();
         let mut next = None;
         match &mut self.phase {
-            Phase::Recording { since, stop_at } => {
+            Phase::Recording { since, stop_at, .. } => {
                 if since.elapsed() > LONGEST || stop_at.is_some_and(|t| now >= t) {
                     self.finish();
                 } else {
@@ -1431,7 +1764,7 @@ impl Studio {
                 self.rest.clear();
                 if let Some((samples, rate)) = self.heard().filter(|h| !h.0.is_empty()) {
                     let made = Engine::new(sound(vec![samples], rate));
-                    if let Some(e) = self.attempt(made) {
+                    if let Ok(e) = made.map_err(|e| self.error = Some(said(e))) {
                         e.shared.set_gain(self.gain());
                         e.play();
                         self.test = Some(e);
@@ -1461,17 +1794,50 @@ impl Studio {
             None => {}
         }
         self.follow();
+        if self.stir {
+            self.refresh(cx);
+        }
+        self.write_down(cx);
         self.watch(cx);
-        let said = self.said.as_ref().is_some_and(|s| s.1.elapsed() > SAID);
-        if said {
+        let old = self.said.as_ref().is_some_and(|s| s.1.elapsed() > SAID);
+        if old {
             self.said = None;
         }
-        said || !self.idle() || self.playing.is_some() || (level - self.level).abs() > 0.002
+        let exporting = self.exporting.as_ref().is_some_and(|e| e.made.is_none());
+        old || exporting || self.moving() || (level - self.level).abs() > 0.002
     }
 
-    /// The spreadsheet leads: when it is saved, the lines follow.
+    /// A moment after the last change, it is on disk.
+    fn write_down(&mut self, cx: &mut Context<Self>) {
+        if self.recording() || self.dirty.is_none_or(|t| t.elapsed() < SETTLED) {
+            return;
+        }
+        match self.save() {
+            Ok(()) => {}
+            // Theirs is taken, and ours is one Undo away.
+            Err(e) if e.is::<Changed>() && self.trouble.is_none() => {
+                self.dirty = None;
+                self.reload(cx);
+            }
+            // Theirs does not work: ours waits until it does.
+            Err(e) if e.is::<Changed>() => self.dirty = Some(Instant::now()),
+            Err(e) => {
+                self.dirty = Some(Instant::now());
+                self.error = Some(said(e));
+            }
+        }
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        if let Some(file) = self.session.as_ref().map(|s| s.file.clone()) {
+            self.load(file, false, cx);
+        }
+    }
+
+    /// The spreadsheet, or the project, was saved by somebody: it is read
+    /// again.
     fn watch(&mut self, cx: &mut Context<Self>) {
-        if self.watched.elapsed() < WATCH || !self.idle() || self.is_playing() {
+        if self.watched.elapsed() < WATCH || !self.idle() || self.dirty.is_some() {
             return;
         }
         self.watched = Instant::now();
@@ -1480,18 +1846,101 @@ impl Studio {
         };
         if self.stamp != Some(now) {
             self.stamp = Some(now);
-            self.put_away();
-            self.load(self.file.clone(), false, cx);
+            self.reload(cx);
         }
+    }
+
+    // ---- export ------------------------------------------------------------------------
+
+    fn export_options(&mut self, words: &[String]) -> Result<(), String> {
+        // Not a change of the sound: Undo leaves it as it is.
+        let s = self.session.as_mut().ok_or(text::NOTHING_OPEN)?;
+        s.project.export = s.project.export.clone().with(words).map_err(said)?;
+        self.dirty = Some(Instant::now());
+        Ok(())
+    }
+
+    fn export(&mut self, words: &[String], cx: &mut Context<Self>) -> Result<(), String> {
+        if self.exporting.as_ref().is_some_and(|e| e.made.is_none()) {
+            return Err(text::EXPORTING_NOW.into());
+        }
+        self.export_options(words)?;
+        let s = self.session.as_ref().ok_or(text::NOTHING_OPEN)?;
+        let (folder, name) = (s.folder().to_path_buf(), s.name());
+        let (project, opened) = (s.project.clone(), self.opened);
+        let progress = Arc::new(Progress::default());
+        self.exporting = Some(Exporting {
+            progress: progress.clone(),
+            made: None,
+        });
+        let work = cx.background_spawn(async move {
+            export::run(&folder, &name, &project, &project.export, &progress)
+        });
+        cx.spawn(async move |this, cx| {
+            let made = work.await.map_err(said);
+            this.update(cx, |this, cx| {
+                if this.opened != opened {
+                    return;
+                }
+                match &made {
+                    Ok(files) => this.say(text::exported(files.len())),
+                    Err(e) if !this.export_open => this.error = Some(e.clone()),
+                    Err(_) => {}
+                }
+                if let Some(e) = &mut this.exporting {
+                    e.made = Some(made);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        Ok(())
+    }
+
+    /// Where the exported files go.
+    pub fn export_folder(&self) -> Option<PathBuf> {
+        let s = self.session.as_ref()?;
+        Some(s.folder().join(&s.project.export.folder))
+    }
+
+    pub fn export_state(&self) -> Option<ExportState> {
+        let e = self.exporting.as_ref()?;
+        let made = e.made.as_ref();
+        Some(ExportState {
+            running: made.is_none(),
+            done: e.progress.done.load(Ordering::Relaxed),
+            of: e.progress.of.load(Ordering::Relaxed),
+            files: made
+                .and_then(|m| m.as_ref().ok())
+                .cloned()
+                .unwrap_or_default(),
+            error: made.and_then(|m| m.as_ref().err()).cloned(),
+        })
     }
 
     // ---- commands ----------------------------------------------------------------------
 
     pub fn run(&mut self, command: Command, cx: &mut Context<Self>) -> Result<(), String> {
+        let done = self.do_it(command, cx);
+        self.shut_other();
+        if self.stir {
+            self.refresh(cx);
+        }
+        cx.notify();
+        done
+    }
+
+    fn do_it(&mut self, command: Command, cx: &mut Context<Self>) -> Result<(), String> {
         use Command::*;
         let free = matches!(
             command,
-            Open { .. } | NewRecording | Close | State | Gain { .. } | Mic { .. }
+            Open { .. }
+                | NewProject { .. }
+                | Close
+                | State
+                | self::Command::Gain { .. }
+                | Mic { .. }
         );
         if self.session.is_none() && !free {
             return Err(text::NOTHING_OPEN.into());
@@ -1504,26 +1953,127 @@ impl Studio {
                 | Pause
                 | State
                 | Escape
-                | Gain { .. }
-                | View { .. }
+                | self::Command::Gain { .. }
+                | self::Command::View { .. }
                 | Zoom { .. }
                 | Fit
         );
         if self.recording() && !calm {
             return Err(text::RECORDING_NOW.into());
         }
+        if let Some(done) = self.effects(&command) {
+            return done;
+        }
         let cur = self.cur;
         match command {
             Open { path } => self.open(path, cx),
-            NewRecording => self.new_project(cx),
+            NewProject { name } => self.new_project(name, cx)?,
             Close => self.close(),
+            Save => self.save().map_err(said)?,
+            Import { path, track, at } => self.import(&path, track.as_deref(), at)?,
+
+            self::Command::Track { which } => {
+                let Some(track) = self.whose(Some(&which))? else {
+                    self.rack = self::Rack::Master;
+                    return Ok(());
+                };
+                self.track = track;
+                if self.rack == self::Rack::Master {
+                    self.rack = self::Rack::Track;
+                }
+            }
+            AddTrack { name } => {
+                self.track = self.change("", |s| {
+                    let name = name.unwrap_or_else(|| s.project.free_track_name());
+                    s.project.add_track(&name)
+                })?;
+                self.rack = self::Rack::Track;
+            }
+            RenameTrack { name } => {
+                let track = self.track;
+                self.change("", |s| s.project.rename_track(track, &name))?;
+            }
+            RemoveTrack => {
+                let track = self.track;
+                self.change("", |s| s.project.remove_track(track))?;
+            }
+            MoveTrack { to } => {
+                let track = self.track;
+                self.change("", |s| {
+                    let tracks = &mut s.project.tracks;
+                    if to == 0 || to > tracks.len() {
+                        bail!("there are {} tracks", tracks.len());
+                    }
+                    let moved = tracks.remove(track);
+                    tracks.insert(to - 1, moved);
+                    Ok(())
+                })?;
+                self.track = to - 1;
+                self.arrange();
+            }
+            Fader { db, track } => {
+                let db = db.clamp(VOLUME.0, VOLUME.1);
+                self.on_track("fader", track.as_deref(), |t| t.volume_db = db)?;
+            }
+            self::Command::Pan { to, track } => {
+                let to = to.clamp(-1.0, 1.0);
+                self.on_track("pan", track.as_deref(), |t| t.pan = to)?;
+            }
+            MuteTrack { on, track } => {
+                self.not_master(track.as_deref())?;
+                self.on_track("mute", track.as_deref(), |t| t.mute = on)?;
+            }
+            Solo { on, track } => {
+                self.not_master(track.as_deref())?;
+                self.on_track("solo", track.as_deref(), |t| t.solo = on)?;
+            }
+            TrackEffects { on, track } => {
+                self.on_track("effects", track.as_deref(), |t| t.effects_on = on)?;
+            }
+            TrackColour { colour, track } => {
+                self.on_track("colour", track.as_deref(), |t| t.colour = hex(colour))?;
+            }
+            self::Command::Rack { of } => {
+                if of != self.rack {
+                    self.effect = None;
+                }
+                self.rack = of;
+            }
+            ShowEffect { number } => {
+                let there = self.racked().map_or(0, |r| r.2.len());
+                if number.is_some_and(|n| n == 0 || n > there) {
+                    return Err(text::effects_there(there));
+                }
+                self.effect = number;
+            }
+            KeepPreset { name } => {
+                let name = name.trim().to_owned();
+                let effects = self.racked().map_or(Vec::new(), |r| r.2.to_vec());
+                if name.is_empty() || effects.is_empty() {
+                    return Err(text::NO_EFFECTS.into());
+                }
+                let (of, track) = (self.rack.clone(), self.track);
+                self.change("", |s| {
+                    s.project.keep_preset(effects::Preset {
+                        name: name.clone(),
+                        effects,
+                        ..effects::Preset::default()
+                    });
+                    if let Some(c) = s.project.chain(&of, track, cur.unwrap_or(usize::MAX)) {
+                        c.preset.clone_from(&name);
+                    }
+                    Ok(())
+                })?;
+            }
+
             Record { again } => self.record(again)?,
             Toggle | Pause if self.recording() => self.record(false)?,
-            Toggle | PlayAll | PlayDry if self.is_playing() => self.stop(),
+            Toggle | PlayClip | PlayDry if self.is_playing() => self.stop(),
             Pause => self.stop(),
-            Toggle | Play => self.play(false, false, cx)?,
-            PlayAll => self.play(true, false, cx)?,
-            PlayDry => self.play(false, true, cx)?,
+            Toggle | Play => self.play_on(cx)?,
+            PlayClip => self.play_clip(false, cx)?,
+            PlayDry => self.play_clip(true, cx)?,
+            Escape if self.export_open => self.export_open = false,
             Escape => {
                 self.selection = None;
                 if !self.recording() {
@@ -1542,51 +2092,79 @@ impl Studio {
                 self.prefs.reference_first = on;
                 self.prefs.save();
             }
-            Keep => self.keep(true)?,
+            HearOthers { on } => {
+                self.prefs.hear_others = on;
+                self.prefs.save();
+            }
+            Keep => self.keep()?,
             Skip => {
-                self.put_away();
-                let done = self.session.as_mut().map(|s| s.skip(cur));
-                if self.attempt(done.transpose()).is_some() {
-                    self.go_on();
-                }
+                let mark = self.mark.filter(|_| self.line());
+                let mark = mark.ok_or(text::NOT_A_LINE)?;
+                self.change("", |s| {
+                    s.project.markers[mark].status = Status::Skipped;
+                    Ok(())
+                })?;
+                self.go_on();
             }
-            Line { which } => {
-                let session = self.session.as_ref().ok_or(text::NOTHING_OPEN)?;
-                let slot = match which.as_str() {
-                    "next" => cur + 1,
-                    "previous" => cur.saturating_sub(1),
-                    id => (session.slots.iter())
-                        .position(|s| {
-                            s.id.eq_ignore_ascii_case(id) || s.file_name().eq_ignore_ascii_case(id)
-                        })
-                        .or_else(|| id.parse::<usize>().ok()?.checked_sub(1))
-                        .filter(|i| *i < session.slots.len())
-                        .ok_or_else(|| format!("no line is called “{id}”"))?,
+            self::Command::Clip { which } => {
+                let project = self.project().ok_or(text::NOTHING_OPEN)?;
+                let of = project.clips.len();
+                let clip = match which.as_str() {
+                    "next" => cur.map_or(0, |c| (c + 1).min(of.saturating_sub(1))),
+                    "previous" => cur.map_or(0, |c| c.saturating_sub(1)),
+                    name => project
+                        .clip(name)
+                        .or_else(|| name.parse::<usize>().ok()?.checked_sub(1))
+                        .filter(|i| *i < of)
+                        .ok_or_else(|| format!("no clip is called “{name}”"))?,
                 };
-                self.go(slot);
+                self.go_clip(clip);
             }
-            Command::Take { number } => {
-                let takes = self
-                    .session
-                    .as_ref()
-                    .map_or(0, |s| s.report.lines[cur].takes.len());
-                if number == 0 || number > takes {
-                    return Err(format!("there are {takes} takes"));
-                }
-                self.put_away();
-                self.show_take(number - 1);
+            self::Command::Marker { which } => {
+                let project = self.project().ok_or(text::NOTHING_OPEN)?;
+                let last = project.markers.len().checked_sub(1);
+                let last = last.ok_or(text::NO_MARKER)?;
+                let marker = match which.as_str() {
+                    "next" => self.mark.map_or(0, |m| (m + 1).min(last)),
+                    "previous" => self.mark.map_or(0, |m| m.saturating_sub(1)),
+                    name => project
+                        .marker(name)
+                        .or_else(|| name.parse::<usize>().ok()?.checked_sub(1))
+                        .filter(|i| *i <= last)
+                        .ok_or_else(|| format!("no marker is called “{name}”"))?,
+                };
+                self.go(marker);
             }
-            Effect { name } => {
-                if !self.free_effects() {
-                    return Err(text::EFFECT_IN_SCRIPT.into());
+            AddMarker { name } => self.add_marker(name)?,
+            RenameMarker { name } => {
+                let mark = self.mark.ok_or(text::NO_MARKER)?;
+                let name = name.trim().replace(' ', "_");
+                self.change("", |s| s.project.rename_marker(mark, &name))?;
+            }
+            PlaceMarker { from, to, carry } => {
+                let mark = self.mark.ok_or(text::NO_MARKER)?;
+                self.place_marker("", mark, (from, to), carry)?;
+            }
+            RemoveMarker => {
+                let mark = self.mark.ok_or(text::NO_MARKER)?;
+                if self.line() {
+                    return Err(text::LINE_STAYS.into());
                 }
-                self.stop();
-                let done = self.session.as_mut().map(|s| s.set_preset(cur, &name));
-                if self.attempt(done.transpose()).is_none() {
-                    return Err(self.error.clone().unwrap_or_default());
+                self.mark = None;
+                self.change("", |s| {
+                    s.project.markers.remove(mark);
+                    Ok(())
+                })?;
+            }
+            ReferenceTrack { on, track } => {
+                self.not_master(track.as_deref())?;
+                self.on_track("reference", track.as_deref(), |t| t.reference = on)?;
+            }
+            self::Command::Take { number } => {
+                if self.sheet().is_none() {
+                    return Err(text::NO_CLIP.into());
                 }
-                let entry = self.session.as_ref().map(|s| &s.report.lines[cur]);
-                self.stale |= entry.is_some_and(|e| e.status == Status::Kept);
+                self.show_take(number)?;
             }
             Mic { name } => {
                 self.prefs.mic = name.filter(|n| !n.is_empty());
@@ -1611,91 +2189,84 @@ impl Studio {
                     self.phase = Phase::Testing(Instant::now());
                 }
             }
-            Command::Tool { name } => self.tool = name,
+            self::Command::Tool { name } => self.tool = name,
             Snap { on } => self.snap = on,
+            Ripple { on } => self.change("ripple", |s| {
+                s.project.ripple = on;
+                Ok(())
+            })?,
             ScriptPanel { on } => self.script_open = on,
             Undo => self.step(true)?,
             Redo => self.step(false)?,
-            Split => {
-                let t = self.head;
-                self.edit(|e, base| {
-                    e.split(t - base);
-                })?;
-            }
+            Split => self.split()?,
             Join => {
                 let piece = self.piece;
                 self.edit(|e, _| e.join(piece))?;
             }
             Cut => self.cut(true)?,
-            Mute => self.cut(false)?,
+            Silence => self.cut(false)?,
             Crop => {
-                let (a, b) = self.selection.ok_or("nothing is selected")?;
-                self.edit(|e, base| e.keep(a - base, b - base))?;
+                let (a, b) = self.selection.ok_or(text::NO_SELECTION)?;
+                self.edit(|e, c| e.keep(c.within(a), c.within(b)))?;
                 self.selection = None;
             }
             Pauses => self.pauses()?,
-            Trim => self.commit(None),
-            Whole => {
-                let long = self.take().map_or(0.0, |t| t.measure.recorded_secs);
-                self.edit(|e, _| *e = Edit::span(0.0, long, 0.0))?;
-            }
+            Trim => self.edit(|e, c| *e = c.sound.measure.cut())?,
+            Whole => self.edit(|e, c| {
+                *e = Edit::span(0.0, c.sound.audio.info.duration_secs(), 0.0);
+            })?,
             Volume { db } => {
                 let piece = self.piece;
-                self.edit(|e, _| {
-                    if let Some(p) = e.pieces.get_mut(piece) {
-                        p.gain_db = db.clamp(MIN_GAIN, MAX_GAIN);
-                    }
-                })?;
-            }
-            Marker => self.marker()?,
-            Rename { name } => {
-                self.put_away();
-                let done = self
-                    .session
-                    .as_mut()
-                    .map(|s| s.rename(cur, &name.trim().replace(' ', "_")));
-                if self.attempt(done.transpose()).is_none() {
-                    return Err(self.error.clone().unwrap_or_default());
+                let clip = self.clip().ok_or(text::NO_RECORDING)?.clone();
+                let mut edit = clip.edit.clone();
+                if let Some(p) = edit.pieces.get_mut(piece) {
+                    p.gain_db = db.clamp(MIN_GAIN, MAX_GAIN);
                 }
+                self.put_edit(&format!("volume {} {piece}", clip.of), &clip, &edit)?;
             }
-            Remove => {
-                self.stale = false;
-                let done = self.session.as_mut().map(|s| s.remove(cur));
-                if self.attempt(done.transpose()).is_some() {
-                    self.shown.remove(cur);
-                    self.lines_moved(cur);
-                }
-            }
-            Export => {
-                self.put_away();
-                self.keep_all();
-                let session = self.session.as_ref().ok_or(text::NOTHING_OPEN)?;
-                let lines = &session.report.lines;
-                let done = lines.iter().filter(|l| l.file.is_some()).count();
-                let not_kept = |l: &&auriscope::session::Entry| {
-                    l.status == Status::Waiting && !l.takes.is_empty()
+            MoveClip { at, track } => {
+                let lane = match track {
+                    None => None,
+                    Some(t) => self.whose(Some(&t))?,
                 };
-                let left = lines.iter().filter(not_kept).count();
-                let folder = self.export_folder();
-                if done == 0 {
-                    return Err(text::NOTHING_KEPT.into());
-                }
-                if let Some(f) = &folder {
-                    cx.reveal_path(f);
-                }
-                self.say(text::exported(done, left));
+                self.move_clip("", cur.ok_or(text::NO_CLIP)?, at, lane)?;
             }
+            MuteClip { on } => self.on_clip(|c| c.mute = on)?,
+            Duplicate => {
+                let cur = self.clip().ok_or(text::NO_RECORDING)?.of;
+                let new = self.change("", |s| Ok(s.project.duplicate(cur)))?;
+                self.choose(new, 0);
+            }
+            Arrange => self.change("", |s| {
+                s.project.arrange();
+                Ok(())
+            })?,
+            Rename { name } => {
+                let cur = cur.ok_or(text::NO_CLIP)?;
+                let name = name.trim().replace(' ', "_");
+                self.change("", |s| s.project.rename_clip(cur, &name))?;
+            }
+            RemoveClip => self.remove()?,
+            ExportPanel { on } => self.export_open = on,
+            ExportOptions { words } => self.export_options(&words)?,
+            Export { words } => self.export(&words, cx)?,
+            StopExport => {
+                if let Some(e) = &self.exporting {
+                    e.progress.stop.store(true, Ordering::Relaxed);
+                }
+            }
+
             Seek { at } => self.seek(at),
             Nudge { by } => self.seek(self.head + by),
             Select { from, to } => self.select(from, to),
             Unselect => self.selection = None,
             Loop { on } => {
                 self.looping = on;
-                if self.is_playing() {
+                if self.playing.is_some() {
                     self.stop();
                 }
             }
-            View { from, to } => {
+            self::Command::View { from, to } => {
                 if to <= from {
                     return Err("the end is before the start".into());
                 }
@@ -1708,11 +2279,53 @@ impl Studio {
                 self.view = self.view.zoomed(by.max(0.001), at, self.total * RATE);
             }
             Fit => self.fit(),
-            Gain { db } => self.set_gain(db),
+            self::Command::Gain { db } => self.set_gain(db),
             State => {}
             _ => return Err(text::ONLY_PLAYER.into()),
         }
-        cx.notify();
+        Ok(())
+    }
+
+    fn on_clip(&mut self, how: impl FnOnce(&mut Sheet)) -> Result<(), String> {
+        let cur = self.cur.ok_or(text::NO_CLIP)?;
+        self.change("", |s| {
+            how(s.project.clips.get_mut(cur).context(text::NO_CLIP)?);
+            Ok(())
+        })
+    }
+
+    /// Along the timeline, and to another track.
+    pub fn move_clip(
+        &mut self,
+        key: &str,
+        clip: usize,
+        at: f64,
+        lane: Option<usize>,
+    ) -> Result<(), String> {
+        self.change(key, |s| {
+            let track = lane.map(|l| s.project.tracks[l].name.clone());
+            let c = s.project.clips.get_mut(clip).context(text::NO_CLIP)?;
+            if c.chosen().is_none() {
+                bail!(text::NO_RECORDING);
+            }
+            c.start = at.max(0.0);
+            c.track = track.unwrap_or(std::mem::take(&mut c.track));
+            Ok(())
+        })?;
+        self.track = lane.unwrap_or(self.track);
+        Ok(())
+    }
+
+    fn import(&mut self, path: &Path, track: Option<&str>, at: Option<f64>) -> Result<(), String> {
+        let lane = self.whose(track)?.ok_or(text::NOT_MASTER)?;
+        let at = at.unwrap_or(self.head).max(0.0);
+        let new = self.change("", |s| {
+            let track = s.project.tracks[lane].name.clone();
+            s.import(path, &track, at)
+        })?;
+        self.need_sounds();
+        self.arrange();
+        self.choose(new, 0);
         Ok(())
     }
 
@@ -1721,37 +2334,23 @@ impl Studio {
         self.selection = (b - a > SHORTEST).then_some((a, b));
     }
 
-    /// Where the finished files go.
-    pub fn export_folder(&self) -> Option<PathBuf> {
-        let s = self.session.as_ref()?;
-        let out = std::path::absolute(&s.script.out).ok()?;
-        Some(match s.script.project {
-            Some(_) => out.join(project::EXPORT),
-            None => out,
-        })
-    }
-
     pub fn state(&self) -> Option<StudioState> {
         let s = self.session.as_ref()?;
-        let line = |(i, (slot, e)): (usize, (&Slot, &auriscope::session::Entry))| {
-            let clip = self.clips.iter().find(|c| c.slot == i);
-            let take = self.shown[i].and_then(|t| e.takes.get(t));
-            LineState {
-                file: slot.id.clone(),
-                text: slot.text.clone(),
-                status: e.status,
-                takes: e.takes.len(),
-                take: self.shown[i].map(|t| t + 1),
-                marker: clip.map(|c| (c.start(), c.end())),
-                voice_secs: take.map(|t| t.measure.voice_secs),
-                problems: take.map_or(Vec::new(), |t| t.measure.problems.clone()),
-                exported: e.file.as_ref().map(|f| s.script.out.join(f)),
-            }
+        let p = &s.project;
+        let (markers, clips) = p.report();
+        let marker = |(i, marker): (usize, _)| MarkerState {
+            marker,
+            voice_secs: self.measure(i).map(|m| m.voice_secs),
+            problems: self.problems(i),
         };
         Some(StudioState {
-            project: self.file.clone(),
-            script: s.script.sheet.clone(),
-            line: s.slots[self.cur].id.clone(),
+            project: s.file.clone(),
+            script: s.sheet.clone(),
+            saved: self.dirty.is_none(),
+            marker: self.marker().map(|m| m.file.clone()),
+            clip: self.sheet().map(|c| c.name.clone()),
+            track: self.track_now().map_or(String::new(), |t| t.name.clone()),
+            rack: self.rack.clone(),
             phase: match self.phase {
                 Phase::Idle if self.is_playing() => "playing",
                 Phase::Idle => "idle",
@@ -1760,43 +2359,31 @@ impl Studio {
                 Phase::Testing(_) => "testing",
             },
             at: self.head,
+            end: p.end(),
             selection: self.selection,
             view: (self.view.start / RATE, self.view.end / RATE),
             looping: self.looping,
+            ripple: p.ripple,
             reference_first: self.prefs.reference_first,
+            hear_others: self.prefs.hear_others,
             microphone: self.mic.as_ref().ok().map(|m| m.device_name.clone()),
-            complete: s.report.complete,
+            complete: p.complete(),
             busy: self.busy.map(Into::into),
             error: self.error.clone().or(self.trouble.clone()),
-            lines: s
-                .slots
-                .iter()
-                .zip(&s.report.lines)
-                .enumerate()
-                .map(line)
-                .collect(),
+            master: p.master.clone(),
+            tracks: p.tracks.clone(),
+            presets: p.presets.iter().map(|p| p.name.clone()).collect(),
+            markers: markers.into_iter().enumerate().map(marker).collect(),
+            clips,
+            export_options: p.export.clone(),
+            export: self.export_state(),
         })
     }
 }
 
-impl Mix {
-    /// Where a time of the track is in the sound.
-    fn place(&self, t: f64) -> f64 {
-        let i = self.parts.partition_point(|p| p.at <= t).saturating_sub(1);
-        let p = &self.parts[i];
-        p.from + (t - p.at).clamp(0.0, p.long) * p.times
-    }
-
-    /// And the other way round.
-    fn time(&self, s: f64) -> f64 {
-        let i = self
-            .parts
-            .partition_point(|p| p.from <= s)
-            .saturating_sub(1);
-        let p = &self.parts[i];
-        let into = (s - p.from) / p.times;
-        p.at + into.clamp(0.0, p.long)
-    }
+/// Frames in a second of what is heard.
+fn rate(s: &Session) -> f64 {
+    f64::from(s.project.sample_rate)
 }
 
 fn edges(c: &[f32]) -> (f32, f32) {
@@ -1804,9 +2391,13 @@ fn edges(c: &[f32]) -> (f32, f32) {
         .fold((0.0f32, 0.0f32), |(a, b), s| (a.min(*s), b.max(*s)))
 }
 
-fn stamp(session: &Session) -> Option<SystemTime> {
-    let sheet = session.script.sheet.as_ref()?;
-    std::fs::metadata(sheet).ok()?.modified().ok()
+/// When the project and its spreadsheet were saved.
+fn stamp(session: &Session) -> Option<(SystemTime, Option<SystemTime>)> {
+    let saved = |p: &Path| std::fs::metadata(p).ok()?.modified().ok();
+    Some((
+        saved(&session.file)?,
+        session.sheet.as_deref().and_then(saved),
+    ))
 }
 
 #[cfg(test)]
@@ -1835,71 +2426,118 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Studio::new();
         let path = dir.join("lines.csv");
-        let (file, session, sounds) = if sheet.is_empty() {
+        let (session, sounds) = if sheet.is_empty() {
             let made = project::create(&dir, "Free", Start::Empty).unwrap();
             load(&made, &dir).unwrap()
         } else {
             std::fs::write(&path, sheet).unwrap();
             load(&path, &dir).unwrap()
         };
-        s.shown = first_shown(&session);
-        (s.file, s.session, s.sounds) = (file, Some(session), sounds);
+        (s.session, s.sounds) = (Some(session), sounds);
         s.arrange();
+        if s.has_script() {
+            s.go(0);
+        }
         (dir, s)
     }
 
     #[test]
-    fn a_recording_becomes_a_marker_as_long_as_the_voice() {
+    fn lines_are_recorded_one_after_the_other() {
         let (dir, mut s) = studio(
             "track",
             "File,Text,Min seconds,Max seconds\na,One,0.5,2\nb,Two,,\nc,Three,,\n",
         );
         assert!(s.clips.is_empty());
         assert_eq!(s.room.unwrap().long, 2.0, "room for the longest");
-        s.take_in(voice(3.0), HZ);
-        let c = s.clip().unwrap();
+        s.take_in(voice(3.0), HZ, None).unwrap();
+        let long = |s: &Studio, i: usize| s.clips[i].end() - s.clips[i].start();
         // Two seconds of voice, and the air around it.
-        assert!((c.end() - c.start() - 2.18).abs() < 0.05);
-        assert!((c.start() - GAP).abs() < 1e-9);
-        s.keep(true).unwrap();
-        assert_eq!(s.cur, 1);
-        s.take_in(voice(2.0), HZ);
-        assert!((s.clips[1].start() - s.clips[0].end() - GAP).abs() < 1e-9);
+        assert!((long(&s, 0) - 2.18).abs() < 0.05);
+        assert_eq!(s.clips[0].start(), 0.0);
+        s.keep().unwrap();
+        assert_eq!(s.mark, Some(1));
+        s.take_in(voice(2.0), HZ, None).unwrap();
+        assert!((s.clips[1].start() - s.clips[0].end() - GAP).abs() < 1e-6);
 
         // Doing the first again, longer, moves the second along.
-        let was = s.clips[1].start();
         s.go(0);
-        s.take_in(voice(5.0), HZ);
-        assert!((s.clips[1].start() - was - 2.0).abs() < 0.05);
-        assert_eq!(s.shown, [Some(1), Some(0), None]);
+        s.take_in(voice(5.0), HZ, None).unwrap();
+        assert!((s.clips[1].start() - s.clips[0].end() - GAP).abs() < 1e-6);
+        assert_eq!(s.sheet().unwrap().take, Some(2));
 
-        // An edge that is cut, undone and done again.
-        let long = |s: &Studio| s.clip().unwrap().end() - s.clip().unwrap().start();
-        let before = long(&s);
-        let mut e = s.clip().unwrap().edit.clone();
-        e.pieces[0].to -= 1.0;
-        s.commit(Some(e));
-        assert!((long(&s) - before + 1.0).abs() < 1e-6);
+        // An edge that is pulled, back and forth, is one change.
+        let (was, before) = (s.clip().unwrap().clone(), long(&s, 0));
+        for by in [2.0, 0.5, 1.0] {
+            let mut e = was.edit.clone();
+            e.pieces[0].to -= by;
+            s.put_edit("pull 1", &was, &e).unwrap();
+            assert!((long(&s, 0) - before + by).abs() < 1e-6);
+        }
         s.step(true).unwrap();
-        assert!((long(&s) - before).abs() < 1e-6);
+        assert!((long(&s, 0) - before).abs() < 1e-6);
         s.step(false).unwrap();
-        assert!((long(&s) - before + 1.0).abs() < 1e-6);
+        assert!((long(&s, 0) - before + 1.0).abs() < 1e-6);
         assert!(s.step(false).is_err());
+        // Before the second take there was the first.
+        s.step(true).unwrap();
+        s.step(true).unwrap();
+        assert!((long(&s, 0) - 2.18).abs() < 0.05);
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn without_a_script_a_marker_is_cut_in_two() {
+    fn without_a_script_clips_are_free() {
         let (dir, mut s) = studio("free", "");
-        assert!(!s.led());
-        s.take_in(voice(4.0), HZ);
-        let status = |s: &Studio, i: usize| s.session.as_ref().unwrap().report.lines[i].status;
-        assert_eq!(status(&s, 0), Status::Kept, "kept by itself");
-        s.head = s.clip().unwrap().start() + 1.0;
-        s.marker().unwrap();
-        assert_eq!((s.clips.len(), s.cur), (2, 1));
-        assert!((s.clips[0].end() - s.clips[0].start() - 1.0).abs() < 1e-6);
-        assert_eq!(status(&s, 1), Status::Kept);
+        s.take_in(voice(4.0), HZ, None).unwrap();
+        let mine = s.marker().unwrap();
+        assert_eq!((&*mine.file, mine.status), ("rec_1.wav", Status::Kept));
+        s.head = 1.0;
+        s.split().unwrap();
+        assert_eq!((s.clips.len(), s.cur), (2, Some(1)));
+        assert!((s.clips[0].end() - 1.0).abs() < 1e-6);
+        assert!((s.clips[1].start() - 1.0).abs() < 1e-6);
+        // Over a clip, a recording goes after it; to others, where it was said.
+        s.head = 0.5;
+        assert!(s.room_for(false).unwrap().at > s.clips[1].end());
+        let two = s.change("", |s| s.project.add_track("Two")).unwrap();
+        s.track = two;
+        s.take_in(voice(3.0), HZ, Some(2.0)).unwrap();
+        let c = s.clip().unwrap();
+        assert!((c.start() - 2.44).abs() < 0.05 && c.lane == 1);
+        s.move_clip("", s.cur.unwrap(), 0.0, Some(0)).unwrap();
+        assert_eq!(s.marker().unwrap().start, 0.0, "its marker goes along");
+        assert_eq!(s.clip().unwrap().lane, 0);
+        // The one chosen goes, and nothing else.
+        s.cut(true).unwrap();
+        assert_eq!(s.clips.len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn effects_go_where_they_are_asked_and_a_knob_is_one_change() {
+        let (dir, mut s) = studio("rack", "File,Text\nORC/a,One\n");
+        let mut run = |c: Command| s.effects(&c).unwrap();
+        let add = |kind: &str| Command::AddEffect { kind: kind.into() };
+        run(add("reverb")).unwrap();
+        for value in [1.0, 2.0, 3.0] {
+            let key = "tail_secs".into();
+            run(Command::Knob {
+                number: 1,
+                key,
+                value,
+            })
+            .unwrap();
+        }
+        let tail = |s: &Studio| s.project().unwrap().tracks[0].effects[0].get("tail_secs");
+        assert_eq!(tail(&s), 3.0);
+        assert_eq!(s.past.len(), 2);
+        s.step(true).unwrap();
+        assert!(tail(&s) != 3.0);
+        s.rack = Rack::Master;
+        assert!(s.effects(&add("normalize")).unwrap().is_err());
+        assert!(s.project().unwrap().master.effects.is_empty());
+        s.effects(&add("eq")).unwrap().unwrap();
+        assert!(s.effects(&Command::Play).is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1923,20 +2561,5 @@ mod tests {
             pulled(&e, 1, Grip::FadeOut, 0.0, 6.0).pieces[1].fade_out,
             2.0
         );
-    }
-
-    #[test]
-    fn what_is_heard_and_the_track_agree_on_the_time() {
-        let (dir, mut s) = studio("time", "File,Text\na,One\nb,Two\n");
-        s.take_in(voice(2.0), HZ);
-        s.go(1);
-        s.take_in(voice(3.0), HZ);
-        let clips: Vec<_> = s.clips.iter().cloned().map(|c| (c, None)).collect();
-        let (audio, parts) = mixed(clips).unwrap();
-        assert_eq!(parts.len(), 2);
-        let ends = s.clips[1].end() - s.clips[0].start();
-        assert!((audio.info.duration_secs() - ends).abs() < 0.01);
-        assert!((parts[1].from - (parts[1].at - parts[0].at)).abs() < 1e-6);
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

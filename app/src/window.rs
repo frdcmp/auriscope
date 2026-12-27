@@ -5,7 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use auriscope::effects::BandKind;
+use auriscope::effects::{BandKind, Effect};
+use auriscope::project::GAP;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
@@ -23,15 +24,16 @@ use gpui_kit::{
 };
 
 use crate::control::{Command, Part, Rgb, Tool};
-use crate::model::{Player, Slide, is_cut, knobs};
+use crate::model::{Player, Slide};
 use crate::prefs::Prefs;
+use crate::rack::{is_cut, knobs};
 use crate::side::{self, TABS};
-use crate::stage::{Pull, Rename};
-use crate::studio::Studio;
+use crate::stage::{Pull, Typing};
+use crate::studio::{self, Studio};
 use crate::suite::Suite;
 use crate::update::{self, Release};
 use crate::views::{self, Lane};
-use crate::{text, theme};
+use crate::{mixdown, text, theme, track};
 
 actions!(
     auriscope,
@@ -51,8 +53,13 @@ actions!(
         KeepKey,
         SkipKey,
         DryKey,
-        AllKey,
-        MarkerKey,
+        ClipKey,
+        SilentKey,
+        MarkKey,
+        SplitHere,
+        AgainKey,
+        ExportKey,
+        SaveKey,
         ReferenceKey,
         MoveKey,
         SelectKey,
@@ -60,7 +67,7 @@ actions!(
         UndoKey,
         RedoKey,
         CutKey,
-        MuteKey,
+        HoleKey,
         PreviousLine,
         NextLine
     ]
@@ -94,15 +101,20 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", KeepKey, c),
         KeyBinding::new("n", SkipKey, c),
         KeyBinding::new("o", DryKey, c),
-        KeyBinding::new("shift-space", AllKey, c),
-        KeyBinding::new("m", MarkerKey, c),
+        KeyBinding::new("shift-space", ClipKey, c),
+        KeyBinding::new("m", MarkKey, c),
+        KeyBinding::new("shift-m", SilentKey, c),
+        KeyBinding::new("s", SplitHere, c),
+        KeyBinding::new(main!("d"), AgainKey, c),
+        KeyBinding::new(main!("e"), ExportKey, c),
+        KeyBinding::new(main!("s"), SaveKey, c),
         KeyBinding::new("p", ReferenceKey, c),
         KeyBinding::new("1", MoveKey, c),
         KeyBinding::new("2", SelectKey, c),
         KeyBinding::new("3", SplitKey, c),
         KeyBinding::new("delete", CutKey, c),
         KeyBinding::new("backspace", CutKey, c),
-        KeyBinding::new("shift-delete", MuteKey, c),
+        KeyBinding::new("shift-delete", HoleKey, c),
         KeyBinding::new("up", PreviousLine, c),
         KeyBinding::new("down", NextLine, c),
         KeyBinding::new(main!("o"), OpenFile, c),
@@ -142,6 +154,11 @@ pub enum Held {
     /// Of the effect with this number.
     Effect(usize, String),
     View(Slide),
+    /// Of a track, or of the master.
+    Fader(String),
+    Pan(String),
+    /// A word of the export's options.
+    Export(&'static str),
 }
 
 pub struct Shell {
@@ -153,10 +170,12 @@ pub struct Shell {
     /// On the Studio's track.
     pub track: Lane,
     pub pull: Option<Pull>,
+    /// How many there were: each is one change.
+    pub pulls: usize,
     pub list: UniformListScrollHandle,
     /// The line the list was last scrolled to.
     pub listed: usize,
-    pub rename: Option<Rename>,
+    pub typing: Option<Typing>,
     /// The band that is chosen, with its equaliser: both from 1.
     pub band: (usize, usize),
     /// Quiet, medium and loud of the person's palette, and the waveform.
@@ -213,8 +232,8 @@ impl Shell {
                 cx.notify();
             }),
             cx.observe_in(&studio, window, |this, studio, window, cx| {
-                let cur = studio.read(cx).cur;
-                if this.listed != cur {
+                let cur = studio.read(cx).mark;
+                if let Some(cur) = cur.filter(|c| *c != this.listed) {
                     this.listed = cur;
                     this.list.scroll_to_item(cur, ScrollStrategy::Center);
                 }
@@ -244,9 +263,10 @@ impl Shell {
             volume,
             track: Default::default(),
             pull: None,
+            pulls: 0,
             list: Default::default(),
             listed: 0,
-            rename: None,
+            typing: None,
             band: (0, 1),
             colours,
             newer: None,
@@ -365,24 +385,51 @@ impl Shell {
     fn turn(&self, held: &Held, lane: &Lane, at: Pixels, cx: &mut Context<Self>) {
         let b = lane.get();
         let place = f64::from(f32::from(at - b.origin.x) / f32::from(b.size.width).max(1.0));
-        let p = self.player.read(cx);
         let command = match held {
             Held::View(slide) => {
-                let value = slide.knob(&p.drawing).at(place);
-                Some(slide.command(value, &p.drawing))
+                let drawing = &self.player.read(cx).drawing;
+                let value = slide.knob(drawing).at(place);
+                Some(slide.command(value, drawing))
             }
             Held::Effect(number, key) => {
-                let effect = p.preset.effects.get(number - 1);
-                let all = effect.map(knobs).unwrap_or_default();
+                let all = self.effect(*number, cx).map(|e| knobs(&e));
+                let all = all.unwrap_or_default();
                 all.iter().find(|k| k.key == *key).map(|k| Command::Knob {
                     number: *number,
                     key: key.clone(),
                     value: k.at(place),
                 })
             }
+            Held::Fader(track) => Some(Command::Fader {
+                // Near nothing it stops on nothing.
+                db: match crate::stage::fader(0.0).at(place) as f32 {
+                    db if db.abs() < 0.6 => 0.0,
+                    db => (db * 10.0).round() / 10.0,
+                },
+                track: Some(track.clone()),
+            }),
+            Held::Pan(track) => Some(Command::Pan {
+                to: match crate::stage::pan(0.0).at(place) as f32 {
+                    to if to.abs() < 0.04 => 0.0,
+                    to => (to * 100.0).round() / 100.0,
+                },
+                track: Some(track.clone()),
+            }),
+            Held::Export(word) => Some(Command::ExportOptions {
+                words: vec![mixdown::slid_to(word, place)],
+            }),
         };
         if let Some(command) = command {
             self.run(command, cx);
+        }
+    }
+
+    /// An effect of the list that is in front: the Player's, or the Studio's.
+    pub fn effect(&self, number: usize, cx: &App) -> Option<Effect> {
+        let i = number.checked_sub(1)?;
+        match self.suite.part(cx) {
+            Part::Player => self.player.read(cx).preset.effects.get(i).cloned(),
+            Part::Studio => self.studio.read(cx).racked()?.2.get(i).cloned(),
         }
     }
 
@@ -399,8 +446,8 @@ impl Shell {
     ) {
         let at = (f32::from(e.position.x), f32::from(e.position.y));
         let bands = |cx: &App| {
-            let effect = self.player.read(cx).preset.effects.get(number - 1);
-            effect.map(|e| e.bands.clone()).unwrap_or_default()
+            let effect = self.effect(number, cx);
+            effect.map(|e| e.bands).unwrap_or_default()
         };
         let mut hit = views::eq_hit(&bands(cx), lane.get(), at);
         if hit.is_none() && e.click_count == 2 {
@@ -423,9 +470,8 @@ impl Shell {
             key: format!("{band}.{key}"),
             value,
         };
-        let effects = &self.player.read(cx).preset.effects;
-        let found = effects.get(number - 1).and_then(|e| e.bands.get(band - 1));
-        let Some(cut) = found.map(|b| is_cut(b.kind)) else {
+        let bands = self.effect(number, cx).map_or(Vec::new(), |e| e.bands);
+        let Some(cut) = bands.get(band - 1).map(|b| is_cut(b.kind)) else {
             return;
         };
         self.run(turn("hz", hz), cx);
@@ -444,9 +490,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         let at = (f32::from(e.position.x), f32::from(e.position.y));
-        let effects = &self.player.read(cx).preset.effects;
-        let bands = effects.get(number - 1).map_or(&[][..], |e| &e.bands);
-        let Some((i, _)) = views::eq_hit(bands, lane.get(), at) else {
+        let bands = self.effect(number, cx).map_or(Vec::new(), |e| e.bands);
+        let Some((i, _)) = views::eq_hit(&bands, lane.get(), at) else {
             return false;
         };
         let by = f64::from(f32::from(e.delta.pixel_delta(px(40.0)).y));
@@ -554,6 +599,97 @@ impl Shell {
         let up = 1.0 - (f32::from(at.y - b.origin.y) % tall) / tall;
         let hz = views::place_hz(up, p.rate() as f32 / 2.0, p.drawing.look.log);
         Some(format!("{time}   {hz:.0} Hz"))
+    }
+
+    /// Sounds let go over the tracks go where they were let go.
+    fn dropped(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let s = self.studio.read(cx);
+        let onto = self.suite.part(cx) == Part::Studio && s.session.is_some();
+        if !onto || paths.iter().any(|p| studio::opens(p)) {
+            if let Some(path) = paths.into_iter().next() {
+                self.run(Command::Open { path }, cx);
+            }
+            return;
+        }
+        let b = self.track.get();
+        let at = self.hover.filter(|at| b.contains(at));
+        let lane = at.and_then(|at| track::lane_at(s, b, at.y));
+        let t = at.map_or(s.head, |at| track::time_at(s.view, b, at.x));
+        self.import(paths, lane, t, cx);
+    }
+
+    /// One after the other, on a track.
+    pub fn import(
+        &mut self,
+        paths: Vec<PathBuf>,
+        lane: Option<usize>,
+        mut at: f64,
+        cx: &mut Context<Self>,
+    ) {
+        let name = |cx: &App| {
+            let s = self.studio.read(cx);
+            let project = s.project()?;
+            Some(project.tracks.get(lane.unwrap_or(s.track))?.name.clone())
+        };
+        let track = name(cx);
+        for path in paths {
+            let (track, from) = (track.clone(), Some(at));
+            self.run(
+                Command::Import {
+                    path,
+                    track,
+                    at: from,
+                },
+                cx,
+            );
+            let end = self.studio.read(cx).clip().map(|c| c.end());
+            at = end.map_or(at, |e| e + GAP);
+        }
+    }
+
+    pub fn ask_sounds(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| match paths.await {
+            Ok(Ok(Some(paths))) => {
+                this.update(cx, |this, cx| {
+                    let at = this.studio.read(cx).head;
+                    this.import(paths, None, at, cx);
+                })
+                .ok();
+            }
+            Ok(Err(e)) => no_dialog(&this, &e, cx),
+            _ => {}
+        })
+        .detach();
+    }
+
+    pub fn ask_folder(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| match paths.await {
+            Ok(Ok(Some(paths))) => {
+                let Some(folder) = paths.into_iter().next() else {
+                    return;
+                };
+                let words = vec![format!("folder={}", folder.display())];
+                this.update(cx, |this, cx| {
+                    this.run(Command::ExportOptions { words }, cx);
+                })
+                .ok();
+            }
+            Ok(Err(e)) => no_dialog(&this, &e, cx),
+            _ => {}
+        })
+        .detach();
     }
 
     // ---- parts ---------------------------------------------------------------
@@ -1088,13 +1224,15 @@ impl Render for Shell {
             Part::Player => (p.looping, p.total() / p.rate()),
             Part::Studio => (s.looping, s.total),
         };
-        // The marker's own start is what one goes back to.
+        // The clip's own start is what one goes back to first.
         let start = match s.clip() {
             Some(c) if studio && s.head > c.start() + 0.01 => c.start(),
             _ => 0.0,
         };
         let by = if studio { 0.1 } else { 1.0 };
-        let line = |which: &str| Command::Line {
+        let silent = !s.track_now().is_some_and(|t| t.mute);
+        let export = !s.export_open;
+        let line = |which: &str| Command::Marker {
             which: which.into(),
         };
         let root = v_flex()
@@ -1124,8 +1262,13 @@ impl Render for Shell {
                 KeepKey => Command::Keep,
                 SkipKey => Command::Skip,
                 DryKey => Command::PlayDry,
-                AllKey => Command::PlayAll,
-                MarkerKey => Command::Marker,
+                ClipKey => Command::PlayClip,
+                SilentKey => Command::MuteTrack { on: silent, track: None },
+                MarkKey => Command::AddMarker { name: None },
+                SplitHere => Command::Split,
+                AgainKey => Command::Duplicate,
+                ExportKey => Command::ExportPanel { on: export },
+                SaveKey => Command::Save,
                 ReferenceKey => Command::Reference,
                 MoveKey => Command::Tool { name: Tool::Move },
                 SelectKey => Command::Tool { name: Tool::Select },
@@ -1133,7 +1276,7 @@ impl Render for Shell {
                 UndoKey => Command::Undo,
                 RedoKey => Command::Redo,
                 CutKey => Command::Cut,
-                MuteKey => Command::Mute,
+                HoleKey => Command::Silence,
                 PreviousLine => line("previous"),
                 NextLine => line("next"),
             )
@@ -1147,10 +1290,8 @@ impl Render for Shell {
                 cx.listener(|this, _, _, _| this.drag = None),
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if let Some(path) = paths.paths().first() {
-                    let path: PathBuf = path.clone();
-                    this.run(Command::Open { path }, cx);
-                }
+                let paths = paths.paths().to_vec();
+                this.dropped(paths, cx);
             }))
             .child(self.title_bar(cx))
             .child(
@@ -1168,5 +1309,6 @@ impl Render for Shell {
                 Part::Player => v.child(self.transport(cx)),
                 Part::Studio => v.children(self.deck(cx)),
             })
+            .when(studio, |v| v.children(mixdown::panel(self, cx)))
     }
 }

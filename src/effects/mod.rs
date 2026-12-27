@@ -7,8 +7,10 @@
 //! gives new ones, as many channels as there were.
 
 pub mod dsp;
+mod live;
 
-use std::f64::consts::TAU;
+pub use live::Live;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -271,8 +273,10 @@ pub static TABLE: &[Kind] = &[
     },
 ];
 
-/// One step of a preset.
-#[derive(Debug, Clone)]
+/// One step of a preset. In a file it is a table with its `type`, `on` when it
+/// is off, and its values.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "toml::Table", into = "toml::Table")]
 pub struct Effect {
     pub kind: &'static Kind,
     /// As many as the kind's `params`, in the same order.
@@ -300,9 +304,49 @@ impl Effect {
         }
     }
 
-    fn get(&self, key: &str) -> f64 {
+    pub fn get(&self, key: &str) -> f64 {
         let i = self.kind.params.iter().position(|p| p.key == key);
         i.map_or(0.0, |i| self.values[i])
+    }
+
+    pub fn param(&self, key: &str) -> Option<&'static Param> {
+        self.kind.params.iter().find(|p| p.key == key)
+    }
+
+    /// It needs the sound from the beginning to the end: how loud its loudest
+    /// instant is, or what comes after. The others are [`Live`].
+    pub fn whole(&self) -> bool {
+        matches!(
+            self.kind.key,
+            "normalize" | "drive" | "pitch" | "speed" | "stretch" | "double" | "reverse"
+        )
+    }
+
+    /// How long it goes on after the sound.
+    pub fn tail_secs(&self) -> f64 {
+        match self.kind.key {
+            "reverb" => self.get("pre_ms") / 1000.0 + self.get("tail_secs"),
+            "delay" => {
+                let back = self.get("feedback");
+                // Until it has died by 40 dB, or by thirty seconds.
+                let times = if back > 0.01 {
+                    (0.01f64.ln() / back.ln()).ceil()
+                } else {
+                    1.0
+                };
+                (self.get("time_ms") / 1000.0 * (times + 1.0)).min(30.0)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// How much longer it makes a sound, without its tail.
+    pub fn times(&self) -> f64 {
+        match self.kind.key {
+            "speed" => 1.0 / self.get("times"),
+            "stretch" => self.get("times"),
+            _ => 1.0,
+        }
     }
 
     fn from_table(mut t: toml::Table) -> Result<Self> {
@@ -374,9 +418,14 @@ impl Effect {
         t
     }
 
-    fn apply(&self, ch: Vec<Vec<f32>>, rate: f64) -> Vec<Vec<f32>> {
+    fn apply(&self, mut ch: Vec<Vec<f32>>, rate: f64) -> Vec<Vec<f32>> {
+        if let Some(mut live) = Live::new(self, rate, ch.len()) {
+            let n = ch[0].len() + (self.tail_secs() * rate) as usize;
+            ch.iter_mut().for_each(|c| c.resize(n, 0.0));
+            live.run(&mut ch, n);
+            return ch;
+        }
         let v = |key: &str| self.get(key);
-        let ms = |key: &str| v(key) / 1000.0 * rate;
         let each = |ch: Vec<Vec<f32>>, f: &dyn Fn(&[f32]) -> Vec<f32>| -> Vec<Vec<f32>> {
             ch.iter().map(|c| f(c)).collect()
         };
@@ -387,35 +436,24 @@ impl Effect {
             .max(1e-6);
         let n = ch[0].len();
         match self.kind.key {
-            "eq" => each(ch, &|x| {
-                self.bands.iter().fold(x.to_vec(), |x, b| {
-                    dsp::filter(&x, b.shape(), b.hz, b.q, rate)
-                })
-            }),
-            "gain" => scaled(ch, amp(v("db"))),
-            "normalize" => scaled(ch, amp(v("peak_db")) / peak),
-            "gate" | "compressor" => {
-                let gains = self.dynamics(&ch, rate);
-                each(ch, &|x| x.iter().zip(&gains).map(|(s, g)| s * g).collect())
+            "normalize" => {
+                let by = amp(v("peak_db")) / peak;
+                ch.iter_mut().flatten().for_each(|s| *s *= by);
+                ch
             }
             "pitch" => dsp::pitch(&ch, v("semitones"), rate),
             "speed" => each(ch, &|x| dsp::resample(x, v("times"), rate)),
             "stretch" => dsp::stretch(&ch, v("times"), rate),
             "double" => {
                 let second = dsp::pitch(&ch, v("semitones"), rate);
-                let (late, gain) = (ms("delay_ms") as usize, amp(v("db")));
-                ch.iter()
-                    .zip(&second)
-                    .map(|(a, b)| {
-                        let mut out = a.clone();
-                        out.resize(n + late, 0.0);
-                        out[late..]
-                            .iter_mut()
-                            .zip(b)
-                            .for_each(|(o, s)| *o += s * gain);
-                        out
-                    })
-                    .collect()
+                let late = (v("delay_ms") / 1000.0 * rate) as usize;
+                let gain = amp(v("db"));
+                for (a, b) in ch.iter_mut().zip(&second) {
+                    a.resize(n + late, 0.0);
+                    let late = a[late..].iter_mut().zip(b);
+                    late.for_each(|(o, s)| *o += s * gain);
+                }
+                ch
             }
             "drive" => each(ch, &|x| {
                 let k = v("amount") as f32;
@@ -430,151 +468,54 @@ impl Effect {
                 let y: Vec<f32> = y.iter().map(|s| s / k.tanh() * peak).collect();
                 mix(x, &y, v("wet"))
             }),
-            "crush" => each(ch, &|x| {
-                let (steps, step) = (2f64.powf(v("bits") - 1.0) as f32, v("rate_hz") / rate);
-                let (mut phase, mut held) = (1.0, 0.0);
-                x.iter()
-                    .map(|s| {
-                        phase += step;
-                        if phase >= 1.0 {
-                            phase = phase.fract();
-                            held = (s * steps).round() / steps;
-                        }
-                        held
-                    })
-                    .collect()
-            }),
-            "ring" => each(ch, &|x| {
-                let y: Vec<f32> = x
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| s * wave(v("hz"), i, rate))
-                    .collect();
-                mix(x, &y, v("wet"))
-            }),
-            "tremolo" => each(ch, &|x| {
-                let d = v("depth") as f32;
-                x.iter()
-                    .enumerate()
-                    .map(|(i, s)| s * (1.0 - d * (0.5 + 0.5 * wave(v("hz"), i, rate))))
-                    .collect()
-            }),
-            "vibrato" => each(ch, &|x| {
-                let d = ms("depth_ms");
-                (0..n)
-                    .map(|i| dsp::at(x, i as f64 - d * (1.0 + f64::from(wave(v("hz"), i, rate)))))
-                    .collect()
-            }),
-            "chorus" | "flanger" => {
-                let flanger = self.kind.key == "flanger";
-                let base = rate * if flanger { 0.0005 } else { 0.008 };
-                let back = if flanger { v("feedback") as f32 } else { 0.0 };
-                ch.iter()
-                    .enumerate()
-                    .map(|(side, x)| {
-                        let mut line = x.clone();
-                        let y: Vec<f32> = (0..n)
-                            .map(|i| {
-                                let turn = v("hz") * i as f64 / rate + side as f64 * 0.25;
-                                let late = base + ms("depth_ms") * (0.5 + 0.5 * (TAU * turn).sin());
-                                let s = dsp::at(&line, i as f64 - late.max(3.0));
-                                line[i] += s * back;
-                                s
-                            })
-                            .collect();
-                        mix(x, &y, v("wet"))
-                    })
-                    .collect()
-            }
-            "delay" => {
-                let (late, back) = ((ms("time_ms") as usize).max(1), v("feedback"));
-                let (dark, wet) = (v("dark") as f32, v("wet") as f32);
-                // Until it has died by 40 dB, or by thirty seconds.
-                let times = if back > 0.01 {
-                    (0.01f64.ln() / back.ln()).ceil()
-                } else {
-                    1.0
-                };
-                let more = (late as f64 * (times + 1.0)).min(rate * 30.0) as usize;
-                each(ch, &|x| {
-                    let mut line = vec![0f32; n + more];
-                    let mut low = 0f32;
-                    for i in late..line.len() {
-                        let s =
-                            x.get(i - late).copied().unwrap_or(0.0) + line[i - late] * back as f32;
-                        low = s * (1.0 - dark) + low * dark;
-                        line[i] = low;
-                    }
-                    line.iter()
-                        .enumerate()
-                        .map(|(i, w)| w * wet + x.get(i).copied().unwrap_or(0.0))
-                        .collect()
-                })
-            }
-            "reverb" => {
-                let (tail, wet, pre) = (v("tail_secs"), v("wet") as f32, ms("pre_ms") as usize);
-                let len = n + pre + (tail * rate) as usize;
-                let fade = (rate * 0.06) as f32;
-                ch.iter()
-                    .enumerate()
-                    .map(|(side, x)| {
-                        let y = dsp::reverb(
-                            x,
-                            len,
-                            v("size"),
-                            tail,
-                            v("dark") as f32,
-                            pre,
-                            side * 23,
-                            rate,
-                        );
-                        y.iter()
-                            .enumerate()
-                            .map(|(i, w)| {
-                                let dry = x.get(i).copied().unwrap_or(0.0) * (1.0 - wet * 0.5);
-                                (w * wet * 1.5 + dry) * ((len - i) as f32 / fade).min(1.0)
-                            })
-                            .collect()
-                    })
-                    .collect()
-            }
             "reverse" => each(ch, &|x| x.iter().rev().copied().collect()),
             _ => ch,
         }
     }
+}
 
-    /// The gain at every sample, the same for all channels.
-    fn dynamics(&self, ch: &[Vec<f32>], rate: f64) -> Vec<f32> {
-        let gate = self.kind.key == "gate";
-        let threshold = self.get(if gate { "under_db" } else { "over_db" }) as f32;
-        let (ratio, makeup) = (
-            self.get("ratio").max(1.0) as f32,
-            amp(self.get("makeup_db")),
-        );
-        let release = (-1.0 / (rate * 0.05)).exp() as f32;
-        let speed = |secs: f64| 1.0 - (-1.0 / (rate * secs)).exp() as f32;
-        // A gate opens at once and closes slowly; a compressor grips at once
-        // and lets go slowly.
-        let (fast, slow) = (speed(0.005), speed(0.035));
-        let (mut level, mut gain) = (0f32, if gate { 0f32 } else { 1.0 });
-        (0..ch[0].len())
-            .map(|i| {
-                let now = ch.iter().fold(0f32, |m, c| m.max(c[i].abs()));
-                level = now.max(level * release);
-                let db = 20.0 * level.max(1e-6).log10();
-                let want = match gate {
-                    true if db < threshold => 0.0,
-                    true => 1.0,
-                    false if db > threshold => {
-                        amp(f64::from((threshold - db) * (1.0 - 1.0 / ratio)))
-                    }
-                    false => 1.0,
-                };
-                gain += (want - gain) * if (want < gain) != gate { fast } else { slow };
-                if gate { gain } else { gain * makeup }
-            })
-            .collect()
+impl TryFrom<toml::Table> for Effect {
+    type Error = anyhow::Error;
+
+    fn try_from(t: toml::Table) -> Result<Self> {
+        Self::from_table(t)
     }
+}
+
+impl From<Effect> for toml::Table {
+    fn from(e: Effect) -> Self {
+        e.to_table()
+    }
+}
+
+/// How long a chain goes on after a sound.
+pub fn tail_secs(chain: &[Effect]) -> f64 {
+    let on = chain.iter().filter(|e| e.on);
+    on.map(Effect::tail_secs).sum()
+}
+
+/// How much longer a chain makes a sound, without its tail.
+pub fn times(chain: &[Effect]) -> f64 {
+    chain.iter().filter(|e| e.on).map(Effect::times).product()
+}
+
+/// The sound with the effects on it, one after the other. Echoes and rooms
+/// make it longer.
+pub fn apply(chain: &[Effect], channels: Vec<Vec<f32>>, rate: u32) -> Result<Vec<Vec<f32>>> {
+    let mut ch = channels;
+    if ch.first().is_none_or(Vec::is_empty) {
+        bail!("there is no sound in it");
+    }
+    for e in chain.iter().filter(|e| e.on) {
+        ch = e.apply(ch, f64::from(rate));
+        if ch.iter().flatten().any(|s| !s.is_finite()) {
+            bail!("{}: it ran away; use gentler values", e.kind.key);
+        }
+        if ch[0].is_empty() {
+            bail!("{}: nothing is left of the sound", e.kind.key);
+        }
+    }
+    Ok(ch)
 }
 
 fn names() -> String {
@@ -583,15 +524,6 @@ fn names() -> String {
 
 fn amp(db: f64) -> f32 {
     10f64.powf(db / 20.0) as f32
-}
-
-fn wave(hz: f64, i: usize, rate: f64) -> f32 {
-    (TAU * hz * i as f64 / rate).sin() as f32
-}
-
-fn scaled(mut ch: Vec<Vec<f32>>, k: f32) -> Vec<Vec<f32>> {
-    ch.iter_mut().flatten().for_each(|s| *s *= k);
-    ch
 }
 
 fn mix(dry: &[f32], wet: &[f32], k: f64) -> Vec<f32> {
@@ -603,22 +535,15 @@ fn mix(dry: &[f32], wet: &[f32], k: f64) -> Vec<f32> {
 }
 
 /// A named list of effects.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Preset {
-    pub name: String,
-    pub description: String,
-    pub effects: Vec<Effect>,
-}
-
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PresetFile {
+pub struct Preset {
     #[serde(default)]
-    name: String,
+    pub name: String,
     #[serde(default)]
-    description: String,
+    pub description: String,
     #[serde(default, rename = "effect")]
-    effects: Vec<toml::Table>,
+    pub effects: Vec<Effect>,
 }
 
 macro_rules! built_in {
@@ -691,15 +616,7 @@ pub fn in_folder(dir: &Path) -> Vec<(String, PathBuf)> {
 
 impl Preset {
     pub fn parse(text: &str) -> Result<Self> {
-        let file: PresetFile = toml::from_str(text)?;
-        let effects = file.effects.into_iter().enumerate();
-        Ok(Self {
-            name: file.name,
-            description: file.description,
-            effects: effects
-                .map(|(i, t)| Effect::from_table(t).with_context(|| format!("effect {}", i + 1)))
-                .collect::<Result<_>>()?,
-        })
+        Ok(toml::from_str(text)?)
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -740,11 +657,7 @@ impl Preset {
     }
 
     pub fn to_toml(&self) -> Result<String> {
-        Ok(toml::to_string_pretty(&PresetFile {
-            name: self.name.clone(),
-            description: self.description.clone(),
-            effects: self.effects.iter().map(Effect::to_table).collect(),
-        })?)
+        Ok(toml::to_string_pretty(self)?)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -754,22 +667,8 @@ impl Preset {
         std::fs::write(path, self.to_toml()?).with_context(|| format!("write {}", path.display()))
     }
 
-    /// The sound with the effects on it. Echoes and rooms make it longer.
     pub fn apply(&self, channels: &[Vec<f32>], rate: u32) -> Result<Vec<Vec<f32>>> {
-        let mut ch = channels.to_vec();
-        if ch.first().is_none_or(Vec::is_empty) {
-            bail!("there is no sound in it");
-        }
-        for e in self.effects.iter().filter(|e| e.on) {
-            ch = e.apply(ch, f64::from(rate));
-            if ch.iter().flatten().any(|s| !s.is_finite()) {
-                bail!("{}: it ran away; use gentler values", e.kind.key);
-            }
-            if ch[0].is_empty() {
-                bail!("{}: nothing is left of the sound", e.kind.key);
-            }
-        }
-        Ok(ch)
+        apply(&self.effects, channels.to_vec(), rate)
     }
 }
 
@@ -778,6 +677,53 @@ mod tests {
     use super::*;
 
     const RATE: u32 = 48_000;
+
+    fn wave(hz: f64, i: usize, rate: f64) -> f32 {
+        (std::f64::consts::TAU * hz * i as f64 / rate).sin() as f32
+    }
+
+    /// Whatever the size of the blocks, and with the knobs touched but not
+    /// moved, it is the same sound.
+    #[test]
+    fn a_block_at_a_time_is_the_same_as_all_at_once() {
+        let x = tone(330.0, 0.4);
+        for kind in TABLE {
+            let mut e = Effect::new(kind);
+            if kind.key == "eq" {
+                e.bands = vec![Band {
+                    kind: BandKind::Bell,
+                    hz: 400.0,
+                    db: 6.0,
+                    q: 1.0,
+                }];
+            }
+            let Some(mut live) = Live::new(&e, f64::from(RATE), 2) else {
+                assert!(e.whole());
+                continue;
+            };
+            let both = vec![x.clone(), x.iter().map(|s| s * 0.5).collect()];
+            let all = apply(std::slice::from_ref(&e), both.clone(), RATE).unwrap();
+            for size in [1, 7, 256] {
+                live.clear();
+                let mut out = vec![Vec::new(); 2];
+                for at in (0..x.len()).step_by(size) {
+                    let mut block: Vec<Vec<f32>> = both
+                        .iter()
+                        .map(|c| c[at..(at + size).min(c.len())].to_vec())
+                        .collect();
+                    let n = block[0].len();
+                    assert!(live.turn(&e));
+                    live.run(&mut block, n);
+                    out.iter_mut().zip(block).for_each(|(o, b)| o.extend(b));
+                }
+                for (a, b) in all.iter().zip(&out) {
+                    let far = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+                    let far = far.fold(0f32, f32::max);
+                    assert!(far < 1e-4, "{} in blocks of {size}: {far}", kind.key);
+                }
+            }
+        }
+    }
 
     fn tone(hz: f64, secs: f64) -> Vec<f32> {
         (0..(secs * f64::from(RATE)) as usize)

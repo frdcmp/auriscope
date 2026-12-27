@@ -36,8 +36,42 @@ pub const CHUNK_FRAMES: usize = 256;
 pub const MAX_OUT_CHANNELS: usize = 16;
 /// Ring depth in chunks. 64 x 256 frames is about a third of a second at 48 kHz.
 const RING_CHUNKS: usize = 64;
+const LIVE_CHUNKS: usize = 20;
 /// Mono tap for the live spectrum, in device frames.
 const TAP_CAPACITY: usize = 1 << 16;
+
+/// Where the engine gets its sound: a file in memory, or a mix as it is made.
+pub trait Source: Send {
+    fn rate(&self) -> u32;
+    fn channels(&self) -> usize;
+    fn frames(&self) -> u64;
+    /// The first `n` frames of `out` from `at` on, silence past the end. Asked
+    /// one after the other, but for a jump.
+    fn read(&mut self, at: u64, out: &mut [Vec<f32>], n: usize);
+}
+
+impl Source for Arc<DecodedAudio> {
+    fn rate(&self) -> u32 {
+        self.sample_rate()
+    }
+
+    fn channels(&self) -> usize {
+        self.channels.len()
+    }
+
+    fn frames(&self) -> u64 {
+        DecodedAudio::frames(self) as u64
+    }
+
+    fn read(&mut self, at: u64, out: &mut [Vec<f32>], n: usize) {
+        for (src, out) in self.channels.iter().zip(out) {
+            let at = (at as usize).min(src.len());
+            let there = n.min(src.len() - at);
+            out[..there].copy_from_slice(&src[at..at + there]);
+            out[there..n].fill(0.0);
+        }
+    }
+}
 
 struct Chunk {
     generation: u32,
@@ -78,7 +112,9 @@ pub struct Shared {
     /// that one block, which a meter will never show.
     out_peak: [AtomicU32; 2],
     quit: AtomicBool,
-    total_frames: u64,
+    total_frames: AtomicU64,
+    /// From the callback to the loudspeaker, in microseconds.
+    late: AtomicU32,
 }
 
 impl Shared {
@@ -98,8 +134,19 @@ impl Shared {
             underruns: AtomicU32::new(0),
             out_peak: [AtomicU32::new(0), AtomicU32::new(0)],
             quit: AtomicBool::new(false),
-            total_frames,
+            total_frames: AtomicU64::new(total_frames),
+            late: AtomicU32::new(0),
         }
+    }
+
+    fn total(&self) -> u64 {
+        self.total_frames.load(Ordering::Relaxed)
+    }
+
+    /// How long after it is given to the system a sound is heard, in seconds;
+    /// 0 when the system does not say.
+    pub fn late_secs(&self) -> f64 {
+        f64::from(self.late.load(Ordering::Relaxed)) / 1e6
     }
 
     pub fn gain(&self) -> f32 {
@@ -193,13 +240,23 @@ pub struct Engine {
 impl Engine {
     /// Open the default output device for `audio` and start the feeder, paused.
     pub fn new(audio: Arc<DecodedAudio>) -> Result<Self> {
+        Self::of(RING_CHUNKS, move || Box::new(audio.clone()))
+    }
+
+    /// The same for a sound that is made while it plays: less of it is made
+    /// ahead, so that a fader is heard soon.
+    pub fn live(source: impl Fn() -> Box<dyn Source>) -> Result<Self> {
+        Self::of(LIVE_CHUNKS, source)
+    }
+
+    fn of(ring: usize, source: impl Fn() -> Box<dyn Source>) -> Result<Self> {
         let host = cpal::default_host();
         // The sound server first, where there is one; see `super::servers`.
         let mut devices = super::servers(host.output_devices());
         devices.extend(host.default_output_device());
         let mut failure = anyhow!("no default output device");
         for device in devices {
-            match Self::on_device(&device, audio.clone()) {
+            match Self::on_device(&device, ring, source()) {
                 Ok(engine) => return Ok(engine),
                 Err(e) => failure = e,
             }
@@ -207,13 +264,13 @@ impl Engine {
         Err(failure)
     }
 
-    fn on_device(device: &cpal::Device, audio: Arc<DecodedAudio>) -> Result<Self> {
+    fn on_device(device: &cpal::Device, ring: usize, source: Box<dyn Source>) -> Result<Self> {
         let device_name = device
             .description()
             .map(|d| d.name().to_string())
             .unwrap_or_else(|_| "unknown device".into());
 
-        let file_rate = audio.sample_rate();
+        let file_rate = source.rate();
         let default_cfg = device
             .default_output_config()
             .context("default output config")?;
@@ -227,8 +284,8 @@ impl Engine {
         let mut stream_cfg = cfg.config();
         stream_cfg.buffer_size = BufferSize::Default;
 
-        let shared = Arc::new(Shared::new(audio.frames() as u64));
-        let (prod, cons) = RingBuffer::<Chunk>::new(RING_CHUNKS);
+        let shared = Arc::new(Shared::new(source.frames()));
+        let (prod, cons) = RingBuffer::<Chunk>::new(ring);
         let (tap_prod, tap_cons) = RingBuffer::<f32>::new(TAP_CAPACITY);
 
         let renderer = Renderer {
@@ -256,7 +313,7 @@ impl Engine {
 
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let resampling = device_rate != file_rate;
-        let feeder = Feeder::new(audio, prod, shared.clone(), device_rate, device_channels)?;
+        let feeder = Feeder::new(source, prod, shared.clone(), device_rate, device_channels)?;
         let handle = thread::Builder::new()
             .name("auriscope-feeder".into())
             .spawn(move || feeder.run(cmd_rx))
@@ -293,7 +350,7 @@ impl Engine {
     }
 
     pub fn seek(&self, frame: u64) {
-        let frame = frame.min(self.shared.total_frames);
+        let frame = frame.min(self.shared.total());
         // Make the UI follow immediately; the feeder republishes on arrival.
         self.shared.playhead.store(frame, Ordering::Release);
         self.cmd_tx.send(Cmd::Seek(frame)).ok();
@@ -326,6 +383,63 @@ impl Drop for Engine {
             h.join().ok();
         }
     }
+}
+
+/// A whole sound at another rate.
+pub fn at_rate(channels: &[Vec<f32>], from: u32, to: u32) -> Result<Vec<Vec<f32>>> {
+    let frames = channels.first().map_or(0, Vec::len);
+    if from == to || frames == 0 {
+        return Ok(channels.to_vec());
+    }
+    let ratio = f64::from(to) / f64::from(from);
+    let nch = channels.len();
+    let mut r = resampler(ratio, nch)?;
+    let want = (frames as f64 * ratio).round() as usize;
+    let mut skip = r.output_delay();
+    let mut input = vec![vec![0.0; r.input_frames_max()]; nch];
+    let mut block = vec![vec![0.0; CHUNK_FRAMES]; nch];
+    let mut out = vec![Vec::with_capacity(want + CHUNK_FRAMES); nch];
+    let mut at = 0;
+    while out[0].len() < want {
+        let need = r.input_frames_next();
+        for (to, from) in input.iter_mut().zip(channels) {
+            for (k, s) in to[..need].iter_mut().enumerate() {
+                *s = from.get(at + k).copied().unwrap_or(0.0);
+            }
+        }
+        let e = |e| anyhow!("resampler: {e}");
+        let from = SequentialSliceOfVecs::new(&input, nch, need).map_err(|e| anyhow!("{e}"))?;
+        let mut into = SequentialSliceOfVecs::new_mut(&mut block, nch, CHUNK_FRAMES)
+            .map_err(|e| anyhow!("{e}"))?;
+        let (used, made) = r.process_into_buffer(&from, &mut into, None).map_err(e)?;
+        at += used;
+        let late = skip.min(made);
+        skip -= late;
+        for (o, b) in out.iter_mut().zip(&block) {
+            o.extend_from_slice(&b[late..made]);
+        }
+    }
+    out.iter_mut().for_each(|o| o.truncate(want));
+    Ok(out)
+}
+
+fn resampler(ratio: f64, channels: usize) -> Result<Async<f32>> {
+    let params = SincInterpolationParameters {
+        sinc_len: 128,
+        f_cutoff: None,
+        oversampling_factor: 256,
+        interpolation: SincInterpolationType::Cubic,
+        window: WindowFunction::BlackmanHarris2,
+    };
+    Async::<f32>::new_sinc(
+        ratio,
+        1.1,
+        &params,
+        CHUNK_FRAMES,
+        channels,
+        FixedAsync::Output,
+    )
+    .map_err(|e| anyhow!("resampler: {e}"))
 }
 
 fn pick_config(
@@ -368,7 +482,14 @@ where
     let stream = device
         .build_output_stream::<T, _, _>(
             *cfg,
-            move |out: &mut [T], _info| renderer.render_into(out),
+            move |out: &mut [T], info| {
+                let t = info.timestamp();
+                if let Some(late) = t.playback.checked_duration_since(t.callback) {
+                    let late = late.as_micros().min(1_000_000) as u32;
+                    renderer.shared.late.store(late, Ordering::Relaxed);
+                }
+                renderer.render_into(out);
+            },
             err_cb,
             None,
         )
@@ -494,9 +615,7 @@ impl Renderer {
             out[i * dch..].fill(0.0);
             if shared.ended.load(Ordering::Acquire) {
                 shared.playing.store(false, Ordering::Release);
-                shared
-                    .playhead
-                    .store(shared.total_frames, Ordering::Release);
+                shared.playhead.store(shared.total(), Ordering::Release);
             } else {
                 shared.underruns.fetch_add(1, Ordering::Relaxed);
             }
@@ -533,7 +652,7 @@ impl Renderer {
 
 /// The non-realtime producer.
 struct Feeder {
-    audio: Arc<DecodedAudio>,
+    source: Box<dyn Source>,
     prod: Producer<Chunk>,
     shared: Arc<Shared>,
     pos: u64,
@@ -549,27 +668,17 @@ struct Feeder {
 
 impl Feeder {
     fn new(
-        audio: Arc<DecodedAudio>,
+        source: Box<dyn Source>,
         prod: Producer<Chunk>,
         shared: Arc<Shared>,
         device_rate: u32,
         dch: usize,
     ) -> Result<Self> {
-        let nch = audio.channels.len();
-        let file_rate = audio.sample_rate();
-        let total = audio.frames() as u64;
+        let nch = source.channels();
+        let file_rate = source.rate();
+        let total = source.frames();
         let (resampler, in_len, delay) = if device_rate != file_rate {
-            let ratio = device_rate as f64 / file_rate as f64;
-            let params = SincInterpolationParameters {
-                sinc_len: 128,
-                f_cutoff: None,
-                oversampling_factor: 256,
-                interpolation: SincInterpolationType::Cubic,
-                window: WindowFunction::BlackmanHarris2,
-            };
-            let r =
-                Async::<f32>::new_sinc(ratio, 1.1, &params, CHUNK_FRAMES, nch, FixedAsync::Output)
-                    .map_err(|e| anyhow!("resampler: {e}"))?;
+            let r = resampler(f64::from(device_rate) / f64::from(file_rate), nch)?;
             let in_len = r.input_frames_max();
             let delay = (r.output_delay() as u64 * file_rate as u64) / device_rate as u64;
             (Some(r), in_len, delay)
@@ -577,7 +686,7 @@ impl Feeder {
             (None, CHUNK_FRAMES, 0)
         };
         Ok(Self {
-            audio,
+            source,
             prod,
             shared,
             pos: 0,
@@ -611,7 +720,7 @@ impl Feeder {
     }
 
     fn seek(&mut self, frame: u64) {
-        self.pos = frame.min(self.total);
+        self.pos = frame.min(self.source.frames());
         self.shared.generation.fetch_add(1, Ordering::AcqRel);
         if let Some(r) = &mut self.resampler {
             r.reset();
@@ -620,27 +729,24 @@ impl Feeder {
         self.shared.playhead.store(self.pos, Ordering::Release);
     }
 
-    /// Read `n` frames starting at `self.pos` into `in_bufs`, zero past the
-    /// end of the file, honouring the mute mask. Returns nothing; caller
-    /// advances `pos`.
+    /// Read `n` frames starting at `self.pos` into `in_bufs`, honouring the
+    /// mute mask. The caller advances `pos`.
     fn read_input(&mut self, n: usize) {
+        self.source.read(self.pos, &mut self.in_bufs, n);
         let mute = self.shared.mute_mask.load(Ordering::Relaxed);
-        let start = self.pos as usize;
         for (ch, buf) in self.in_bufs.iter_mut().enumerate() {
-            let src = &self.audio.channels[ch];
-            let muted = mute & (1 << ch.min(31)) != 0;
-            for (k, slot) in buf[..n].iter_mut().enumerate() {
-                let idx = start + k;
-                *slot = if !muted && idx < src.len() {
-                    src[idx]
-                } else {
-                    0.0
-                };
+            if mute & (1 << ch.min(31)) != 0 {
+                buf[..n].fill(0.0);
             }
         }
     }
 
     fn produce_chunk(&mut self) {
+        // A mix may have got longer meanwhile.
+        self.total = self.source.frames();
+        self.shared
+            .total_frames
+            .store(self.total, Ordering::Relaxed);
         let loop_region = self.shared.loop_region();
         if let Some((ls, le)) = loop_region
             && self.pos >= le
@@ -810,7 +916,8 @@ mod tests {
         });
         let shared = Arc::new(Shared::new(n as u64));
         let (prod, mut cons) = RingBuffer::<Chunk>::new(4);
-        let mut feeder = Feeder::new(audio, prod, shared.clone(), device_rate, 2).unwrap();
+        let mut feeder =
+            Feeder::new(Box::new(audio), prod, shared.clone(), device_rate, 2).unwrap();
         assert!(feeder.resampler.is_some());
 
         let mut out_mono = Vec::new();
@@ -846,6 +953,21 @@ mod tests {
         assert!((hz - 440.0).abs() < 5.0, "resampled tone measured {hz} Hz");
         let peak = mid.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!((peak - 1.0).abs() < 0.05, "peak {peak}");
+    }
+
+    #[test]
+    fn a_sound_at_another_rate_is_as_long_and_in_place() {
+        // A click a quarter of the way through is still there.
+        let mut x = vec![0.0; 44_100];
+        x[11_025] = 1.0;
+        for to in [48_000, 22_050] {
+            let y = at_rate(std::slice::from_ref(&x), 44_100, to)
+                .unwrap()
+                .remove(0);
+            assert_eq!(y.len(), to as usize);
+            let top = (0..y.len()).max_by(|a, b| y[*a].total_cmp(&y[*b])).unwrap();
+            assert!(top.abs_diff(to as usize / 4) <= 1, "{top} at {to}");
+        }
     }
 
     #[test]

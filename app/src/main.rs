@@ -2,8 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod control;
+mod mixdown;
 mod model;
 mod prefs;
+mod rack;
 mod record;
 mod side;
 mod stage;
@@ -63,7 +65,7 @@ fn main() -> ExitCode {
         Some("ctl") => {
             let words = words();
             if words.is_empty() || words.iter().any(|a| a == "--help" || a == "-h") {
-                println!("{}", control::HELP);
+                println!("{}", control::help());
                 return ExitCode::SUCCESS;
             }
             return match control::parse(&words).and_then(|c| control::ask(&c)) {
@@ -94,7 +96,7 @@ fn main() -> ExitCode {
             println!(
                 "Auriscope {}\n\n{USAGE}\n\n{}",
                 update::CURRENT,
-                control::HELP
+                control::help()
             );
             return ExitCode::SUCCESS;
         }

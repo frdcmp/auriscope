@@ -18,8 +18,9 @@ use gpui_kit::{
 };
 
 use crate::control::{Command, OVERLAPS, Panel};
-use crate::model::{Knob, Player, Slide, knobs, true_peak};
+use crate::model::{Player, Slide, true_peak};
 use crate::prefs::WAVE;
+use crate::rack::{Knob, knobs};
 use crate::suite::Suite;
 use crate::window::{Held, Shell};
 use crate::{text, theme, views};
@@ -44,7 +45,7 @@ pub fn content(tab: Panel, shell: &Shell, cx: &mut Context<Shell>) -> AnyElement
     }
 }
 
-fn heading(s: &'static str) -> impl IntoElement {
+pub fn heading(s: &'static str) -> impl IntoElement {
     div()
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
@@ -52,11 +53,11 @@ fn heading(s: &'static str) -> impl IntoElement {
         .child(s)
 }
 
-fn card() -> gpui_kit::Div {
+pub fn card() -> gpui_kit::Div {
     v_flex().gap_2().p_3().rounded(px(8.)).bg(theme::card())
 }
 
-fn mono(s: impl Into<SharedString>) -> gpui_kit::Div {
+pub fn mono(s: impl Into<SharedString>) -> gpui_kit::Div {
     div()
         .font_family(theme::MONO)
         .text_size(px(12.5))
@@ -370,7 +371,7 @@ fn header(w: &WavHeader) -> impl IntoElement + use<> {
 }
 
 /// One choice of several: pressing it sends its command.
-fn choice(
+pub fn choice(
     suite: &Suite,
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -391,14 +392,14 @@ fn choice(
     }
 }
 
-fn choices(name: &'static str, of: impl IntoIterator<Item = Button>) -> gpui_kit::Div {
+pub fn choices(name: &'static str, of: impl IntoIterator<Item = Button>) -> gpui_kit::Div {
     card()
         .child(heading(name))
         .child(h_flex().flex_wrap().gap_1p5().children(of))
 }
 
 /// A number and its bar, to be slid.
-fn slid(k: &Knob, held: Held, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+pub fn slid(k: &Knob, held: Held, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     let lane = views::Lane::default();
     let to = lane.clone();
     v_flex().child(row(k.label.clone(), k.shown())).child(
@@ -592,11 +593,13 @@ fn view(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
 }
 
 /// The curve, the bands to choose from, and the knobs of the chosen one.
+/// `wide`: beside each other.
 fn equaliser(
     shell: &Shell,
     number: usize,
     effect: &Effect,
     rate: f64,
+    wide: bool,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement + use<> {
     let suite = &shell.suite;
@@ -609,7 +612,10 @@ fn equaliser(
     let (down, wheel) = (lane.clone(), lane.clone());
     let curve = div()
         .id(("curve", number))
-        .h(px(130.))
+        .map(|d| match wide {
+            true => d.flex_1().min_w_0().h_full(),
+            false => d.h(px(130.)),
+        })
         .cursor_pointer()
         .child(views::equaliser(bands.clone(), chosen - 1, rate, lane))
         .on_mouse_down(
@@ -645,8 +651,7 @@ fn equaliser(
         .on_click(cx.listener(move |this, _, _, cx| {
             let kind = BandKind::Bell;
             this.run(Command::AddBand { number, kind }, cx);
-            let effects = &this.suite.player.read(cx).preset.effects;
-            let last = effects.get(number - 1).map_or(1, |e| e.bands.len());
+            let last = this.effect(number, cx).map_or(1, |e| e.bands.len());
             this.band = (number, last);
             cx.notify();
         }));
@@ -689,18 +694,107 @@ fn equaliser(
             .child(menu)
             .child(choice(suite, id, "✕", false, gone).tooltip(text::REMOVE_BAND))
     });
+    let hint = div()
+        .text_size(px(11.5))
+        .text_color(theme::dim())
+        .child(text::EQ_HINT);
+    let bands = h_flex().flex_wrap().gap_1().children(each).child(add);
+    if wide {
+        let turned = v_flex()
+            .w(px(250.))
+            .flex_none()
+            .gap_1p5()
+            .child(bands)
+            .children(kind)
+            .children(rows);
+        return h_flex()
+            .size_full()
+            .items_stretch()
+            .gap_4()
+            .child(curve)
+            .child(turned);
+    }
     v_flex()
         .gap_2()
         .child(curve)
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(theme::dim())
-                .child(text::EQ_HINT),
-        )
-        .child(h_flex().flex_wrap().gap_1().children(each).child(add))
+        .child(hint)
+        .child(bands)
         .children(kind)
         .children(rows)
+}
+
+/// What there is to turn of an effect.
+pub fn editor(
+    shell: &Shell,
+    number: usize,
+    e: &Effect,
+    rate: f64,
+    wide: bool,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    if e.kind.key == "eq" {
+        return equaliser(shell, number, e, rate, wide, cx).into_any_element();
+    }
+    let each = knobs(e).into_iter().map(|k| {
+        let held = Held::Effect(number, k.key.clone());
+        div()
+            .when(wide, |d| d.w(px(220.)))
+            .child(slid(&k, held, cx))
+    });
+    let each: Vec<_> = each.collect();
+    match wide {
+        true => h_flex().flex_wrap().gap_x_6().gap_y_3().children(each),
+        false => v_flex().gap_2().children(each),
+    }
+    .into_any_element()
+}
+
+/// Every preset there is, the project's own first.
+pub fn preset_menu(suite: &Suite, id: &'static str, label: String, own: Vec<String>) -> AnyElement {
+    let suite = suite.clone();
+    Button::new(id)
+        .small()
+        .label(label)
+        .dropdown_caret(true)
+        .dropdown_menu(move |menu, _, _| {
+            let known = effects::known().into_iter().map(|(key, _)| key);
+            let all = std::iter::once(String::new())
+                .chain(own.clone())
+                .chain(known);
+            all.fold(menu.scrollable(true).max_h(px(420.)), |menu, key| {
+                let suite = suite.clone();
+                let label = match key.as_str() {
+                    "" => text::NONE.to_owned(),
+                    key => key.to_owned(),
+                };
+                menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    let name = key.clone();
+                    suite.press(Command::Preset { name }, cx);
+                }))
+            })
+        })
+        .into_any_element()
+}
+
+pub fn add_menu(suite: &Suite, id: &'static str, master: bool) -> AnyElement {
+    let suite = suite.clone();
+    Button::new(id)
+        .small()
+        .label(text::ADD_EFFECT)
+        .dropdown_caret(true)
+        .dropdown_menu(move |menu, _, _| {
+            let menu = menu.scrollable(true).max_h(px(420.));
+            // Some need the whole sound, and the master never has it.
+            let fits = |k: &&'static effects::Kind| !master || !Effect::new(k).whole();
+            TABLE.iter().filter(fits).fold(menu, |menu, kind| {
+                let suite = suite.clone();
+                menu.item(PopupMenuItem::new(kind.label).on_click(move |_, _, cx| {
+                    let kind = kind.key.to_owned();
+                    suite.press(Command::AddEffect { kind }, cx);
+                }))
+            })
+        })
+        .into_any_element()
 }
 
 /// The preset, its effects one under the other, and the knobs of each.
@@ -713,45 +807,8 @@ fn effects(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         "" => text::PRESETS.to_owned(),
         name => name.to_owned(),
     };
-    let menu = {
-        let suite = suite.clone();
-        Button::new("presets")
-            .small()
-            .label(name)
-            .dropdown_caret(true)
-            .dropdown_menu(move |menu, _, _| {
-                let none = (String::new(), String::new());
-                let all = std::iter::once(none).chain(effects::known());
-                all.fold(menu.scrollable(true).max_h(px(420.)), |menu, (key, _)| {
-                    let suite = suite.clone();
-                    let label = match key.as_str() {
-                        "" => text::NONE.to_owned(),
-                        key => key.to_owned(),
-                    };
-                    menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                        let name = key.clone();
-                        suite.press(Command::Preset { name }, cx);
-                    }))
-                })
-            })
-    };
-    let add = {
-        let suite = suite.clone();
-        Button::new("add-effect")
-            .small()
-            .label(text::ADD_EFFECT)
-            .dropdown_caret(true)
-            .dropdown_menu(move |menu, _, _| {
-                let menu = menu.scrollable(true).max_h(px(420.));
-                TABLE.iter().fold(menu, |menu, kind| {
-                    let suite = suite.clone();
-                    menu.item(PopupMenuItem::new(kind.label).on_click(move |_, _, cx| {
-                        let kind = kind.key.to_owned();
-                        suite.press(Command::AddEffect { kind }, cx);
-                    }))
-                })
-            })
-    };
+    let menu = preset_menu(suite, "presets", name, Vec::new());
+    let add = add_menu(suite, "add-effect", false);
     let any = !preset.effects.is_empty();
     let cards: Vec<_> = preset
         .effects
@@ -759,14 +816,6 @@ fn effects(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         .enumerate()
         .map(|(i, e)| {
             let number = i + 1;
-            let (curve, rows) = match e.kind.key {
-                "eq" => (Some(equaliser(shell, number, e, rate, cx)), Vec::new()),
-                _ => {
-                    let all = knobs(e).into_iter();
-                    let held = |k: &Knob| Held::Effect(number, k.key.clone());
-                    (None, all.map(|k| slid(&k, held(&k), cx)).collect())
-                }
-            };
             card()
                 .child(
                     h_flex()
@@ -775,6 +824,13 @@ fn effects(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                         .child(
                             h_flex()
                                 .gap_1()
+                                .when(i > 0, |h| {
+                                    let up = Command::MoveEffect { number, to: i };
+                                    h.child(
+                                        choice(suite, format!("up-{i}"), "↑", false, up)
+                                            .tooltip(text::EARLIER),
+                                    )
+                                })
                                 .child(choice(
                                     suite,
                                     format!("effect-{i}"),
@@ -794,8 +850,7 @@ fn effects(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                                 ),
                         ),
                 )
-                .children(curve)
-                .children(rows)
+                .child(editor(shell, number, e, rate, false, cx))
         })
         .collect();
     v_flex()

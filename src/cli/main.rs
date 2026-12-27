@@ -23,12 +23,13 @@ use auriscope::analysis::{
     StftParams, ViewParams, WaveformPyramid, WindowKind, band_limit, clicks, compute_stats,
     floor_steps, high_pass, render_view, truncation, zero_runs,
 };
+use auriscope::audio::{Bits, Format, Quality, encode};
 use auriscope::audio::{DecodedAudio, decode_file};
-use auriscope::audio::{Format, encode};
 use auriscope::effects::{self, Preset};
 use auriscope::plot::figure::{ColorBar, Overlay, WaveScale};
 use auriscope::plot::{Figure, Lane, Text, Theme, write_png};
-use auriscope::{report, session, sheet};
+use auriscope::project::{self, Session, Start};
+use auriscope::{export, report, sheet, take};
 
 const HELP: &str = "\
 Auriscope CLI — audio analysis without a window
@@ -40,6 +41,9 @@ Usage:
   auriscope-cli fx      PATH --preset NAME -o OUT.wav
   auriscope-cli script  template LINES.xlsx
   auriscope-cli script  check    LINES.xlsx
+  auriscope-cli project new      SCRIPT.xlsx | SOUND | FOLDER/NAME
+  auriscope-cli project check    NAME.auri
+  auriscope-cli project export   NAME.auri [OPTION ...]
   auriscope-cli ctl     COMMAND ...
 
 PATH is a file, or a folder: a folder is walked to any depth and every audio
@@ -53,6 +57,11 @@ Commands:
   script    the spreadsheet of a recording session: `template` writes one to
             fill in (.xlsx or .csv), `check` says what is wrong, row by row,
             as JSON; exit 1 if it can't be recorded yet
+  project   the tracks, effects and markers of the Studio, in one .auri file:
+            `new` makes one beside a script or a sound, or an empty one;
+            `check` says what is in it and what is wrong, as JSON; exit 1 if a
+            line is not done; `export` makes the finished files, with the
+            project's own options or the ones given here
   ctl       control the open Auriscope window: the same as `auriscope ctl`, for
             Windows, where a window's program can't write to a terminal
 
@@ -62,6 +71,9 @@ fx options:
                        when PATH is a folder
       --list           the presets there are, without a PATH
       --effects        every effect, its values and their limits
+
+project export options, for this time only (the rest is as the project says):
+{OPTIONS}
 
 Common options:
   -o, --output PATH    where to write (defaults to stdout)
@@ -190,10 +202,18 @@ fn ctl(words: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCode> {
     Ok(ExitCode::from(code.unwrap_or(2)))
 }
 
+fn help() -> String {
+    let options: String = export::WORDS
+        .lines()
+        .map(|l| format!("      {l}\n"))
+        .collect();
+    HELP.replace("{OPTIONS}\n", &options)
+}
+
 fn run() -> Result<()> {
     let args = Args::parse(std::env::args().skip(1))?;
     if args.has("help") {
-        print!("{HELP}");
+        print!("{}", help());
         return Ok(());
     }
     if args.has("version") {
@@ -205,7 +225,7 @@ fn run() -> Result<()> {
         return Ok(());
     }
     if args.positional.is_empty() {
-        print!("{HELP}");
+        print!("{}", help());
         return Ok(());
     }
     match args.positional[0].as_str() {
@@ -214,6 +234,7 @@ fn run() -> Result<()> {
         "render" => render(&args),
         "fx" => fx(&args),
         "script" => script(&args),
+        "project" => projects(&args),
         other => bail!("unknown command {other:?}; try --help"),
     }
 }
@@ -800,7 +821,6 @@ fn render_failures(rows: &[Row], dir: &Path, note: &dyn Fn(&str)) -> Result<()> 
     Ok(())
 }
 
-/// Effects, always into new files: what was there stays as it was.
 /// The spreadsheet a recording session is led by.
 fn script(args: &Args) -> Result<()> {
     let [_, what, path] = args.positional.as_slice() else {
@@ -824,20 +844,19 @@ fn script(args: &Args) -> Result<()> {
                 let reference = l.reference.as_ref().map(|r| folder.join(r));
                 let asked = l.target_secs.or(l.min_secs).or(l.max_secs).is_some();
                 let heard = reference.filter(|_| !asked).filter(|r| r.is_file());
-                let heard = heard.and_then(|r| session::voice_length(&r));
+                let heard = heard.and_then(|r| take::voice_length(&r));
                 let about = l
                     .target_secs
                     .or(heard)
                     .or_else(|| sheet::guess_secs(&l.text));
                 json!({
                     "row": row,
-                    "file": l.id,
+                    "file": l.file,
                     "text": l.text,
                     "about_secs": about.map(|s| (s * 10.0).round() / 10.0),
                     "min_secs": l.min_secs,
                     "max_secs": l.max_secs,
                     "reference": l.reference,
-                    "effect": l.preset,
                 })
             });
             let report = json!({
@@ -856,6 +875,49 @@ fn script(args: &Args) -> Result<()> {
     }
 }
 
+/// The projects of the Studio, without its window.
+fn projects(args: &Args) -> Result<()> {
+    let [_, what, path, words @ ..] = args.positional.as_slice() else {
+        bail!("project new, check or export, and a file; try --help");
+    };
+    let path = Path::new(path);
+    if what != "export" && !words.is_empty() {
+        bail!("project {what} takes one file");
+    }
+    match what.as_str() {
+        "new" => {
+            let folder = path.parent().unwrap_or(Path::new(""));
+            let (start, name) = match path {
+                p if sheet::is_sheet(p) => (Start::Script(p), p.file_stem()),
+                p if is_audio(p) => (Start::Audio(p), p.file_stem()),
+                p => (Start::Empty, p.file_name()),
+            };
+            let name = name.context("a name for the project")?.to_string_lossy();
+            println!("{}", project::create(folder, &name, start)?.display());
+            Ok(())
+        }
+        "check" => {
+            let report = Session::open(path)?.report();
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if !report.complete {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        "export" => {
+            let session = Session::open(path)?;
+            let project = &session.project;
+            let with = project.export.clone().with(words)?;
+            let progress = Default::default();
+            let made = export::run(session.folder(), &session.name(), project, &with, &progress)?;
+            println!("{}", serde_json::to_string_pretty(&made)?);
+            Ok(())
+        }
+        other => bail!("project {other}: new, check or export"),
+    }
+}
+
+/// Effects, always into new files: what was there stays as it was.
 fn fx(args: &Args) -> Result<()> {
     if args.has("list") {
         for (key, text) in effects::BUILT_IN {
@@ -932,7 +994,8 @@ fn fx(args: &Args) -> Result<()> {
         if let Some(dir) = out.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        encode::write(&out, audio.sample_rate(), &done)
+        let (bits, quality) = (Bits::B16, Quality::Best);
+        encode::write(&out, audio.sample_rate(), &done, bits, quality)
             .with_context(|| format!("write {}", out.display()))?;
         let peak = done.iter().flatten().fold(0f32, |p, s| p.max(s.abs()));
         Ok(json!({

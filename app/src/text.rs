@@ -8,17 +8,12 @@ pub const STUDIO: &str = "Studio";
 pub const OPEN: &str = "Open";
 pub const EMPTY_TITLE: &str = "Drop a sound here";
 pub const EMPTY_HINT: &str = "or open one with Ctrl+O";
-pub const STUDIO_TITLE: &str = "Record and edit";
-pub const STUDIO_HINT: &str =
-    "Open a script (.xlsx, .csv), a project (.auri) or a sound; or start recording";
 pub const OPEN_SCRIPT: &str = "Open…";
-pub const NEW_RECORDING: &str = "New recording";
 pub const SAVE_TEMPLATE: &str = "Save a script template…";
 pub const RECENT: &str = "Recent";
 pub const TEMPLATE_NAME: &str = "Voice lines.xlsx";
 
 pub const OPENING: &str = "Opening";
-pub const SCRIPT_CHANGED: &str = "The script changed: the list follows it";
 pub const ALL_DONE: &str = "Everything is recorded";
 pub const NO_RECORDING: &str = "Nothing is recorded here yet";
 pub const NO_PAUSES: &str = "No long pauses in it";
@@ -26,10 +21,7 @@ pub const MIC_GONE: &str = "The microphone was unplugged";
 pub const NOTHING_OPEN: &str = "nothing is open in the Studio";
 pub const NO_DIALOG: &str = "The window to choose a file did not open";
 pub const NO_MIC: &str = "No microphone";
-pub const NEW_LINE: &str = "New recording";
 pub const NO_REFERENCE: &str = "The reference is not there";
-pub const EFFECT_IN_SCRIPT: &str = "the effects come from the script: change them there";
-pub const NOTHING_KEPT: &str = "nothing is kept yet";
 pub const RECORDING_NOW: &str = "it is recording: stop first";
 pub const ONLY_PLAYER: &str = "only the Player does this: `show player` first";
 pub const ONLY_STUDIO: &str = "only the Studio does this: `show studio` first";
@@ -46,23 +38,15 @@ pub const FURTHER: &str = "Further (−)";
 pub const TRIM: &str = "Reset the cut";
 pub const TRIM_HINT: &str = "Back to the automatic cut around the voice";
 pub const SCRIPT: &str = "Script";
-pub const EXPORT: &str = "Export markers…";
-pub const EXPORT_HINT: &str = "One file for each marker, with its name and effect";
 pub const CLOSE: &str = "Close";
 pub const REFERENCE: &str = "Reference";
 pub const REFERENCE_FIRST: &str = "Before recording";
 pub const REFERENCE_FIRST_HINT: &str = "R plays the reference first, then records";
-pub const NO_EFFECT: &str = "No effect";
-pub const RENAME: &str = "Rename";
-pub const REMOVE: &str = "Remove the marker";
 pub const RECORD_NOW: &str = "Record now";
 pub const STOP: &str = "Stop";
-pub const PLAY_ALL: &str = "Play everything from here (Shift+Space)";
-pub const LOOP_MARKER: &str = "Loop marker (L)";
 pub const SKIP: &str = "Skip";
 pub const RECORD_AGAIN: &str = "Record again";
 pub const KEEP: &str = "Keep and next";
-pub const MARKER: &str = "Add marker";
 pub const PREVIOUS_TAKE: &str = "Previous take";
 pub const NEXT_TAKE: &str = "Next take";
 pub const SYSTEM_MIC: &str = "System microphone";
@@ -86,21 +70,6 @@ pub fn take(n: usize, of: usize) -> String {
 
 pub fn done(n: usize, of: usize) -> String {
     format!("{n} of {of}")
-}
-
-pub fn effect(name: &str) -> String {
-    format!("Effect: {name}")
-}
-
-pub fn exported(done: usize, left: usize) -> String {
-    let files = match done {
-        1 => "1 file".into(),
-        n => format!("{n} files"),
-    };
-    match left {
-        0 => format!("{files} in the export folder"),
-        n => format!("{files} in the export folder; {n} recorded but not kept yet"),
-    }
 }
 
 pub fn template_saved(name: &str) -> String {
@@ -244,3 +213,118 @@ pub fn channel(i: usize, of: usize) -> String {
         _ => format!("Channel {}", i + 1),
     }
 }
+
+pub const STUDIO_TITLE: &str = "Record, edit and mix";
+pub const STUDIO_HINT: &str =
+    "Open a script (.xlsx, .csv), a project (.auri) or a sound; or start an empty project";
+pub const NEW_PROJECT: &str = "New project";
+pub const NEW_PROJECT_NAME: &str = "Project";
+pub const PROJECT_CHANGED: &str =
+    "The project was changed outside: this is what it says now. Undo goes back";
+pub const NEW_CLIP: &str = "New recording";
+pub const NO_CLIP: &str = "No clip is chosen";
+pub const NOT_A_LINE: &str = "it is not a line of the script";
+pub const NOT_MASTER: &str = "the master can't do this: name a track";
+pub const NO_UNDO: &str = "nothing to undo";
+pub const NO_REDO: &str = "nothing to redo";
+pub const NO_SELECTION: &str = "nothing is selected";
+pub const NO_EFFECTS: &str = "there are no effects to save, or the preset has no name";
+pub const NOTHING_LEFT: &str = "nothing would be left of it";
+
+pub fn effects_there(of: usize) -> String {
+    match of {
+        0 => "there are no effects".into(),
+        1 => "there is 1 effect".into(),
+        n => format!("there are {n} effects"),
+    }
+}
+
+pub const TRACK: &str = "Track";
+pub const TRACKS: &str = "Tracks";
+pub const CLIP: &str = "Clip";
+pub const ADD_TRACK: &str = "+ Track";
+pub const REMOVE_TRACK: &str = "Remove the track and its clips";
+pub const MUTE_TRACK: &str = "Mute (Shift+M)";
+pub const SOLO: &str = "Solo: only this one is heard";
+pub const TRACK_EFFECTS: &str = "Its effects, on or off";
+pub const CHANNEL: &str = "Channel";
+pub const PAN: &str = "Pan";
+pub const ON: &str = "On";
+pub const OFF: &str = "Off";
+pub const KEEP_PRESET: &str = "Save as a preset of this project";
+pub const EARLIER: &str = "Earlier in the list";
+pub const STARTS: &str = "Starts at";
+pub const MUTED: &str = "Mute";
+pub const DUPLICATE: &str = "Duplicate";
+pub const WHOLE: &str = "Whole recording";
+pub const REMOVE: &str = "Remove";
+pub const REMOVE_CLIP: &str = "Its recordings stay in the audio folder";
+pub const RIPPLE: &str = "Ripple";
+pub const RIPPLE_HINT: &str = "A clip that gets longer moves the ones after it";
+pub const IMPORT: &str = "Import";
+pub const PLAY_CLIP: &str = "Play the clip (Shift+Space)";
+pub const HEAR_OTHERS: &str = "Hear the other tracks while recording";
+
+pub const EXPORT: &str = "Export…";
+pub const EXPORT_HINT: &str = "The tracks and markers you choose, in any format (Ctrl+E)";
+pub const EXPORT_TITLE: &str = "Export";
+pub const EXPORT_GO: &str = "Export";
+pub const EXPORTING_NOW: &str = "an export is still going";
+pub const SHOW_FOLDER: &str = "Show folder";
+pub const WHAT: &str = "Make";
+pub const EACH_MARKER: &str = "A file for each marker";
+pub const EACH_TRACK: &str = "A file for each track";
+pub const MIX: &str = "The mix";
+pub const ALL: &str = "All";
+pub const LINES: &str = "Script lines";
+pub const ONLY_KEPT: &str = "Only the kept ones";
+pub const ALL_LINES: &str = "All that are recorded";
+pub const STRETCH: &str = "Stretch";
+pub const BY_NAME: &str = "As each name says";
+pub const QUALITY: &str = "Quality";
+pub const BEST: &str = "Best";
+pub const GOOD: &str = "Good";
+pub const SMALL: &str = "Small files";
+pub const AS_IS: &str = "As it is";
+pub const LEVEL: &str = "Level";
+pub const TO_LUFS: &str = "To a loudness";
+pub const TO_PEAK: &str = "To a peak";
+pub const LOUDNESS_TO: &str = "Loudness";
+pub const PEAK_TO: &str = "Highest true peak";
+pub const FADERS: &str = "Volume and pan";
+pub const TAILS: &str = "Echo tails";
+pub const NAME: &str = "Name";
+pub const FOLDER: &str = "Folder";
+pub const CHOOSE: &str = "Choose…";
+
+pub fn project_rate(hz: u32) -> String {
+    format!("Project ({hz})")
+}
+
+pub fn only(name: &str) -> String {
+    format!("Only {name}")
+}
+
+pub fn files(n: usize) -> String {
+    match n {
+        0 => "Nothing to export yet".into(),
+        1 => "1 file".into(),
+        n => format!("{n} files"),
+    }
+}
+
+pub fn exported(n: usize) -> String {
+    format!("Exported: {}", files(n))
+}
+
+pub const MARKER: &str = "marker";
+pub const ADD_MARKER: &str = "Marker";
+pub const ADD_MARKER_HINT: &str =
+    "Marks the selection, or the clip, with the name of a file: it is what gets exported (M)";
+pub const NO_MARKER: &str = "no marker is chosen";
+pub const LINE_STAYS: &str = "it is a line of the script: take it out there, or skip it";
+pub const PREPARING: &str = "the reference is still being prepared";
+pub const REFERENCE_TRACK: &str = "Reference track";
+pub const REFERENCE_TRACK_HINT: &str = "What is on it is heard before a marker is recorded";
+pub const NOT_MUTED: &str = "All not muted";
+pub const IN_SELECTION: &str = "In the selection";

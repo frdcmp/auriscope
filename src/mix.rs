@@ -1,0 +1,500 @@
+//! Many tracks into two channels.
+//!
+//! Each clip is made ready ahead: cut, brought to the project's rate, with its
+//! own effects and those of its track that need a whole sound. The rest is
+//! done as it plays: the other effects of the track, its volume and pan, the
+//! master. An exported mix comes from the same [`Mixer`], so it is what was
+//! heard.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result;
+
+use crate::analysis::db_to_amp;
+use crate::audio::{DecodedAudio, Source, at_rate};
+use crate::edit::Edit;
+use crate::effects::{self, Effect, Live};
+use crate::project::{Project, Track, VOLUME};
+
+/// The channels of a sound that is ready.
+pub type Ready = Arc<Vec<Vec<f32>>>;
+
+const BLOCK: usize = 256;
+
+/// The effects done ahead on each clip, and the ones that are left for when it
+/// plays.
+fn halves(chain: &[Effect]) -> (&[Effect], &[Effect]) {
+    let whole = |e: &Effect| e.on && e.whole();
+    chain.split_at(chain.iter().rposition(whole).map_or(0, |i| i + 1))
+}
+
+/// Everything a clip that is ready depends on: two that are equal sound the
+/// same.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Recipe {
+    pub file: PathBuf,
+    edit: Edit,
+    chain: Vec<Effect>,
+    rate: u32,
+}
+
+impl Recipe {
+    /// `None`: nothing is recorded. `dry`: without any effect.
+    pub fn of(project: &Project, clip: usize, dry: bool) -> Option<Self> {
+        let c = &project.clips[clip];
+        let take = c.chosen()?;
+        let edit = take.edit();
+        if edit.pieces.is_empty() {
+            return None;
+        }
+        let on = |e: &&Effect| e.on && !dry;
+        let track = project.track_of(clip).map_or(&[][..], Track::chain);
+        let chain = c.chain().iter().chain(halves(track).0);
+        Some(Self {
+            file: take.file.clone(),
+            edit,
+            chain: chain.filter(on).cloned().collect(),
+            rate: project.sample_rate,
+        })
+    }
+
+    pub fn make(&self, audio: &DecodedAudio) -> Result<Vec<Vec<f32>>> {
+        let cut = self.edit.render(&audio.channels, audio.sample_rate());
+        let cut = at_rate(&cut, audio.sample_rate(), self.rate)?;
+        effects::apply(&self.chain, cut, self.rate)
+    }
+}
+
+/// The track's effects that are not in the clip's [`Recipe`].
+pub fn rest_of(track: &Track) -> &[Effect] {
+    halves(track.chain()).1
+}
+
+#[derive(Clone)]
+struct Placed {
+    at: usize,
+    sound: Ready,
+}
+
+#[derive(Clone)]
+struct Lane {
+    name: String,
+    gain: (f32, f32),
+    chain: Vec<Effect>,
+    clips: Vec<Placed>,
+}
+
+/// What is to be heard, all of it. It never changes: a new one takes its place.
+#[derive(Clone)]
+pub struct Program {
+    rate: u32,
+    lanes: Vec<Lane>,
+    master: (f32, f32),
+    chain: Vec<Effect>,
+    /// Where the last clip ends, and the last echo.
+    end: usize,
+    rung: usize,
+}
+
+/// Of the two channels: equal power, and 1 in the middle.
+pub fn faders(volume_db: f32, pan: f32) -> (f32, f32) {
+    if volume_db <= VOLUME.0 {
+        return (0.0, 0.0);
+    }
+    let (a, by) = (
+        (pan + 1.0) * std::f32::consts::FRAC_PI_4,
+        db_to_amp(volume_db) * std::f32::consts::SQRT_2,
+    );
+    (a.cos() * by, a.sin() * by)
+}
+
+/// What of a project is heard.
+#[derive(Debug, Clone)]
+pub struct Heard {
+    /// These tracks, muted or not; none: those that are not muted, or alone.
+    pub tracks: Option<Vec<usize>>,
+    /// Without any effect.
+    pub dry: bool,
+    /// Through the volume and pan of each track, and through the master.
+    pub faders: bool,
+    pub master: bool,
+}
+
+impl Heard {
+    pub fn all(dry: bool) -> Self {
+        Self {
+            tracks: None,
+            dry,
+            faders: true,
+            master: true,
+        }
+    }
+}
+
+impl Program {
+    /// `ready` gives each clip as its [`Recipe`] makes it; one that is not
+    /// there yet is not heard.
+    pub fn new(project: &Project, ready: impl Fn(usize) -> Option<Ready>, how: &Heard) -> Self {
+        let rate = project.sample_rate;
+        let solo = project.tracks.iter().any(|t| t.solo);
+        let frame = |secs: f64| (secs * f64::from(rate)).round() as usize;
+        let live = |chain: &[Effect]| -> Vec<Effect> {
+            let on = chain.iter().filter(|e| e.on && !how.dry);
+            on.cloned().collect()
+        };
+        let mut lanes = Vec::new();
+        let (mut end, mut rung) = (0, 0);
+        for (i, t) in project.tracks.iter().enumerate() {
+            let heard = match &how.tracks {
+                Some(these) => these.contains(&i),
+                None if solo => t.solo,
+                None => !t.mute,
+            };
+            let chain = live(rest_of(t));
+            let tail = frame(effects::tail_secs(&chain));
+            let mut clips = Vec::new();
+            for (k, c) in project.clips.iter().enumerate() {
+                if c.mute || project.track(&c.track) != Some(i) {
+                    continue;
+                }
+                if let Some(sound) = ready(k) {
+                    let at = frame(c.start);
+                    let long = sound.first().map_or(0, Vec::len);
+                    end = end.max(at + long);
+                    if heard {
+                        rung = rung.max(at + long + tail);
+                    }
+                    clips.push(Placed { at, sound });
+                }
+            }
+            let gain = match heard {
+                true if how.faders => faders(t.volume_db, t.pan),
+                true => (1.0, 1.0),
+                false => (0.0, 0.0),
+            };
+            lanes.push(Lane {
+                name: t.name.clone(),
+                gain,
+                chain,
+                clips,
+            });
+        }
+        let m = &project.master;
+        let (master, chain) = match how.master {
+            true => (faders(m.volume_db, m.pan), live(m.chain())),
+            false => ((1.0, 1.0), Vec::new()),
+        };
+        let more = frame(effects::tail_secs(&chain));
+        Self {
+            rate,
+            lanes,
+            master,
+            chain,
+            end,
+            rung: rung.max(end) + more,
+        }
+    }
+
+    pub fn end_secs(&self) -> f64 {
+        self.end as f64 / f64::from(self.rate)
+    }
+
+    /// With what rings after the last clip.
+    pub fn rung_secs(&self) -> f64 {
+        self.rung as f64 / f64::from(self.rate)
+    }
+
+    /// From one time to another, all at once.
+    pub fn render(&self, from: f64, to: f64) -> Vec<Vec<f32>> {
+        let frame = |secs: f64| (secs * f64::from(self.rate)).round().max(0.0) as usize;
+        let (from, to) = (frame(from), frame(to));
+        let mut mixer = Mixer::new(Desk::new(self.clone()));
+        let long = to.saturating_sub(from);
+        let mut out: Vec<Vec<f32>> = (0..2).map(|_| Vec::with_capacity(long)).collect();
+        let mut block = vec![vec![0.0; BLOCK]; 2];
+        for at in (from..to).step_by(BLOCK) {
+            let n = BLOCK.min(to - at);
+            mixer.read(at as u64, &mut block, n);
+            for (o, b) in out.iter_mut().zip(&block) {
+                o.extend_from_slice(&b[..n]);
+            }
+        }
+        out
+    }
+}
+
+/// Where a new program is put while the old one plays.
+#[derive(Clone)]
+pub struct Desk(Arc<Mutex<Arc<Program>>>);
+
+impl Desk {
+    pub fn new(program: Program) -> Self {
+        Self(Arc::new(Mutex::new(Arc::new(program))))
+    }
+
+    pub fn put(&self, program: Program) {
+        *self.0.lock().unwrap() = Arc::new(program);
+    }
+
+    fn now(&self) -> Arc<Program> {
+        self.0.lock().unwrap().clone()
+    }
+
+    pub fn source(&self) -> Box<dyn Source> {
+        Box::new(Mixer::new(self.clone()))
+    }
+}
+
+/// A chain at work, and the volume it had last.
+struct Strip {
+    name: String,
+    live: Vec<Live>,
+    gain: (f32, f32),
+}
+
+impl Strip {
+    fn new(name: &str, chain: &[Effect], gain: (f32, f32), rate: f64) -> Self {
+        Self {
+            name: name.to_owned(),
+            live: chain.iter().filter_map(|e| Live::new(e, rate, 2)).collect(),
+            gain,
+        }
+    }
+
+    /// The same effects with other values go on; others begin again.
+    fn follow(&mut self, chain: &[Effect], rate: f64) {
+        let same = self.live.len() == chain.len()
+            && self.live.iter_mut().zip(chain).all(|(l, e)| l.turn(e));
+        if !same {
+            self.live = Self::new("", chain, (0.0, 0.0), rate).live;
+        }
+    }
+
+    fn run(&mut self, buf: &mut [Vec<f32>], n: usize, to: (f32, f32)) {
+        self.live.iter_mut().for_each(|l| l.run(buf, n));
+        // From the volume it had to the new one, or it would click.
+        for (ch, from, to) in [(0, self.gain.0, to.0), (1, self.gain.1, to.1)] {
+            let by = (to - from) / n as f32;
+            for (i, s) in buf[ch][..n].iter_mut().enumerate() {
+                *s *= from + by * (i + 1) as f32;
+            }
+        }
+        self.gain = to;
+    }
+}
+
+/// Plays a [`Program`], and the next one when it changes.
+pub struct Mixer {
+    desk: Desk,
+    program: Arc<Program>,
+    lanes: Vec<Strip>,
+    master: Strip,
+    /// Where it is; another place is a jump, and what rings stops.
+    at: Option<u64>,
+    buf: Vec<Vec<f32>>,
+}
+
+impl Mixer {
+    pub fn new(desk: Desk) -> Self {
+        let program = desk.now();
+        let rate = f64::from(program.rate);
+        let strip = |l: &Lane| Strip::new(&l.name, &l.chain, l.gain, rate);
+        Self {
+            lanes: program.lanes.iter().map(strip).collect(),
+            master: Strip::new("", &program.chain, program.master, rate),
+            program,
+            desk,
+            at: None,
+            buf: vec![Vec::new(); 2],
+        }
+    }
+
+    fn follow(&mut self) {
+        let now = self.desk.now();
+        if Arc::ptr_eq(&now, &self.program) {
+            return;
+        }
+        let rate = f64::from(now.rate);
+        let mut old = std::mem::take(&mut self.lanes);
+        for l in &now.lanes {
+            let known = old.iter().position(|s| s.name == l.name);
+            let mut strip = match known {
+                Some(i) => old.swap_remove(i),
+                None => Strip::new(&l.name, &l.chain, l.gain, rate),
+            };
+            strip.follow(&l.chain, rate);
+            self.lanes.push(strip);
+        }
+        self.master.follow(&now.chain, rate);
+        self.program = now;
+    }
+}
+
+impl Source for Mixer {
+    fn rate(&self) -> u32 {
+        self.program.rate
+    }
+
+    fn channels(&self) -> usize {
+        2
+    }
+
+    fn frames(&self) -> u64 {
+        self.desk.now().rung as u64
+    }
+
+    fn read(&mut self, at: u64, out: &mut [Vec<f32>], n: usize) {
+        self.follow();
+        if self.at != Some(at) {
+            let all = self.lanes.iter_mut().chain([&mut self.master]);
+            all.flat_map(|s| &mut s.live).for_each(Live::clear);
+        }
+        self.at = Some(at + n as u64);
+        let at = at as usize;
+        out.iter_mut().for_each(|o| o[..n].fill(0.0));
+        for (strip, lane) in self.lanes.iter_mut().zip(&self.program.lanes) {
+            for b in &mut self.buf {
+                b.clear();
+                b.resize(n, 0.0);
+            }
+            for clip in &lane.clips {
+                let long = clip.sound.first().map_or(0, Vec::len);
+                let (from, to) = (at.max(clip.at), (at + n).min(clip.at + long));
+                if from >= to {
+                    continue;
+                }
+                for (side, b) in self.buf.iter_mut().enumerate() {
+                    let ch = &clip.sound[side.min(clip.sound.len() - 1)];
+                    let src = &ch[from - clip.at..to - clip.at];
+                    let dst = &mut b[from - at..to - at];
+                    dst.iter_mut().zip(src).for_each(|(d, s)| *d += s);
+                }
+            }
+            strip.run(&mut self.buf, n, lane.gain);
+            for (o, b) in out.iter_mut().zip(&self.buf) {
+                o.iter_mut().zip(b).for_each(|(o, b)| *o += b);
+            }
+        }
+        self.master.run(out, n, self.program.master);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{Clip, Take};
+
+    const RATE: usize = 48_000;
+
+    fn tone(secs: f64) -> Ready {
+        let n = (secs * RATE as f64) as usize;
+        let wave = |i| (i as f32 * 0.05).sin() * 0.5;
+        Arc::new(vec![(0..n).map(wave).collect()])
+    }
+
+    /// Two tracks, a second of sound on each, the second half a second later.
+    fn project() -> Project {
+        let mut p = Project::new();
+        for (name, start) in [("A", 0.0), ("B", 0.5)] {
+            p.add_track(name).unwrap();
+            p.clips.push(Clip {
+                name: name.into(),
+                track: name.into(),
+                start,
+                take: Some(1),
+                effects_on: true,
+                takes: vec![Take {
+                    file: "x.wav".into(),
+                    secs: 1.0,
+                    pieces: Vec::new(),
+                }],
+                ..Clip::default()
+            });
+        }
+        p
+    }
+
+    fn heard(p: &Project) -> Vec<Vec<f32>> {
+        let x = tone(1.0);
+        let program = Program::new(p, |_| Some(x.clone()), &Heard::all(false));
+        program.render(0.0, program.rung_secs())
+    }
+
+    #[test]
+    fn tracks_add_up_and_mute_solo_and_pan_do_what_they_say() {
+        let mut p = project();
+        let x = tone(1.0);
+        let both = heard(&p);
+        assert_eq!(both[0].len(), RATE * 3 / 2);
+        let i = RATE * 3 / 4;
+        assert!((both[0][i] - x[0][i] - x[0][i - RATE / 2]).abs() < 1e-5);
+        p.tracks[1].mute = true;
+        assert!((heard(&p)[0][i] - x[0][i]).abs() < 1e-5);
+        p.tracks[1].solo = true;
+        assert!((heard(&p)[0][i] - x[0][i - RATE / 2]).abs() < 1e-5);
+        p.tracks[1].pan = 1.0;
+        let right = heard(&p);
+        assert!(right[0][i].abs() < 1e-5 && right[1][i].abs() > 0.0);
+        p.clips[1].mute = true;
+        assert!(heard(&p)[1][i].abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_echo_rings_after_the_end_and_a_jump_stops_it() {
+        let mut p = project();
+        p.tracks[1].effects = p.preset("echo").unwrap().effects;
+        p.tracks[1].effects.retain(|e| !e.whole());
+        let out = heard(&p);
+        assert!(out[0].len() > RATE * 2);
+        assert!(out[0][RATE * 3 / 2..].iter().any(|s| s.abs() > 0.01));
+
+        let x = tone(1.0);
+        let desk = Desk::new(Program::new(&p, |_| Some(x.clone()), &Heard::all(false)));
+        let mut m = Mixer::new(desk);
+        let mut block = vec![vec![0.0; 256]; 2];
+        m.read((RATE + 1000) as u64, &mut block, 256);
+        m.read((RATE * 3 / 2 + 5) as u64, &mut block, 256);
+        assert!(block[0].iter().all(|s| s.abs() < 1e-6));
+    }
+
+    #[test]
+    fn only_what_needs_the_whole_sound_is_done_ahead() {
+        let mut p = project();
+        p.tracks[0].effects = p.preset("orc").unwrap().effects;
+        let all = p.tracks[0].effects.len();
+        assert_eq!(p.tracks[0].effects.last().unwrap().kind.key, "normalize");
+        assert_eq!(Recipe::of(&p, 0, false).unwrap().chain.len(), all);
+        p.tracks[0].effects.last_mut().unwrap().on = false;
+        let ahead = Recipe::of(&p, 0, false).unwrap().chain.len();
+        assert_eq!(ahead, 2, "pitch and drive");
+        assert_eq!(rest_of(&p.tracks[0]).len(), all - 2);
+        p.tracks[0].effects_on = false;
+        assert!(Recipe::of(&p, 0, false).unwrap().chain.is_empty());
+    }
+
+    /// Not a promise about every computer, only that it is far from the limit.
+    #[test]
+    #[ignore = "a measure, run by hand with --release"]
+    fn sixteen_tracks_with_four_effects_each() {
+        let mut p = project();
+        for i in 0..16 {
+            let name = format!("T{i}");
+            p.add_track(&name).unwrap();
+            let t = p.tracks.last_mut().unwrap();
+            for key in ["eq", "compressor", "delay", "reverb"] {
+                let kind = effects::TABLE.iter().find(|k| k.key == key).unwrap();
+                t.effects.push(Effect::new(kind));
+            }
+            let mut c = p.clips[0].clone();
+            c.name = name.clone();
+            c.track = name;
+            p.clips.push(c);
+        }
+        let x = tone(10.0);
+        let program = Program::new(&p, |_| Some(x.clone()), &Heard::all(false));
+        let since = std::time::Instant::now();
+        program.render(0.0, 10.0);
+        println!("10 s of sound in {:?}", since.elapsed());
+    }
+}

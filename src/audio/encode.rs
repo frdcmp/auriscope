@@ -5,10 +5,13 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use super::decoder::write_wav_i16;
+use serde::{Deserialize, Serialize};
+
+use super::decoder::{write_wav_f32, write_wav_i16, write_wav_i24};
 
 /// What a finished file can be. Its name says which.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Format {
     #[default]
     Wav,
@@ -61,23 +64,54 @@ impl Format {
     }
 }
 
-/// Writes a sound in the format of the file's name: 16 bits in WAV and FLAC, a
-/// high quality in MP3 and OGG.
-pub fn write(path: &Path, rate: u32, channels: &[Vec<f32>]) -> Result<()> {
+/// How exact a WAV or a FLAC is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Bits {
+    #[default]
+    #[serde(rename = "16")]
+    B16,
+    #[serde(rename = "24")]
+    B24,
+    /// Floating point; only in a WAV.
+    #[serde(rename = "32f")]
+    F32,
+}
+
+/// How good an MP3 or an OGG is, for the room it takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Quality {
+    #[default]
+    Best,
+    Good,
+    Small,
+}
+
+/// Writes a sound in the format of the file's name.
+pub fn write(
+    path: &Path,
+    rate: u32,
+    channels: &[Vec<f32>],
+    bits: Bits,
+    quality: Quality,
+) -> Result<()> {
     if channels.first().is_none_or(Vec::is_empty) {
         bail!("there is no sound to write");
     }
-    let bytes = match Format::of_file(path)? {
-        Format::Wav => return write_wav_i16(path, rate, channels),
-        Format::Mp3 => mp3(rate, channels)?,
-        Format::Flac => flac(rate, channels)?,
-        Format::Ogg => ogg(rate, channels)?,
+    let bytes = match (Format::of_file(path)?, bits) {
+        (Format::Wav, Bits::B16) => return write_wav_i16(path, rate, channels),
+        (Format::Wav, Bits::B24) => return write_wav_i24(path, rate, channels),
+        (Format::Wav, Bits::F32) => return write_wav_f32(path, rate, channels),
+        (Format::Mp3, _) => mp3(rate, channels, quality)?,
+        (Format::Flac, Bits::B16) => flac(rate, channels, 16)?,
+        (Format::Flac, _) => flac(rate, channels, 24)?,
+        (Format::Ogg, _) => ogg(rate, channels, quality)?,
     };
     std::fs::write(path, bytes)?;
     Ok(())
 }
 
-fn mp3(rate: u32, channels: &[Vec<f32>]) -> Result<Vec<u8>> {
+fn mp3(rate: u32, channels: &[Vec<f32>], quality: Quality) -> Result<Vec<u8>> {
     use mp3lame_encoder::{Builder, DualPcm, FlushGap, MonoPcm, Quality, VbrMode};
     let e = |e| anyhow!("mp3: {e}");
     let mut lame = Builder::new().context("mp3: no memory")?;
@@ -89,7 +123,12 @@ fn mp3(rate: u32, channels: &[Vec<f32>]) -> Result<Vec<u8>> {
         .map_err(e)?;
     lame.set_quality(Quality::NearBest).map_err(e)?;
     lame.set_vbr_mode(VbrMode::Mtrh).map_err(e)?;
-    lame.set_vbr_quality(Quality::Best).map_err(e)?;
+    lame.set_vbr_quality(match quality {
+        self::Quality::Best => Quality::Best,
+        self::Quality::Good => Quality::NearBest,
+        self::Quality::Small => Quality::Good,
+    })
+    .map_err(e)?;
     lame.set_to_write_vbr_tag(true).map_err(e)?;
     let mut lame = lame.build().map_err(e)?;
 
@@ -112,20 +151,21 @@ fn mp3(rate: u32, channels: &[Vec<f32>]) -> Result<Vec<u8>> {
     Ok(whole)
 }
 
-fn flac(rate: u32, channels: &[Vec<f32>]) -> Result<Vec<u8>> {
+fn flac(rate: u32, channels: &[Vec<f32>], bits: usize) -> Result<Vec<u8>> {
     use flacenc::component::BitRepr;
     use flacenc::error::Verify;
+    let top = f64::from((1i32 << (bits - 1)) - 1);
     let mut samples = Vec::with_capacity(channels[0].len() * channels.len());
     for i in 0..channels[0].len() {
         for ch in channels {
-            samples.push((f64::from(ch[i].clamp(-1.0, 1.0)) * 32767.0).round() as i32);
+            samples.push((f64::from(ch[i].clamp(-1.0, 1.0)) * top).round() as i32);
         }
     }
     let config = flacenc::config::Encoder::default()
         .into_verified()
         .map_err(|(_, e)| anyhow!("flac: {e}"))?;
     let source =
-        flacenc::source::MemSource::from_samples(&samples, channels.len(), 16, rate as usize);
+        flacenc::source::MemSource::from_samples(&samples, channels.len(), bits, rate as usize);
     let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
         .map_err(|e| anyhow!("flac: {e}"))?;
     let mut sink = flacenc::bitsink::ByteSink::new();
@@ -140,7 +180,7 @@ fn flac(rate: u32, channels: &[Vec<f32>]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn ogg(rate: u32, channels: &[Vec<f32>]) -> Result<Vec<u8>> {
+fn ogg(rate: u32, channels: &[Vec<f32>], quality: Quality) -> Result<Vec<u8>> {
     use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoderBuilder};
     let (Some(hz), Some(n)) = (
         NonZeroU32::new(rate),
@@ -151,7 +191,11 @@ fn ogg(rate: u32, channels: &[Vec<f32>]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut builder = VorbisEncoderBuilder::new(hz, n, &mut out)?;
     builder.bitrate_management_strategy(VorbisBitrateManagementStrategy::QualityVbr {
-        target_quality: 0.7,
+        target_quality: match quality {
+            Quality::Best => 0.7,
+            Quality::Good => 0.5,
+            Quality::Small => 0.2,
+        },
     });
     let mut vorbis = builder.build()?;
     // In pieces: a long sound in one go needs as much memory again.
@@ -183,11 +227,19 @@ mod tests {
                     .collect()
             };
             let sound: Vec<Vec<f32>> = (0..n).map(|c| tone(440.0 + 220.0 * c as f32)).collect();
-            for format in Format::ALL {
+            let small = [
+                (Format::Wav, Bits::B24, Quality::Best),
+                (Format::Wav, Bits::F32, Quality::Best),
+                (Format::Flac, Bits::B24, Quality::Best),
+                (Format::Mp3, Bits::B16, Quality::Small),
+                (Format::Ogg, Bits::B16, Quality::Small),
+            ];
+            let usual = Format::ALL.map(|f| (f, Bits::B16, Quality::Best));
+            for (format, bits, quality) in usual.into_iter().chain(small) {
                 let path = dir.join(format!("a{rate}.{}", format.ending()));
-                write(&path, rate, &sound).unwrap();
+                write(&path, rate, &sound, bits, quality).unwrap();
                 let back = crate::audio::decode_file(&path, &|_| {}).unwrap();
-                let what = format!("{format:?} {rate} {n}");
+                let what = format!("{format:?} {bits:?} {quality:?} {rate} {n}");
                 assert_eq!(back.channels.len(), n, "{what}");
                 let secs = |len: usize, rate: u32| len as f64 / f64::from(rate);
                 let long = secs(back.channels[0].len(), back.sample_rate());
@@ -196,7 +248,13 @@ mod tests {
                 for ch in &back.channels {
                     let mid = &ch[ch.len() / 4..ch.len() / 2];
                     let rms = (mid.iter().map(|s| s * s).sum::<f32>() / mid.len() as f32).sqrt();
-                    assert!((rms - 0.3535).abs() < 0.01, "{what}: {rms}");
+                    // The smallest OGG gives away some of the level of a tone.
+                    let far = if quality == Quality::Small {
+                        0.03
+                    } else {
+                        0.01
+                    };
+                    assert!((rms - 0.3535).abs() < far, "{what}: {rms}");
                 }
             }
         }

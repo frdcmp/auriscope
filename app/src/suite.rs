@@ -40,7 +40,7 @@ impl Suite {
     pub fn run(&self, command: Command, cx: &mut App) -> Result<(), String> {
         match &command {
             Command::Open { path } if studio::opens(path) => self.show(Part::Studio, cx)?,
-            Command::NewRecording => self.show(Part::Studio, cx)?,
+            Command::NewProject { .. } => self.show(Part::Studio, cx)?,
             Command::Show { part } => return self.show(*part, cx),
             Command::Template { path } => return self.template(path, cx),
             // One loudness for the whole program.

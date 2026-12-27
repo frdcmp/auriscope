@@ -7,8 +7,8 @@ pub mod input;
 pub mod riff;
 
 pub use decoder::{DecodedAudio, FileInfo, decode_file};
-pub use encode::Format;
-pub use engine::{Engine, Shared};
+pub use encode::{Bits, Format, Quality};
+pub use engine::{Engine, Shared, Source, at_rate};
 pub use riff::WavHeader;
 
 /// The sound servers among a list of devices, best first; none but on Linux.

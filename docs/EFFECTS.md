@@ -1,7 +1,8 @@
 # Effects and presets
 
-An effects chain is a TOML file, a *preset*. The window (the **Effects** tab), the command
-line and the recorder all use the same ones.
+An effects chain is a TOML file, a *preset*. The Player (the **Effects** tab), the Studio
+and the command line all use the same ones. In a project of the Studio each track and clip has
+its own copy: changing a preset later changes no project. See [RECORD.md](RECORD.md).
 
 ```bash
 auriscope-cli fx voice.wav --preset orc -o voice_orc.wav
@@ -16,8 +17,8 @@ One line of JSON for each file: `output`, `duration_secs`, `peak_dbfs`. The resu
 
 ## Where a preset is looked for
 
-`orc` is looked for in `effects/orc.toml` beside the script (or in the current folder), then
-among the person's own, then among the built-in ones. A name ending in `.toml` is a file.
+`orc` is looked for among the presets of the project, when one is open, then in
+`effects/orc.toml` in the current folder, then among the person's own, then among the built-in ones. A name ending in `.toml` is a file.
 The person's own are where the window saves them: `~/.config/auriscope/effects` on Linux,
 `%APPDATA%\auriscope\effects` on Windows.
 

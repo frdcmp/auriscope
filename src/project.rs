@@ -1,249 +1,1340 @@
-//! Projects: a folder with everything of a recording in it.
+//! Projects: tracks with their effects, the clips on them, and the folder
+//! everything of a project is in.
 //!
 //! ```text
 //! Orc voices/
-//!   Orc voices.auri     the lines, and under them how each take was edited
-//!   audio/              the recordings, as they came from the microphone
-//!   export/             the finished files, made again from the project
+//!   Orc voices.auri     tracks, effects, clips and how they are cut, markers
+//!   audio/              the recordings, as they came, never changed
+//!   export/             what was exported, unless another folder was asked for
 //! ```
 //!
-//! The `.auri` file is TOML, and is a script (see [`crate::session`]) with its
-//! results in it. The upper part belongs to whoever wrote it, comments
-//! included; under [`MARK`] Auriscope writes.
+//! The `.auri` file is TOML. A person may read it, and a program may write it:
+//! an open window follows what is written.
+//!
+//! A marker is a stretch of the timeline with the name of a file: it is what an
+//! export makes of the tracks that are chosen. The lines of a spreadsheet are
+//! markers, still to be recorded; their references are clips on a track of
+//! their own. The spreadsheet says nothing of how anything sounds.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::edit::Piece;
-use crate::session::{Entry, Line, Measure, Report, Script, Status, Take};
+use crate::audio::decoder::write_wav_i24;
+use crate::audio::{Format, decode_file};
+use crate::edit::{Edit, Piece};
+use crate::effects::{self, Effect, Preset};
+use crate::export::Export;
+use crate::sheet::{self, Line};
+use crate::take::{Checks, Limits, Measure, check_id, voice_length};
 
 pub const EXTENSION: &str = "auri";
 pub const AUDIO: &str = "audio";
-pub const EXPORT: &str = "export";
+/// Of the file. A project with another number is not opened.
+const FORMAT: u32 = 2;
+/// Between one clip and the next, when they are put one after the other.
+pub const GAP: f64 = 0.4;
+/// How far from its reference's length a line is still fine, as a part of it.
+const TOLERANCE: f64 = 0.35;
+pub const FIRST_TRACK: &str = "Track 1";
+pub const MASTER: &str = "Master";
+/// The track of what the lines of a script are to sound like.
+pub const REFERENCE: &str = "Reference";
 
-const MARK: &str = "# ---- From here on Auriscope writes. Add lines above. ----";
-const STATE: &str = "[[recording]]";
+pub const VOLUME: (f32, f32) = (-60.0, 12.0);
 
-/// What a project remembers of one line.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+const COLOURS: [&str; 8] = [
+    "#62d08c", "#c792ea", "#6eaafa", "#f5be5a", "#7fd1d8", "#f08a8a", "#a8c46a", "#e79ac7",
+];
+
+/// Of the references: they are not part of what is made.
+const GREY: &str = "#8a93a3";
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn usual_rate() -> u32 {
+    48_000
+}
+
+fn usual<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Recording {
-    pub id: String,
-    /// What was asked for when it was recorded: another text is another
-    /// recording. Left out: the line's.
+pub struct Project {
+    pub format: u32,
+    /// Everything is mixed at this rate.
+    #[serde(default = "usual_rate")]
+    pub sample_rate: u32,
+    /// The spreadsheet its lines come from, from the project's own folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<PathBuf>,
+    /// A clip that gets longer moves the ones after it.
     #[serde(default)]
+    pub ripple: bool,
+    #[serde(default, skip_serializing_if = "usual")]
+    pub checks: Checks,
+    /// What it was exported with last.
+    #[serde(default, skip_serializing_if = "usual")]
+    pub export: Export,
+    #[serde(default = "master")]
+    pub master: Track,
+    #[serde(default, rename = "preset", skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<Preset>,
+    #[serde(default, rename = "track")]
+    pub tracks: Vec<Track>,
+    #[serde(default, rename = "clip")]
+    pub clips: Vec<Clip>,
+    #[serde(default, rename = "marker", skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+}
+
+fn master() -> Track {
+    Track::new(MASTER, "")
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Track {
+    #[serde(default)]
+    pub name: String,
+    /// `#62d08c`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub colour: String,
+    #[serde(default)]
+    pub volume_db: f32,
+    /// From -1, left, to 1.
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mute: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub solo: bool,
+    /// What is on it is heard before a marker is recorded.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reference: bool,
+    /// Off: none of its effects does anything.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub effects_on: bool,
+    /// The preset its effects came from. The effects are what counts.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preset: String,
+    #[serde(default, rename = "effect", skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
+}
+
+impl Track {
+    fn new(name: &str, colour: &str) -> Self {
+        Self {
+            name: name.into(),
+            colour: colour.into(),
+            volume_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            reference: false,
+            effects_on: true,
+            preset: String::new(),
+            effects: Vec::new(),
+        }
+    }
+
+    /// Its effects, when they are heard.
+    pub fn chain(&self) -> &[Effect] {
+        if self.effects_on { &self.effects } else { &[] }
+    }
+
+    fn check(&self) -> Result<()> {
+        let (low, high) = VOLUME;
+        if !(low..=high).contains(&self.volume_db) {
+            bail!("volume_db goes from {low} to {high}");
+        }
+        if !(-1.0..=1.0).contains(&self.pan) {
+            bail!("pan goes from -1 to 1");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// Still to record, or to choose.
+    #[default]
+    Waiting,
+    Kept,
+    Skipped,
+}
+
+/// A sound on a track.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clip {
+    pub name: String,
+    pub track: String,
+    /// Where it begins, in seconds from the start of the project.
+    #[serde(default)]
+    pub start: f64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mute: bool,
+    /// Which of its recordings is on the track, from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take: Option<usize>,
+    /// Effects of its own, before the track's.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub effects_on: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preset: String,
+    #[serde(default, rename = "effect", skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
+    #[serde(default, rename = "recording", skip_serializing_if = "Vec::is_empty")]
+    pub takes: Vec<Take>,
+}
+
+/// A stretch of the timeline that becomes a file.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Marker {
+    /// The file: `ORC/Halt.wav`. The ending is its format.
+    pub file: String,
+    pub start: f64,
+    pub end: f64,
+    /// Where it is recorded.
+    pub track: String,
+    #[serde(default)]
+    pub status: Status,
+    /// The file as the script calls it, when it is a line of the script: what
+    /// follows is said there.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub line: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub direction: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_secs: Option<f64>,
+    /// Why the script wants it done again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retake: Option<String>,
+    /// The last such reason that was answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retake_done: Option<String>,
+}
+
+/// One recording of a clip, and how it is cut.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Take {
+    /// From the project's folder.
+    pub file: PathBuf,
+    /// How long it is; measured when it is left out.
+    #[serde(default)]
+    pub secs: f64,
+    /// What is heard of it, and where; left out, all of it.
+    #[serde(default, rename = "piece", skip_serializing_if = "Vec::is_empty")]
+    pub pieces: Vec<Piece>,
+}
+
+impl Take {
+    pub fn edit(&self) -> Edit {
+        match self.pieces.is_empty() {
+            true => Edit::span(0.0, self.secs, 0.0),
+            false => Edit::checked(self.pieces.clone(), self.secs),
+        }
+    }
+}
+
+impl Clip {
+    fn new(name: String, track: &str, start: f64) -> Self {
+        Self {
+            name,
+            track: track.to_owned(),
+            start,
+            effects_on: true,
+            ..Self::default()
+        }
+    }
+
+    /// The recording that is on the track.
+    pub fn chosen(&self) -> Option<&Take> {
+        self.takes.get(self.take?.checked_sub(1)?)
+    }
+
+    pub fn chosen_mut(&mut self) -> Option<&mut Take> {
+        self.takes.get_mut(self.take?.checked_sub(1)?)
+    }
+
+    pub fn chain(&self) -> &[Effect] {
+        if self.effects_on { &self.effects } else { &[] }
+    }
+}
+
+/// The name of a file without its ending.
+fn id(file: &str) -> &str {
+    Format::split(file).map_or(file, |s| s.0)
+}
+
+impl Marker {
+    /// Its name without the ending: two markers never have the same.
+    pub fn id(&self) -> &str {
+        id(&self.file)
+    }
+
+    pub fn format(&self) -> Format {
+        let of = Format::split(&self.file).ok().and_then(|s| s.1);
+        of.unwrap_or_default()
+    }
+
+    pub fn is(&self, name: &str) -> bool {
+        same(&self.file, name) || same(self.id(), name)
+    }
+
+    pub fn is_line(&self) -> bool {
+        !self.line.is_empty()
+    }
+
+    pub fn limits(&self) -> Limits {
+        (self.min_secs, self.max_secs)
+    }
+
+    /// How long it may become, before there is anything of it.
+    fn expected(&self) -> f64 {
+        self.max_secs
+            .or_else(|| self.min_secs.map(|m| m * 1.5))
+            .or_else(|| sheet::guess_secs(&self.text))
+            .unwrap_or(2.0)
+    }
+}
+
+/// How much two stretches have in common.
+fn shared(a: (f64, f64), b: (f64, f64)) -> f64 {
+    a.1.min(b.1) - a.0.max(b.0)
+}
+
+/// Whose effects.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rack {
+    #[default]
+    Track,
+    Clip,
+    Master,
+}
+
+/// A list of effects as it is changed: the preset it came from, whether it is
+/// heard, and the effects.
+pub struct Chain<'a> {
+    pub preset: &'a mut String,
+    pub on: &'a mut bool,
+    pub effects: &'a mut Vec<Effect>,
+}
+
+macro_rules! chain_of {
+    ($of:expr) => {{
+        let of = $of;
+        Chain {
+            preset: &mut of.preset,
+            on: &mut of.effects_on,
+            effects: &mut of.effects,
+        }
+    }};
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+impl Project {
+    pub fn new() -> Self {
+        Self {
+            format: FORMAT,
+            sample_rate: usual_rate(),
+            script: None,
+            ripple: false,
+            checks: Checks::default(),
+            export: Export::default(),
+            master: master(),
+            presets: Vec::new(),
+            tracks: Vec::new(),
+            clips: Vec::new(),
+            markers: Vec::new(),
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Which {
+            format: Option<u32>,
+        }
+        let which: Which = toml::from_str(text)?;
+        if which.format != Some(FORMAT) {
+            bail!(
+                "this project was not made with this version of Auriscope (format = {FORMAT}); its recordings are in the folder {AUDIO}"
+            );
+        }
+        let project: Self = toml::from_str(text)?;
+        project.check()?;
+        Ok(project)
+    }
+
+    /// What would not work, said by name.
+    pub fn check(&self) -> Result<()> {
+        if !(8_000..=192_000).contains(&self.sample_rate) {
+            bail!("sample_rate goes from 8000 to 192000");
+        }
+        self.master.check().context(MASTER)?;
+        if let Some(e) = self.master.effects.iter().find(|e| e.whole()) {
+            bail!("{}", not_on_master(e.kind.label));
+        }
+        for (i, t) in self.tracks.iter().enumerate() {
+            t.check().with_context(|| format!("track “{}”", t.name))?;
+            if t.name.trim().is_empty() || same(&t.name, MASTER) {
+                bail!("a track can't be called “{}”", t.name);
+            }
+            if self.tracks[..i].iter().any(|o| same(&o.name, &t.name)) {
+                bail!("two tracks are called “{}”", t.name);
+            }
+        }
+        for (i, c) in self.clips.iter().enumerate() {
+            let check = || -> Result<()> {
+                check_id(&c.name)?;
+                if self.track(&c.track).is_none() {
+                    bail!("there is no track “{}”", c.track);
+                }
+                if !c.start.is_finite() || c.start < 0.0 {
+                    bail!("start is a number of seconds from 0");
+                }
+                if c.take.is_some() && c.chosen().is_none() {
+                    bail!("take goes from 1 to its recordings, {}", c.takes.len());
+                }
+                Ok(())
+            };
+            check().with_context(|| format!("clip “{}”", c.name))?;
+            if self.clips[..i].iter().any(|o| same(&o.name, &c.name)) {
+                bail!("two clips are called “{}”", c.name);
+            }
+        }
+        for (i, m) in self.markers.iter().enumerate() {
+            let check = || -> Result<()> {
+                check_id(Format::split(&m.file)?.0)?;
+                if self.track(&m.track).is_none() {
+                    bail!("there is no track “{}”", m.track);
+                }
+                if !(m.start >= 0.0 && m.end > m.start && m.end.is_finite()) {
+                    bail!("start and end are seconds from 0, one after the other");
+                }
+                Ok(())
+            };
+            check().with_context(|| format!("marker “{}”", m.file))?;
+            if self.markers[..i].iter().any(|o| same(o.id(), m.id())) {
+                bail!("two markers are called “{}”", m.id());
+            }
+        }
+        Ok(())
+    }
+
+    // ---- tracks ------------------------------------------------------------
+
+    pub fn track(&self, name: &str) -> Option<usize> {
+        self.tracks.iter().position(|t| same(&t.name, name))
+    }
+
+    pub fn track_of(&self, clip: usize) -> Option<&Track> {
+        self.track(&self.clips.get(clip)?.track)
+            .map(|t| &self.tracks[t])
+    }
+
+    /// Adds a track; its number.
+    pub fn add_track(&mut self, name: &str) -> Result<usize> {
+        let name = name.trim();
+        if name.is_empty() || same(name, MASTER) || self.track(name).is_some() {
+            bail!("a track can't be called “{name}”, or there is one already");
+        }
+        let free = |c: &&&str| self.tracks.iter().all(|t| t.colour != **c);
+        let next = COLOURS[self.tracks.len() % COLOURS.len()];
+        let colour = COLOURS.iter().find(free).copied().unwrap_or(next);
+        self.tracks.push(Track::new(name, colour));
+        Ok(self.tracks.len() - 1)
+    }
+
+    pub fn free_track_name(&self) -> String {
+        let named = (1..).map(|n| format!("Track {n}"));
+        let mut free = named.filter(|n| self.track(n).is_none());
+        free.next().unwrap_or_default()
+    }
+
+    /// The track with this name, made if there is none.
+    fn track_called(&mut self, name: &str) -> String {
+        match self.track(name) {
+            Some(t) => self.tracks[t].name.clone(),
+            None => {
+                self.add_track(name).ok();
+                name.to_owned()
+            }
+        }
+    }
+
+    pub fn rename_track(&mut self, track: usize, to: &str) -> Result<()> {
+        let to = to.trim();
+        let other = self.track(to).is_some_and(|t| t != track);
+        if to.is_empty() || same(to, MASTER) || other {
+            bail!("a track can't be called “{to}”, or there is one already");
+        }
+        let from = std::mem::replace(&mut self.tracks[track].name, to.to_owned());
+        let clips = self.clips.iter_mut().map(|c| &mut c.track);
+        let markers = self.markers.iter_mut().map(|m| &mut m.track);
+        for t in clips.chain(markers).filter(|t| same(t, &from)) {
+            *t = to.to_owned();
+        }
+        Ok(())
+    }
+
+    /// Takes a track out, and the clips on it. Its markers stay, to be recorded
+    /// on the first track that is left.
+    pub fn remove_track(&mut self, track: usize) -> Result<()> {
+        if self.tracks.len() < 2 {
+            bail!("it is the only track");
+        }
+        let gone = self.tracks.remove(track).name;
+        self.clips.retain(|c| !same(&c.track, &gone));
+        let first = self.tracks.iter().find(|t| !t.reference);
+        let first = first.unwrap_or(&self.tracks[0]).name.clone();
+        for m in self.markers.iter_mut().filter(|m| same(&m.track, &gone)) {
+            m.track.clone_from(&first);
+        }
+        Ok(())
+    }
+
+    pub fn chain(&mut self, rack: &Rack, track: usize, clip: usize) -> Option<Chain<'_>> {
+        Some(match rack {
+            Rack::Track => chain_of!(self.tracks.get_mut(track)?),
+            Rack::Clip => chain_of!(self.clips.get_mut(clip)?),
+            Rack::Master => chain_of!(&mut self.master),
+        })
+    }
+
+    /// A preset by its name: the project's own first, then the person's and
+    /// Auriscope's.
+    pub fn preset(&self, name: &str) -> Result<Preset> {
+        match self.presets.iter().find(|p| same(&p.name, name)) {
+            Some(p) => Ok(p.clone()),
+            None => Preset::find(name, Path::new("")),
+        }
+    }
+
+    /// Puts a preset in the project, in place of one with the same name.
+    pub fn keep_preset(&mut self, preset: Preset) {
+        match self
+            .presets
+            .iter_mut()
+            .find(|p| same(&p.name, &preset.name))
+        {
+            Some(old) => *old = preset,
+            None => self.presets.push(preset),
+        }
+    }
+
+    // ---- clips -------------------------------------------------------------
+
+    pub fn clip(&self, name: &str) -> Option<usize> {
+        self.clips.iter().position(|c| same(&c.name, name))
+    }
+
+    /// How long a clip is on the track: its cut, and what its effects make of
+    /// it. Without what rings after.
+    pub fn long(&self, clip: usize) -> f64 {
+        let c = &self.clips[clip];
+        let Some(take) = c.chosen() else { return 0.0 };
+        let edit = take.edit();
+        let track = self.track_of(clip).map_or(&[][..], Track::chain);
+        (edit.end() - edit.start()) * effects::times(c.chain()) * effects::times(track)
+    }
+
+    /// Where a clip is; `None` when nothing is recorded.
+    pub fn span(&self, clip: usize) -> Option<(f64, f64)> {
+        let c = self.clips.get(clip)?;
+        c.chosen()?;
+        Some((c.start, c.start + self.long(clip)))
+    }
+
+    /// Where the last sound ends.
+    pub fn end(&self) -> f64 {
+        let ends = (0..self.clips.len()).filter_map(|i| self.span(i));
+        ends.map(|s| s.1).fold(0.0, f64::max)
+    }
+
+    /// Where something new goes, after everything there is.
+    fn next_place(&self) -> f64 {
+        let ends = self.markers.iter().map(|m| m.end);
+        match ends.fold(self.end(), f64::max) {
+            0.0 => 0.0,
+            end => end + GAP,
+        }
+    }
+
+    /// `line_1`, `line_2`…: a name nothing has.
+    pub fn free_name(&self, base: &str) -> String {
+        let base = base.trim_end_matches(|c: char| c.is_ascii_digit());
+        let base = base.trim_end_matches('_');
+        let named = (1..).map(|n| format!("{base}_{n}"));
+        let mut free = named.filter(|n| self.clip(n).is_none() && self.marker(n).is_none());
+        free.next().unwrap_or_default()
+    }
+
+    /// The name itself, when no clip has it.
+    fn clip_name(&self, name: &str) -> String {
+        match self.clip(name) {
+            None => name.to_owned(),
+            Some(_) => self.free_name(name),
+        }
+    }
+
+    // ---- markers -----------------------------------------------------------
+
+    pub fn marker(&self, name: &str) -> Option<usize> {
+        self.markers.iter().position(|m| m.is(name))
+    }
+
+    fn is_reference(&self, clip: usize) -> bool {
+        self.track_of(clip).is_some_and(|t| t.reference)
+    }
+
+    /// The clips that belong to a marker: those with most of them in it, on
+    /// any track.
+    pub fn under(&self, marker: usize) -> Vec<usize> {
+        let m = &self.markers[marker];
+        let of = |i: &usize| {
+            let Some((a, b)) = self.span(*i) else {
+                return false;
+            };
+            shared((a, b), (m.start, m.end)) > (b - a) * 0.5
+        };
+        (0..self.clips.len()).filter(of).collect()
+    }
+
+    /// The recording of a marker: what is on its track, where it is.
+    pub fn clip_of(&self, marker: usize) -> Option<usize> {
+        let m = self.markers.get(marker)?;
+        let here = |i: usize| {
+            let c = &self.clips[i];
+            let much = shared(self.span(i)?, (m.start, m.end));
+            (same(&c.track, &m.track) && much > 1e-6).then_some((i, much))
+        };
+        let all = (0..self.clips.len()).filter_map(here);
+        all.max_by(|a, b| a.1.total_cmp(&b.1)).map(|a| a.0)
+    }
+
+    /// The marker a clip belongs to.
+    pub fn marker_of(&self, clip: usize) -> Option<usize> {
+        let there = self.span(clip)?;
+        let much = |(i, m): (usize, &Marker)| (i, shared(there, (m.start, m.end)));
+        let all = self.markers.iter().enumerate().map(much);
+        let most = all.max_by(|a, b| a.1.total_cmp(&b.1));
+        most.filter(|m| m.1 > 1e-6).map(|m| m.0)
+    }
+
+    /// The marker at a time; of two, the one that begins later.
+    pub fn marker_at(&self, t: f64) -> Option<usize> {
+        let on = |i: &usize| (self.markers[*i].start..=self.markers[*i].end).contains(&t);
+        let there = (0..self.markers.len()).filter(on);
+        there.max_by(|a, b| self.markers[*a].start.total_cmp(&self.markers[*b].start))
+    }
+
+    /// A new marker, for a file with this name or one like it. Its number.
+    pub fn add_marker(&mut self, name: &str, track: &str, (a, b): (f64, f64)) -> Result<usize> {
+        let (id, format) = Format::split(name)?;
+        check_id(id)?;
+        let id = match self.marker(id) {
+            None => id.to_owned(),
+            Some(_) => self.free_name(id),
+        };
+        self.markers.push(Marker {
+            file: format!("{id}.{}", format.unwrap_or_default().ending()),
+            start: a,
+            end: b,
+            track: track.to_owned(),
+            status: Status::Kept,
+            ..Marker::default()
+        });
+        Ok(self.markers.len() - 1)
+    }
+
+    /// Another name for the file. A line stays the line it is.
+    pub fn rename_marker(&mut self, marker: usize, to: &str) -> Result<()> {
+        let (id, format) = Format::split(to)?;
+        check_id(id)?;
+        if self.marker(id).is_some_and(|m| m != marker) {
+            bail!("another one is called “{id}”");
+        }
+        let ending = format.unwrap_or(self.markers[marker].format()).ending();
+        self.markers[marker].file = format!("{id}.{ending}");
+        Ok(())
+    }
+
+    /// Somewhere else, or longer or shorter. `carry`: with what is under it.
+    pub fn place_marker(&mut self, marker: usize, a: f64, b: f64, carry: bool) {
+        let by = a - self.markers[marker].start;
+        if carry {
+            for i in self.under(marker) {
+                self.clips[i].start = (self.clips[i].start + by).max(0.0);
+            }
+        }
+        (self.markers[marker].start, self.markers[marker].end) = (a, b);
+    }
+
+    /// As long as the recording under it.
+    pub fn fit_marker(&mut self, marker: usize, clip: usize) {
+        if let Some((a, b)) = self.span(clip) {
+            (self.markers[marker].start, self.markers[marker].end) = (a, b);
+        }
+    }
+
+    // ---- what follows from a change ------------------------------------------
+
+    /// Everything from `before` on moves, when what ended there ends later.
+    fn make_room(&mut self, before: f64, end: f64) {
+        let there = |t: f64| t >= before - 1e-6;
+        let clips = self.clips.iter().filter(|c| c.chosen().is_some());
+        let starts = clips.map(|c| c.start);
+        let starts = starts.chain(self.markers.iter().map(|m| m.start));
+        let next = starts.filter(|t| there(*t)).fold(f64::INFINITY, f64::min);
+        let by = end + (next - before).min(GAP) - next;
+        if by <= 1e-9 || !by.is_finite() {
+            return;
+        }
+        for c in self.clips.iter_mut().filter(|c| there(c.start)) {
+            c.start += by;
+        }
+        for m in self.markers.iter_mut().filter(|m| there(m.start)) {
+            m.start += by;
+            m.end += by;
+        }
+    }
+
+    /// After a change: a marker that was as long as what is under it still is,
+    /// and what got longer moves what comes after, if it is to.
+    pub fn follow_change(&mut self, before: &Self) {
+        for i in 0..self.markers.len() {
+            let Some(b) = before.marker(self.markers[i].id()) else {
+                continue;
+            };
+            let m = (self.markers[i].start, self.markers[i].end);
+            if m == (before.markers[b].start, before.markers[b].end) {
+                self.follow_edges(i, before, b);
+            }
+        }
+        if !self.ripple {
+            return;
+        }
+        // Each by its name: what it was as long as, and where it is.
+        let mut grown = Vec::new();
+        for (i, m) in self.markers.iter().enumerate() {
+            if let Some(b) = before.marker(m.id()).map(|b| &before.markers[b]) {
+                grown.push((m.start, true, i, b.end - b.start));
+            }
+        }
+        for (i, c) in self.clips.iter().enumerate() {
+            let was = before.clip(&c.name).map_or(0.0, |b| before.long(b));
+            if was > 0.0 && self.marker_of(i).is_none() {
+                grown.push((c.start, false, i, was));
+            }
+        }
+        grown.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, marker, i, had) in grown {
+            let (start, end) = match marker {
+                true => (self.markers[i].start, self.markers[i].end),
+                false => self.span(i).unwrap_or_default(),
+            };
+            if end - start > had + 1e-9 {
+                self.make_room(start + had, end);
+            }
+        }
+    }
+
+    /// The edges of a marker that were those of its sounds are again.
+    fn follow_edges(&mut self, marker: usize, before: &Self, was: usize) {
+        let old: Vec<usize> = before.under(was);
+        // What is on other tracks has its own length.
+        let own = &before.markers[was].track;
+        let old: Vec<usize> = old
+            .into_iter()
+            .filter(|i| same(&before.clips[*i].track, own))
+            .collect();
+        let theirs = |i: &usize| {
+            let c = &self.clips[*i];
+            match before.clip(&c.name) {
+                Some(b) => old.contains(&b),
+                None => same(&c.track, own) && self.marker_of(*i) == Some(marker),
+            }
+        };
+        let now: Vec<usize> = (0..self.clips.len()).filter(theirs).collect();
+        // Gone to another track together: that is where it is recorded.
+        let to = now.first().map(|i| self.clips[*i].track.clone());
+        let to = to.filter(|t| now.iter().all(|i| same(&self.clips[*i].track, t)));
+        let ends = |p: &Self, of: &[usize]| {
+            let spans: Vec<_> = of.iter().filter_map(|i| p.span(*i)).collect();
+            let start = spans.iter().map(|s| s.0).reduce(f64::min)?;
+            Some((start, spans.iter().map(|s| s.1).fold(start, f64::max)))
+        };
+        let (Some(old), Some(new)) = (ends(before, &old), ends(self, &now)) else {
+            return;
+        };
+        if let Some(track) = to {
+            self.markers[marker].track = track;
+        }
+        let m = &self.markers[marker];
+        let (start, end) = (m.start, m.end);
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+        let (from, to) = (
+            if near(start, old.0) { new.0 } else { start },
+            if near(end, old.1) { new.1 } else { end },
+        );
+        let by = from - start;
+        if near(to - end, by) && by.abs() > 1e-9 {
+            // All of it went somewhere else: its reference goes with it.
+            for i in before.under(was) {
+                let there = self.clip(&before.clips[i].name);
+                if let Some(i) = there.filter(|i| self.is_reference(*i)) {
+                    self.clips[i].start = (self.clips[i].start + by).max(0.0);
+                }
+            }
+        }
+        if to > from {
+            (self.markers[marker].start, self.markers[marker].end) = (from, to);
+        }
+    }
+
+    /// All the markers with what is under them, one after the other in the
+    /// order of the list; then the clips that are under none.
+    pub fn arrange(&mut self) {
+        let under: Vec<_> = (0..self.markers.len()).map(|m| self.under(m)).collect();
+        let mut done = vec![false; self.clips.len()];
+        let mut at = 0.0;
+        for (m, clips) in under.into_iter().enumerate() {
+            let by = at - self.markers[m].start;
+            self.markers[m].start += by;
+            self.markers[m].end += by;
+            let mut end = self.markers[m].end;
+            for i in clips {
+                if !std::mem::replace(&mut done[i], true) {
+                    self.clips[i].start = (self.clips[i].start + by).max(0.0);
+                    end = end.max(self.span(i).map_or(0.0, |s| s.1));
+                }
+            }
+            at = end + GAP;
+        }
+        for i in 0..self.clips.len() {
+            if !done[i] && self.span(i).is_some() {
+                self.clips[i].start = at;
+                at += self.long(i) + GAP;
+            }
+        }
+    }
+
+    // ---- clips, one by one -----------------------------------------------------
+
+    pub fn rename_clip(&mut self, clip: usize, to: &str) -> Result<()> {
+        check_id(to)?;
+        if self.clip(to).is_some_and(|c| c != clip) {
+            bail!("another one is called “{to}”");
+        }
+        self.clips[clip].name = to.to_owned();
+        Ok(())
+    }
+
+    /// Takes a clip out; the files stay on disk. A line that has no recording
+    /// any more is to be done again.
+    pub fn remove_clip(&mut self, clip: usize) {
+        let marker = self.marker_of(clip);
+        self.clips.remove(clip);
+        if let Some(m) = marker
+            && self.clip_of(m).is_none()
+            && self.markers[m].is_line()
+        {
+            self.markers[m].status = Status::Waiting;
+        }
+    }
+
+    /// Another one like it, right after it. Its number.
+    pub fn duplicate(&mut self, clip: usize) -> usize {
+        let long = self.long(clip);
+        let mut new = self.clips[clip].clone();
+        new.name = self.free_name(&new.name);
+        new.start += long;
+        self.clips.insert(clip + 1, new);
+        clip + 1
+    }
+
+    /// Makes two clips of one, at a time of its edit. The second's number.
+    pub fn split(&mut self, clip: usize, at: f64) -> Result<usize> {
+        let c = &self.clips[clip];
+        let take = c.chosen().context("nothing is recorded in it")?;
+        let edit = take.edit();
+        let (mut left, mut right) = (edit.clone(), edit.clone());
+        left.keep(edit.start(), at);
+        right.keep(at, edit.end());
+        if left.pieces.is_empty() || right.pieces.is_empty() {
+            bail!("there is no sound on both sides of that point");
+        }
+        let long = (edit.end() - edit.start()).max(1e-9);
+        let times = self.long(clip) / long;
+        let new = Clip {
+            name: self.free_name(&c.name),
+            start: c.start + (right.start() - edit.start()) * times,
+            take: Some(1),
+            takes: vec![Take {
+                pieces: right.pieces,
+                ..take.clone()
+            }],
+            ..c.clone()
+        };
+        if let Some(t) = self.clips[clip].chosen_mut() {
+            t.pieces = left.pieces;
+        }
+        self.clips.insert(clip + 1, new);
+        Ok(clip + 1)
+    }
+
+    fn report_clips(&self) -> Vec<ClipReport> {
+        let one = |(i, c): (usize, &Clip)| ClipReport {
+            name: c.name.clone(),
+            track: c.track.clone(),
+            takes: c.takes.len(),
+            take: c.take,
+            span: self.span(i),
+        };
+        self.clips.iter().enumerate().map(one).collect()
+    }
+
+    fn report_markers(&self) -> Vec<MarkerReport> {
+        let one = |(i, m): (usize, &Marker)| MarkerReport {
+            file: m.file.clone(),
+            track: m.track.clone(),
+            line: m.line.clone(),
+            text: m.text.clone(),
+            status: m.status,
+            span: (m.start, m.end),
+            clip: self.clip_of(i).map(|c| self.clips[c].name.clone()),
+        };
+        self.markers.iter().enumerate().map(one).collect()
+    }
+
+    pub fn report(&self) -> (Vec<MarkerReport>, Vec<ClipReport>) {
+        (self.report_markers(), self.report_clips())
+    }
+
+    // ---- the script ----------------------------------------------------------
+
+    /// The first line still to do, from `from` on and then from the top.
+    pub fn next_waiting(&self, from: usize) -> Option<usize> {
+        let n = self.markers.len();
+        let waits = |i: &usize| {
+            let m = &self.markers[*i];
+            m.is_line() && m.status == Status::Waiting
+        };
+        (0..n).map(|i| (from + i) % n).find(waits)
+    }
+
+    pub fn complete(&self) -> bool {
+        self.next_waiting(0).is_none()
+    }
+
+    /// The lines as the script has them now. What was recorded for a line that
+    /// is gone stays, under a marker like any other.
+    fn follow(&mut self, lines: &[Wanted]) {
+        let mut old = std::mem::take(&mut self.markers);
+        let had = self.tracks.len();
+        for w in lines {
+            let line = &w.line;
+            let known = old
+                .iter()
+                .position(|m| m.is_line() && same(id(&m.line), id(&line.file)));
+            let new = known.is_none();
+            let mut m = known.map(|i| old.remove(i)).unwrap_or_default();
+            if new {
+                // Somebody else's by that name keeps it.
+                let taken = old.iter().any(|o| same(o.id(), id(&line.file)));
+                m.file = match taken {
+                    true => format!("{}_2.{}", id(&line.file), m.format().ending()),
+                    false => line.file.clone(),
+                };
+            } else if m.file == m.line {
+                m.file.clone_from(&line.file);
+            }
+            if self.track(&m.track).is_none() {
+                let folder = line.file.split_once('/').map_or(FIRST_TRACK, |f| f.0);
+                m.track = self.track_called(folder);
+            }
+            let other_text = !m.text.is_empty() && m.text != line.text;
+            let again = line.retake.is_some() && line.retake != m.retake_done;
+            if other_text || again {
+                m.status = Status::Waiting;
+            }
+            m.line.clone_from(&line.file);
+            m.text.clone_from(&line.text);
+            m.direction.clone_from(&line.direction);
+            (m.min_secs, m.max_secs) = (line.min_secs, line.max_secs);
+            m.retake.clone_from(&line.retake);
+            if new {
+                m.start = self.next_place();
+                m.end = m.start + w.secs.unwrap_or_else(|| m.expected());
+            }
+            self.refer(&m, w);
+            self.markers.push(m);
+        }
+        for mut m in old {
+            if m.is_line() {
+                self.drop_reference(&m.line);
+                m.line.clear();
+                self.markers.push(m);
+                let last = self.markers.len() - 1;
+                if self.clip_of(last).is_none() {
+                    self.markers.pop();
+                }
+            } else {
+                self.markers.push(m);
+            }
+        }
+        // The first time, under the tracks that are recorded.
+        let refers = self.tracks.iter().position(|t| t.reference);
+        if let Some(i) = refers.filter(|i| *i >= had) {
+            let track = self.tracks.remove(i);
+            self.tracks.push(track);
+        }
+    }
+
+    /// The clip with the reference of a line: where the line is, the first
+    /// time; after that it stays where it was put.
+    fn refer(&mut self, m: &Marker, w: &Wanted) {
+        let (Some(file), Some(secs)) = (&w.line.reference, w.secs) else {
+            return self.drop_reference(&m.line);
+        };
+        let take = Take {
+            file: file.clone(),
+            secs,
+            pieces: Vec::new(),
+        };
+        let name = reference_name(&m.line);
+        if let Some(c) = self.clip(&name).map(|i| &mut self.clips[i]) {
+            if c.chosen().is_none_or(|t| t.file != take.file) {
+                (c.takes, c.take) = (vec![take], Some(1));
+            }
+            return;
+        }
+        let track = match self.tracks.iter().find(|t| t.reference) {
+            Some(t) => t.name.clone(),
+            None => {
+                // Not in the mix: it is there to be listened to.
+                let name = self.track_called(REFERENCE);
+                if let Some(t) = self.track(&name) {
+                    (self.tracks[t].reference, self.tracks[t].mute) = (true, true);
+                    self.tracks[t].colour = GREY.into();
+                }
+                name
+            }
+        };
+        self.clips.push(Clip {
+            takes: vec![take],
+            take: Some(1),
+            ..Clip::new(name, &track, m.start)
+        });
+    }
+
+    fn drop_reference(&mut self, line: &str) {
+        let name = reference_name(line);
+        self.clips.retain(|c| !same(&c.name, &name));
+    }
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub fn not_on_master(effect: &str) -> String {
+    format!("{effect} needs a whole sound: put it on a track or a clip, not on the master")
+}
+
+fn reference_name(line: &str) -> String {
+    format!("{REFERENCE}/{}", id(line))
+}
+
+/// What is known of a project without listening to it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    pub project: PathBuf,
+    pub script: Option<PathBuf>,
+    /// Every line of the script is kept or skipped.
+    pub complete: bool,
+    pub markers: Vec<MarkerReport>,
+    pub clips: Vec<ClipReport>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MarkerReport {
+    pub file: String,
+    pub track: String,
+    /// What the script calls it; empty when it is not a line of it.
+    pub line: String,
     pub text: String,
     pub status: Status,
-    /// Which take was kept, counting from 0.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kept_take: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub file: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset: Option<String>,
-    /// The effects its finished file was made with.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub made_with: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retake_done: Option<String>,
-    #[serde(rename = "take", default, skip_serializing_if = "Vec::is_empty")]
-    pub takes: Vec<Recorded>,
+    pub span: (f64, f64),
+    /// The clip with its recording.
+    pub clip: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Recorded {
+#[derive(Debug, Clone, Serialize)]
+pub struct ClipReport {
+    pub name: String,
+    pub track: String,
+    pub takes: usize,
+    /// The one on the track, from 1.
+    pub take: Option<usize>,
+    /// Where it is, in seconds.
+    pub span: Option<(f64, f64)>,
+}
+
+/// Somebody else wrote the project's file since it was read.
+#[derive(Debug)]
+pub struct Changed;
+
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another program changed the project")
+    }
+}
+
+impl std::error::Error for Changed {}
+
+/// A project and its file.
+pub struct Session {
     pub file: PathBuf,
-    #[serde(rename = "piece", default, skip_serializing_if = "Option::is_none")]
-    pub pieces: Option<Vec<Piece>>,
+    pub project: Project,
+    /// The spreadsheet, where it is.
+    pub sheet: Option<PathBuf>,
+    lines: Vec<Wanted>,
+    /// Of the file, as it was read or written last.
+    seen: u64,
 }
 
-impl Recording {
-    /// The same for a session, which measures the takes when it opens.
-    pub(crate) fn entry(&self) -> Entry {
-        let takes = self.takes.iter().map(|t| Take {
-            file: t.file.clone(),
-            pieces: t.pieces.clone(),
-            measure: Measure::default(),
-        });
-        Entry {
-            id: self.id.clone(),
-            text: self.text.clone(),
-            status: self.status,
-            file: self.file.clone(),
-            processed: None,
-            kept_take: self.kept_take,
-            takes: takes.collect(),
-            preset: self.preset.clone(),
-            made_with: self.made_with.clone(),
-            retake_done: self.retake_done.clone(),
+fn mark(text: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// A line of the script, and how long its reference is.
+struct Wanted {
+    line: Line,
+    secs: Option<f64>,
+}
+
+/// Its lines, with how long each may be. `script` is where the spreadsheet is,
+/// from the project's folder, and so are the references then.
+fn lines_of(folder: &Path, script: &Path) -> Result<Vec<Wanted>> {
+    let read = sheet::read(&folder.join(script))?;
+    read.sound()?;
+    let beside = script.parent().unwrap_or(Path::new(""));
+    let one = |mut line: Line| {
+        line.reference = line.reference.map(|r| beside.join(r));
+        let there = line.reference.as_ref().map(|r| folder.join(r));
+        let audio = there.as_ref().and_then(|r| decode_file(r, &|_| {}).ok());
+        if line.min_secs.or(line.max_secs).is_none() {
+            let like = there.as_deref().and_then(voice_length);
+            if let Some(secs) = line.target_secs.or(like) {
+                line.min_secs = Some(secs * (1.0 - TOLERANCE));
+                line.max_secs = Some(secs * (1.0 + TOLERANCE));
+            }
         }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct State {
-    #[serde(default)]
-    recording: Vec<Recording>,
-}
-
-#[derive(Serialize)]
-struct Head {
-    title: String,
-    script: PathBuf,
-}
-
-#[derive(Serialize)]
-struct Lines {
-    line: Vec<Line>,
-}
-
-/// A project made on Windows opens elsewhere too: `/` works everywhere.
-fn portable(path: &Path) -> PathBuf {
-    path.to_string_lossy().replace('\\', "/").into()
-}
-
-/// A person's own preset comes to live in the project, so that the folder can
-/// go anywhere by itself.
-pub(crate) fn bring_preset(folder: &Path, name: &str) -> Result<()> {
-    if name.is_empty() || name.contains(['/', '\\']) || name.ends_with(".toml") {
-        return Ok(());
-    }
-    let file = format!("{name}.toml");
-    let here = folder.join("effects").join(&file);
-    let Some(own) = crate::effects::user_dir().map(|d| d.join(&file)) else {
-        return Ok(());
+        let secs = audio.map(|a| a.info.duration_secs());
+        Wanted { line, secs }
     };
-    if here.exists() || !own.exists() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(folder.join("effects"))
-        .and_then(|()| std::fs::copy(&own, &here))
-        .with_context(|| format!("copy {} into the project", own.display()))?;
-    Ok(())
+    Ok(read.lines.into_iter().map(one).collect())
 }
 
-/// The spreadsheet of a project, where it was or, when the folder went
-/// somewhere without it, the copy that is kept inside. Presets beside it come
-/// along too.
-pub(crate) fn bring_sheet(folder: &Path, source: &Path) -> Result<PathBuf> {
-    let from = folder.join(source);
-    let ext = source.extension().unwrap_or_default();
-    let copy = folder.join("script").with_extension(ext);
-    if !from.is_file() {
-        if copy.is_file() {
-            return Ok(copy);
+impl Session {
+    /// A project, or a spreadsheet: its project is the folder beside it with
+    /// the same name, made the first time.
+    pub fn open(path: &Path) -> Result<Self> {
+        let file = match sheet::is_sheet(path) {
+            true => of_sheet(path)?,
+            false => path.to_path_buf(),
+        };
+        let text =
+            std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
+        let project = Project::parse(&text).with_context(|| format!("in {}", file.display()))?;
+        let mut new = Self {
+            file: std::path::absolute(&file)?,
+            project,
+            sheet: None,
+            lines: Vec::new(),
+            seen: mark(&text),
+        };
+        if let Some(script) = &new.project.script {
+            let sheet = new.folder().join(script);
+            if !sheet.is_file() {
+                bail!("the script is not there any more: {}", sheet.display());
+            }
+            new.lines = lines_of(new.folder(), script)?;
+            new.sheet = Some(sheet);
         }
-        bail!("the script is not there any more: {}", from.display());
+        new.settle();
+        let folder = new.folder().to_path_buf();
+        let takes = new.project.clips.iter_mut().flat_map(|c| &mut c.takes);
+        for take in takes.filter(|t| t.secs <= 0.0) {
+            take.secs = decode_file(&folder.join(&take.file), &|_| {})?
+                .info
+                .duration_secs();
+        }
+        Ok(new)
     }
-    let bytes = std::fs::read(&from).with_context(|| format!("read {}", from.display()))?;
-    if from != copy && std::fs::read(&copy).ok().as_ref() != Some(&bytes) {
-        std::fs::write(&copy, &bytes).with_context(|| format!("write {}", copy.display()))?;
-    }
-    let beside = from.parent().unwrap_or(Path::new("")).join("effects");
-    for (_, preset) in crate::effects::in_folder(&beside) {
-        let to = folder
-            .join("effects")
-            .join(preset.file_name().unwrap_or_default());
-        if !to.exists() {
-            std::fs::create_dir_all(folder.join("effects"))?;
-            std::fs::copy(&preset, &to).with_context(|| format!("copy {}", preset.display()))?;
+
+    /// After the project was put back as it was before: the script still says
+    /// which lines there are.
+    pub fn settle(&mut self) {
+        if self.sheet.is_some() {
+            self.project.follow(&self.lines);
+        }
+        if self.project.tracks.is_empty() {
+            self.project.add_track(FIRST_TRACK).ok();
         }
     }
-    Ok(from)
+
+    pub fn folder(&self) -> &Path {
+        self.file.parent().unwrap_or(Path::new(""))
+    }
+
+    pub fn name(&self) -> String {
+        let stem = self.file.file_stem().unwrap_or_default();
+        stem.to_string_lossy().into_owned()
+    }
+
+    pub fn report(&self) -> Report {
+        let (markers, clips) = self.project.report();
+        Report {
+            project: self.file.clone(),
+            script: self.sheet.clone(),
+            complete: self.project.complete(),
+            markers,
+            clips,
+        }
+    }
+
+    /// Whether the file is still as it was read or written last.
+    pub fn is_ours(&self) -> bool {
+        std::fs::read_to_string(&self.file).is_ok_and(|t| mark(&t) == self.seen)
+    }
+
+    pub fn save(&mut self) -> Result<()> {
+        if !self.is_ours() {
+            return Err(Changed.into());
+        }
+        let text = toml::to_string(&self.project)?;
+        write(&self.file, &text)?;
+        self.seen = mark(&text);
+        Ok(())
+    }
+
+    /// When somebody else's is in its place, and this one is not to be lost.
+    pub fn save_beside(&self) -> Result<PathBuf> {
+        let beside = self.folder().join(format!("{} (mine).auri", self.name()));
+        write(&beside, &toml::to_string(&self.project)?)?;
+        Ok(beside)
+    }
+
+    /// Writes a recording to disk, cut around the voice: it is the one on the
+    /// track.
+    pub fn add_take(&mut self, clip: usize, samples: &[f32], rate: u32) -> Result<Measure> {
+        let id = self.project.clips[clip].name.clone();
+        let folder = self.folder();
+        // A number never used, whatever the project remembers.
+        let file = (1..)
+            .map(|n| PathBuf::from(AUDIO).join(format!("{id}.take{n}.wav")))
+            .find(|f| !folder.join(f).exists())
+            .context("no free name for the recording")?;
+        let to = folder.join(&file);
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        }
+        write_wav_i24(&to, rate, &[samples.to_vec()])
+            .with_context(|| format!("write {}", to.display()))?;
+        let measure = Measure::of(samples, rate);
+        let c = &mut self.project.clips[clip];
+        c.takes.push(Take {
+            file,
+            secs: measure.recorded_secs,
+            pieces: measure.cut().pieces,
+        });
+        c.take = Some(c.takes.len());
+        Ok(measure)
+    }
+
+    /// An empty clip to record into. Its number.
+    pub fn record(&mut self, marker: Option<usize>, track: &str, start: f64) -> Result<usize> {
+        let p = &mut self.project;
+        let name = match marker {
+            Some(m) => p.clip_name(p.markers[m].id()),
+            None => p.free_name("rec"),
+        };
+        p.clips.push(Clip::new(name, track, start));
+        Ok(p.clips.len() - 1)
+    }
+
+    /// Puts a sound file on a track. The clip's number.
+    pub fn import(&mut self, path: &Path, track: &str, start: f64) -> Result<usize> {
+        let audio = decode_file(path, &|_| {})?;
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let stem = plain(&stem);
+        let ending = path.extension().unwrap_or_default().to_string_lossy();
+        let folder = self.folder();
+        let names = std::iter::once(stem.clone()).chain((2..).map(|n| format!("{stem}_{n}")));
+        let file = names
+            .map(|n| PathBuf::from(AUDIO).join(format!("{n}.{ending}")))
+            .find(|f| !folder.join(f).exists())
+            .context("no free name for the sound")?;
+        std::fs::create_dir_all(folder.join(AUDIO))?;
+        std::fs::copy(path, folder.join(&file))
+            .with_context(|| format!("copy {}", path.display()))?;
+        let name = self.project.clip_name(&stem);
+        self.project.clips.push(Clip {
+            take: Some(1),
+            takes: vec![Take {
+                file,
+                secs: audio.info.duration_secs(),
+                pieces: Vec::new(),
+            }],
+            ..Clip::new(name, track, start)
+        });
+        Ok(self.project.clips.len() - 1)
+    }
 }
 
-/// The project of a spreadsheet: the folder beside it with the same name, made
-/// the first time.
-pub fn of_sheet(sheet: &Path) -> Result<PathBuf> {
-    let sheet = std::path::absolute(sheet)?;
-    let read = crate::sheet::read(&sheet)?;
-    let name = sheet.file_stem().unwrap_or_default().to_string_lossy();
-    let folder = sheet.parent().unwrap_or(Path::new(""));
-    let name = name.trim();
-    for name in [name.to_owned(), format!("{name} recordings")] {
-        let home = folder.join(&name);
-        let file = home.join(format!("{name}.{EXTENSION}"));
-        if file.is_file() {
-            return Ok(file);
-        }
-        if !home.exists() {
-            read.sound()?;
-            return create(folder, &name, Start::Script(&sheet));
-        }
+/// Only what can be in the name of a file anywhere.
+fn plain(name: &str) -> String {
+    let fine = |c: char| match c {
+        c if c.is_alphanumeric() || c == '-' => c,
+        _ => '_',
+    };
+    match name.chars().map(fine).collect::<String>() {
+        s if s.is_empty() => "sound".into(),
+        s => s,
     }
-    bail!(
-        "there is already a folder called “{name}” beside the script, and it is not a project: rename one of the two"
-    );
-}
-
-/// The part that is not Auriscope's, and the rest.
-fn halves(text: &str) -> (&str, &str) {
-    let state = |l: &str| l.trim() == MARK || l.trim() == STATE;
-    let mut at = 0;
-    for l in text.split_inclusive('\n') {
-        if state(l) {
-            return text.split_at(at);
-        }
-        at += l.len();
-    }
-    (text, "")
-}
-
-/// Writes the results into the project's file. What is above the mark stays as
-/// it is on disk now: somebody may have added lines since it was opened.
-pub fn save(file: &Path, report: &Report) -> Result<()> {
-    let text = std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
-    let (head, tail) = halves(&text);
-    let mut out = head.trim_end().to_owned();
-    // Lines added at the very end, under the mark, are moved up, not lost.
-    let below = toml::from_str::<Script>(tail).map(|s| s.lines);
-    let below = below.unwrap_or_default();
-    if !below.is_empty() {
-        out += "\n\n";
-        out += toml::to_string(&Lines { line: below })?.trim_end();
-    }
-    let recording = report
-        .lines
-        .iter()
-        .filter(|e| !e.takes.is_empty() || e.status != Status::Waiting || e.preset.is_some())
-        .map(|e| Recording {
-            id: e.id.clone(),
-            text: e.text.clone(),
-            status: e.status,
-            kept_take: e.kept_take,
-            file: e.file.as_deref().map(portable),
-            preset: e.preset.clone(),
-            made_with: e.made_with.clone(),
-            retake_done: e.retake_done.clone(),
-            takes: e
-                .takes
-                .iter()
-                .map(|t| Recorded {
-                    file: portable(&t.file),
-                    pieces: t.pieces.clone(),
-                })
-                .collect(),
-        })
-        .collect::<Vec<_>>();
-    // A line taken out of the script may come back: what was recorded for it
-    // is remembered.
-    let gone = toml::from_str::<State>(tail).map(|s| s.recording);
-    let gone = gone.unwrap_or_default().into_iter();
-    let known = |r: &Recording| report.lines.iter().any(|e| e.id == r.id);
-    let mut recording = recording;
-    recording.extend(gone.filter(|r| !known(r)));
-    out += &format!("\n\n{MARK}\n");
-    if !recording.is_empty() {
-        out += "\n";
-        out += &toml::to_string(&State { recording })?;
-    }
-    if out != text {
-        write(file, &out)?;
-    }
-    Ok(())
 }
 
 /// Written aside first: whoever is reading never finds half of it.
@@ -254,11 +1345,21 @@ fn write(file: &Path, text: &str) -> Result<()> {
         .with_context(|| format!("write {}", file.display()))
 }
 
+fn of_sheet(sheet: &Path) -> Result<PathBuf> {
+    let sheet = std::path::absolute(sheet)?;
+    let name = sheet.file_stem().unwrap_or_default().to_string_lossy();
+    let folder = sheet.parent().unwrap_or(Path::new(""));
+    let file = folder.join(&*name).join(format!("{name}.{EXTENSION}"));
+    match file.is_file() {
+        true => Ok(file),
+        false => create(folder, &name, Start::Script(&sheet)),
+    }
+}
+
 /// What a new project starts with.
 pub enum Start<'a> {
-    /// Something to say, not written yet.
     Empty,
-    /// The lines of a script.
+    /// The lines of a spreadsheet.
     Script(&'a Path),
     /// A sound to edit.
     Audio(&'a Path),
@@ -271,455 +1372,246 @@ pub fn create(folder: &Path, name: &str, start: Start<'_>) -> Result<PathBuf> {
     if name.is_empty() || name.contains(bad) || name.starts_with('.') || name.ends_with('.') {
         bail!("“{name}” can't be the name of a folder");
     }
-    let home = folder.join(name);
-    let file = home.join(format!("{name}.{EXTENSION}"));
+    let home = std::path::absolute(folder)?.join(name);
     if home.exists() {
         bail!("there is already a “{name}” in {}", folder.display());
     }
-    let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let text = match start {
-        Start::Empty => first_line("line_1", "Line 1")?,
-        Start::Script(path) if crate::sheet::is_sheet(path) => {
-            crate::sheet::read(path)?.sound()?;
-            let path = std::path::absolute(path)?;
-            // Beside its script the two can move together.
-            let beside = std::path::absolute(folder)
-                .ok()
-                .and_then(|f| path.strip_prefix(f).ok().map(|p| Path::new("..").join(p)));
-            let source = portable(&beside.unwrap_or(path));
-            toml::to_string(&Head {
-                title: name.to_owned(),
-                script: source,
-            })?
-        }
-        Start::Script(path) => {
-            let script = Script::load(path)?;
-            let own = script.lines.iter().filter_map(|l| l.preset.as_ref());
-            for p in own.chain(script.preset.as_ref()) {
-                // Presets beside the script come along.
-                let from = if p.ends_with(".toml") {
-                    PathBuf::from(p)
-                } else {
-                    Path::new("effects").join(format!("{p}.toml"))
-                };
-                if from.is_relative() && script.folder.join(&from).exists() {
-                    if from.components().any(|c| c.as_os_str() == "..") {
-                        bail!("{p}: put the preset beside the script, then try again");
-                    }
-                    copies.push((script.folder.join(&from), from));
-                }
-            }
-            std::fs::read_to_string(path)?
-        }
-        Start::Audio(path) => {
-            let audio = crate::audio::decode_file(path, &|_| {})?;
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            let fine = |c: char| {
-                if c.is_alphanumeric() || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            };
-            let id: String = stem.chars().map(fine).collect();
-            let ext = path.extension().unwrap_or_default().to_string_lossy();
-            let to = PathBuf::from(AUDIO).join(format!("{id}.take1.{ext}"));
-            let recording = vec![Recording {
-                id: id.clone(),
-                text: stem.to_string(),
-                status: Status::Waiting,
-                kept_take: None,
-                file: None,
-                preset: None,
-                made_with: None,
-                retake_done: None,
-                takes: vec![Recorded {
-                    file: to.clone(),
-                    pieces: Some(vec![Piece {
-                        from: 0.0,
-                        to: audio.info.duration_secs(),
-                        at: 0.0,
-                        gain_db: 0.0,
-                        fade_in: 0.0,
-                        fade_out: 0.0,
-                    }]),
-                }],
-            }];
-            copies.push((path.to_path_buf(), to));
-            let state = toml::to_string(&State { recording })?;
-            format!(
-                "sound = true\n\n{}\n{MARK}\n\n{state}",
-                first_line(&id, &stem)?
-            )
-        }
-    };
+    let mut project = Project::new();
+    if let Start::Script(path) = start {
+        sheet::read(path)?.sound()?;
+        let path = std::path::absolute(path)?;
+        // Beside its script the two can move together.
+        let beside = path.strip_prefix(home.parent().unwrap_or(&home));
+        let beside = beside.map(|p| Path::new("..").join(p));
+        let script = beside.unwrap_or(path);
+        project.script = Some(script.to_string_lossy().replace('\\', "/").into());
+        project.ripple = true;
+    }
+    if let Start::Audio(path) = start {
+        project.sample_rate = decode_file(path, &|_| {})?.sample_rate();
+    }
     std::fs::create_dir_all(home.join(AUDIO))
         .with_context(|| format!("create {}", home.display()))?;
-    for (from, to) in copies {
-        let to = home.join(to);
-        if let Some(dir) = to.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::copy(&from, &to).with_context(|| format!("copy {}", from.display()))?;
+    let file = home.join(format!("{name}.{EXTENSION}"));
+    write(&file, &toml::to_string(&project)?)?;
+    let mut session = Session::open(&file)?;
+    if let Start::Audio(path) = start {
+        let clip = session.import(path, FIRST_TRACK, 0.0)?;
+        let ending = Format::of_file(path).unwrap_or_default().ending();
+        let p = &mut session.project;
+        let file = format!("{}.{ending}", p.clips[clip].name);
+        p.add_marker(&file, FIRST_TRACK, p.span(clip).unwrap_or((0.0, 1.0)))?;
     }
-    write(&file, &text)?;
+    session.save()?;
     Ok(file)
-}
-
-fn first_line(id: &str, text: &str) -> Result<String> {
-    let line = vec![Line {
-        id: id.into(),
-        text: text.into(),
-        ..Line::default()
-    }];
-    Ok(toml::to_string(&Lines { line })?)
-}
-
-/// Where each `[[line]]` starts, and where the last one ends.
-fn blocks(head: &str) -> Vec<usize> {
-    let mut at = 0;
-    let mut found = Vec::new();
-    for l in head.split_inclusive('\n') {
-        if l.trim_start().starts_with("[[line]]") {
-            found.push(at);
-        }
-        at += l.len();
-    }
-    found.push(head.len());
-    found
-}
-
-/// Adds a line to a project that has its own, after another or at the end, and
-/// returns its name: `BASE_2`, `BASE_3`…
-pub fn insert_line(file: &Path, after: Option<usize>, base: &str, text: &str) -> Result<String> {
-    let script = Script::load(file)?;
-    if script.sheet.is_some() {
-        bail!("the lines of this project come from its script: add a row there");
-    }
-    let slots = script.slots()?.into_iter().map(|s| s.id.to_lowercase());
-    let mut taken: Vec<String> = slots.collect();
-    taken.extend(script.recordings.iter().map(|r| r.id.to_lowercase()));
-    let id = (1..)
-        .map(|n| format!("{base}_{n}"))
-        .find(|id| !taken.contains(&id.to_lowercase()))
-        .context("no free name for the line")?;
-    let old = std::fs::read_to_string(file)?;
-    let (head, tail) = halves(&old);
-    let places = blocks(head);
-    let at = after.and_then(|i| places.get(i + 1)).copied();
-    let (before, rest) = head.split_at(at.unwrap_or(head.len()));
-    let new = format!(
-        "{}\n\n{}\n{rest}{tail}",
-        before.trim_end(),
-        first_line(&id, text)?
-    );
-    write(file, &new)?;
-    Ok(id)
-}
-
-/// Adds a line at the end.
-pub fn add_line(file: &Path, text: &str) -> Result<String> {
-    insert_line(file, None, "line", text)
-}
-
-/// Gives a line another name, in the lines and in what was recorded.
-pub(crate) fn rename_line(
-    file: &Path,
-    line: usize,
-    in_line: (&str, &str),
-    in_recording: (&str, &str),
-) -> Result<()> {
-    let old = std::fs::read_to_string(file)?;
-    let (head, tail) = halves(&old);
-    let places = blocks(head);
-    let (Some(a), Some(b)) = (places.get(line), places.get(line + 1)) else {
-        bail!("no such line");
-    };
-    let swap = |text: &str, (from, to): (&str, &str)| -> String {
-        let is_id = |l: &str| {
-            let value = l.trim().strip_prefix("id").map(str::trim_start);
-            let value = value.and_then(|v| v.strip_prefix('=')).map(str::trim);
-            value.is_some_and(|v| v.trim_matches(['"', '\'']) == from)
-        };
-        let lines = text.split_inclusive('\n');
-        lines
-            .map(|l| match is_id(l) {
-                true => format!("id = \"{to}\"\n"),
-                false => l.to_owned(),
-            })
-            .collect()
-    };
-    let new = [
-        &head[..*a],
-        &swap(&head[*a..*b], in_line),
-        &head[*b..],
-        &swap(tail, in_recording),
-    ]
-    .concat();
-    write(file, &new)
-}
-
-/// Takes a line out. What was recorded for it stays on disk.
-pub(crate) fn remove_line(file: &Path, line: usize) -> Result<()> {
-    let old = std::fs::read_to_string(file)?;
-    let (head, tail) = halves(&old);
-    let places = blocks(head);
-    let (Some(a), Some(b)) = (places.get(line), places.get(line + 1)) else {
-        bail!("no such line");
-    };
-    write(file, &[&head[..*a], &head[*b..], tail].concat())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edit::Edit;
-    use crate::session::Session;
+    use crate::audio::decoder::write_wav_i16;
 
-    fn voice(secs: f64) -> Vec<f32> {
-        (0..(secs * 48_000.0) as usize)
-            .map(|i| {
-                let t = i as f64 / 48_000.0;
-                let on = if t > 0.5 && t < secs - 0.5 {
-                    0.5
-                } else {
-                    0.0005
-                };
-                ((t * 1400.0).sin() * on) as f32
-            })
+    const RATE: u32 = 48_000;
+
+    fn dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("auriscope-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Silence, a second of voice, silence.
+    fn voice() -> Vec<f32> {
+        let on = |i: usize| (RATE as usize / 2..RATE as usize * 3 / 2).contains(&i);
+        let wave = |i: usize| (i as f32 * 0.03).sin() * 0.5;
+        (0..RATE as usize * 2)
+            .map(|i| if on(i) { wave(i) } else { 0.0 })
             .collect()
     }
 
-    fn open(file: &Path) -> Session {
-        Session::open(Script::load(file).unwrap()).unwrap()
+    #[test]
+    fn what_an_agent_writes_is_read_and_a_mistake_is_named() {
+        let text = "format = 2
+[[preset]]
+name = 'Mine'
+[[preset.effect]]
+type = 'normalize'
+[[track]]
+name = 'Orc'
+[[track.effect]]
+type = 'pitch'
+semitones = -5
+[[clip]]
+name = 'Halt'
+track = 'orc'
+[[marker]]
+file = 'ORC/Halt.wav'
+start = 0
+end = 2.5
+track = 'Orc'
+";
+        let p = Project::parse(text).unwrap();
+        assert_eq!(p.tracks[0].effects[0].get("semitones"), -5.0);
+        assert!(p.tracks[0].effects_on && p.clips[0].effects_on);
+        assert_eq!(p.preset("mine").unwrap().effects.len(), 1);
+        let again = Project::parse(&toml::to_string(&p).unwrap()).unwrap();
+        assert_eq!(again, p);
+        let says = |from: &str, to: &str| {
+            let e = Project::parse(&text.replace(from, to)).unwrap_err();
+            format!("{e:#}")
+        };
+        assert!(says("format = 2", "").contains("not made with this version"));
+        assert!(says("track = 'orc'", "track = 'elf'").contains("no track “elf”"));
+        assert!(says("track = 'orc'", "trak = 'orc'").contains("trak"));
+        assert!(says("ORC/Halt.wav", "../Halt.wav").contains("marker"));
+        assert!(says("end = 2.5", "end = -1").contains("one after the other"));
+        let master = format!("{text}[[master.effect]]\ntype = 'normalize'\n");
+        assert!(format!("{:#}", Project::parse(&master).unwrap_err()).contains("master"));
+    }
+
+    /// Records a marker, as the window does.
+    fn say(s: &mut Session, marker: usize, voice: &[f32]) {
+        let before = s.project.clone();
+        let (at, track) = (before.markers[marker].start, &before.markers[marker].track);
+        let clip = match before.clip_of(marker) {
+            Some(c) => c,
+            None => s.record(Some(marker), track, at).unwrap(),
+        };
+        s.add_take(clip, voice, RATE).unwrap();
+        s.project.fit_marker(marker, clip);
+        s.project.markers[marker].status = Status::Kept;
+        s.project.follow_change(&before);
     }
 
     #[test]
-    fn a_project_keeps_its_takes_edits_and_comments() {
-        let dir = std::env::temp_dir().join(format!("auriscope-project-{}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("orc.toml");
-        std::fs::write(
-            &script,
-            "# mine\npreset = 'echo'\n[[line]]\nid = 'wake'\ntext = 'Grr'\nvariants = 2\n",
-        )
-        .unwrap();
-        let file = create(&dir, "Orc voices", Start::Script(&script)).unwrap();
-        assert!(create(&dir, "Orc voices", Start::Empty).is_err());
-        assert!(create(&dir, "../x", Start::Empty).is_err());
+    fn a_script_becomes_markers_and_goes_on_where_it_was() {
+        let dir = dir("project");
+        let csv = dir.join("lines.csv");
+        write_wav_i16(&dir.join("like.wav"), RATE, &[voice()]).unwrap();
+        let sheet = |text: &str| std::fs::write(&csv, text).unwrap();
+        sheet("File,Text,Reference,Retake\nORC/a,One,like.wav,\nELF/b.mp3,Two,,\nc,Three,,\n");
+        let mut s = Session::open(&csv).unwrap();
+        let tracks: Vec<_> = s.project.tracks.iter().map(|t| t.name.clone()).collect();
+        assert_eq!(tracks, ["ORC", "ELF", FIRST_TRACK, REFERENCE]);
+        assert!(s.project.tracks[3].reference && s.project.tracks[3].mute);
+        assert_eq!(s.project.markers[1].file, "ELF/b.mp3");
+        // As long as the reference, that is where the line will be.
+        let a = &s.project.markers[0];
+        assert!((a.end - a.start - 2.0).abs() < 0.01);
+        assert_eq!(s.project.under(0), [0]);
+        assert!(
+            s.project.clip_of(0).is_none(),
+            "the reference is no recording"
+        );
+        assert!((s.project.markers[1].start - a.end - GAP).abs() < 1e-9);
+        say(&mut s, 0, &voice());
+        assert!((s.project.markers[0].end - 1.0).abs() < 0.2);
+        // Said much longer, the next ones make room.
+        let long: Vec<f32> = voice().repeat(4);
+        say(&mut s, 0, &long);
+        let m = &s.project.markers;
+        assert!((m[1].start - m[0].end - GAP).abs() < 1e-6);
+        say(&mut s, 1, &voice());
+        assert_eq!(s.project.next_waiting(0), Some(2));
 
-        let mut s = open(&file);
-        s.add_take(0, &voice(3.0), 48_000).unwrap();
-        s.keep(0, 0).unwrap();
-        let home = file.parent().unwrap().to_path_buf();
-        assert!(home.join("audio/wake_1.take1.wav").exists());
-        let long = |p: &str| {
-            let a = crate::audio::decode_file(&home.join(p), &|_| {}).unwrap();
-            a.info.duration_secs()
-        };
-        let before = long("export/wake_1.wav");
-        s.set_preset(0, "").unwrap();
-        s.set_edit(0, 0, Some(&Edit::span(1.0, 1.5, 0.1))).unwrap();
-        s.remake(0).unwrap();
-        assert!((long("export/wake_1.wav") - 0.5).abs() < 0.001 && before > 2.0);
-        assert!((long("audio/wake_1.take1.wav") - 3.0).abs() < 0.001);
-
-        // Somebody adds a line at the end while it is open.
-        let text = std::fs::read_to_string(&file).unwrap();
-        std::fs::write(
-            &file,
-            format!("{text}\n[[line]]\nid = 'die'\ntext = 'Noo'\n"),
-        )
-        .unwrap();
+        // Its own name for a file is one the script leaves alone.
+        s.project.rename_marker(0, "Better.ogg").unwrap();
         s.save().unwrap();
-        let id = add_line(&file, "One more").unwrap();
-        assert_eq!(id, "line_1");
-        // The folder goes somewhere else, and is all there is.
-        let away = dir.join("elsewhere");
-        std::fs::rename(&home, &away).unwrap();
-        let file = away.join("Orc voices.auri");
-        assert!(
-            !std::fs::read_to_string(&file)
-                .unwrap()
-                .contains(&*dir.to_string_lossy())
-        );
-        std::fs::remove_dir_all(away.join(EXPORT)).unwrap();
-        let s = open(&file);
-        assert!(away.join("export/wake_1.wav").exists(), "made again");
-        let ids: Vec<_> = s.slots.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["wake_1", "wake_2", "die", "line_1"]);
-        assert_eq!(s.report.lines[0].status, Status::Kept);
-        assert_eq!(s.report.lines[0].takes[0].edit(), Edit::span(1.0, 1.5, 0.1));
-        assert!(s.slots[0].preset.is_none() && s.slots[1].preset.is_some());
-        let text = std::fs::read_to_string(&file).unwrap();
-        assert!(text.starts_with("# mine\n"), "{text}");
-        assert_eq!(text.matches(MARK).count(), 1);
-        std::fs::remove_dir_all(&dir).ok();
-    }
 
-    #[test]
-    fn a_name_chooses_the_format() {
-        let dir = std::env::temp_dir().join(format!("auriscope-format-{}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::create_dir_all(&dir).unwrap();
-        let sheet = dir.join("Orc.csv");
-        let write = |rows: &str| std::fs::write(&sheet, format!("File,Text\n{rows}")).unwrap();
-        write("ORC/a.mp3,Grr\n");
-        let file = of_sheet(&sheet).unwrap();
-        let mut s = open(&file);
-        s.add_take(0, &voice(2.0), 48_000).unwrap();
-        s.keep(0, 0).unwrap();
-        let out = dir.join("Orc");
-        assert!(
-            out.join("audio/ORC/a.take1.wav").exists() && out.join("export/ORC/a.mp3").exists()
-        );
-        // Another ending is the same line, made again from its take.
-        write("ORC/a.ogg,Grr\n");
-        let s = open(&file);
-        assert_eq!(s.report.lines[0].status, Status::Kept);
-        assert!(out.join("export/ORC/a.ogg").exists() && !out.join("export/ORC/a.mp3").exists());
-        write("ORC/a.ogg,Grr\nORC/a.wav,Again\nb.m4a,No\n");
-        let e = Script::load(&file).unwrap_err().to_string();
-        assert!(e.contains("Row 3") && e.contains("Row 4"), "{e}");
+        // Another text, a line that is gone with its recording, a new one.
+        sheet("File,Text,Reference,Retake\nORC/a,One!,,\nd,Four,,\n");
+        let mut s = Session::open(&csv).unwrap();
+        let of = |s: &Session, n: &str| s.project.markers[s.project.marker(n).unwrap()].clone();
+        assert_eq!(of(&s, "Better").status, Status::Waiting);
+        assert!(!of(&s, "ELF/b").is_line() && of(&s, "d").is_line());
+        assert!(s.project.marker("c").is_none());
+        assert!(s.project.clip("Reference/ORC/a").is_none());
 
-        // And in a project with its own lines, by its name.
-        let sound = dir.join("day.wav");
-        crate::audio::decoder::write_wav_i24(&sound, 48_000, &[voice(3.0)]).unwrap();
-        let file = create(&dir, "Day", Start::Audio(&sound)).unwrap();
-        let mut s = open(&file);
-        s.keep(0, 0).unwrap();
-        s.rename(0, "night.flac").unwrap();
-        assert_eq!(s.split(0, 0, 1.5).unwrap(), 1);
-        s.keep(1, 0).unwrap();
-        let s = open(&file);
-        let files: Vec<_> = s
-            .report
-            .lines
-            .iter()
-            .map(|l| l.file.clone().unwrap())
-            .collect();
-        assert_eq!(
-            files,
-            [
-                Path::new("export/night.flac"),
-                Path::new("export/night_1.flac")
-            ]
-        );
-        assert!(files.iter().all(|f| dir.join("Day").join(f).exists()));
-        assert!(!dir.join("Day/export/day.wav").exists());
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn a_spreadsheet_leads_its_project() {
-        let dir = std::env::temp_dir().join(format!("auriscope-led-{}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::create_dir_all(dir.join("refs")).unwrap();
-        crate::audio::decoder::write_wav_i24(&dir.join("refs/a.wav"), 48_000, &[voice(2.0)])
-            .unwrap();
-        let sheet = dir.join("Orc.csv");
-        let write = |rows: &str| {
-            std::fs::write(&sheet, format!("File,Text,Reference,Effect\n{rows}")).unwrap();
+        // A retake is asked for once.
+        let keep = |s: &mut Session| {
+            let m = &mut s.project.markers[0];
+            (m.status, m.retake_done) = (Status::Kept, m.retake.clone());
+            s.save().unwrap();
         };
-        write("a,Grr,refs/a.wav,\nb,Noo,,echo\n");
-        let file = of_sheet(&sheet).unwrap();
-        assert_eq!(file, dir.join("Orc/Orc.auri"));
-        assert_eq!(of_sheet(&sheet).unwrap(), file, "the same one again");
-        let mut s = open(&file);
-        // As long as the voice of the reference, one second.
-        assert!((s.slots[0].target_secs.unwrap() - 1.0).abs() < 0.05);
-        assert!(s.slots[0].max_secs.unwrap() > 1.2 && s.slots[1].max_secs.is_none());
-        s.add_take(0, &voice(2.0), 48_000).unwrap();
-        s.keep(0, 0).unwrap();
-        s.add_take(1, &voice(2.0), 48_000).unwrap();
-        s.keep(1, 0).unwrap();
+        keep(&mut s);
+        sheet("File,Text,Retake\nORC/a,One!,louder\n");
+        let mut s = Session::open(&csv).unwrap();
+        assert_eq!(of(&s, "Better").status, Status::Waiting);
+        keep(&mut s);
+        let mut s = Session::open(&csv).unwrap();
+        assert_eq!(of(&s, "Better").status, Status::Kept);
 
-        // Another text is to be done again; a row that goes may come back.
-        write("b,Nooo!,,echo\n");
-        let mut s = open(&file);
-        assert_eq!(s.slots.len(), 1);
-        assert_eq!(s.report.lines[0].status, Status::Waiting);
-        assert_eq!(s.report.lines[0].takes.len(), 1);
-        s.skip(0).unwrap();
-        write("a,Grr,,\nb,Nooo!,,echo\n");
-        let s = open(&file);
-        assert_eq!(s.report.lines[0].status, Status::Kept);
-        assert_eq!(s.report.lines[1].status, Status::Skipped);
-
-        write("a,,,\n");
-        let e = Script::load(&file).unwrap_err().to_string();
-        assert!(e.contains("Row 2: Text is empty"), "{e}");
-        // The folder alone still opens, with its own copy.
-        write("a,Grr,,\n");
-        open(&file);
-        std::fs::remove_file(&sheet).unwrap();
-        assert_eq!(open(&file).slots.len(), 1);
+        // Who else writes the file is not written over.
+        let text = std::fs::read_to_string(&s.file).unwrap();
+        std::fs::write(&s.file, text + "\n# mine\n").unwrap();
+        assert!(s.save().unwrap_err().is::<Changed>());
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn a_long_sound_becomes_many_files() {
-        let dir = std::env::temp_dir().join(format!("auriscope-split-{}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::create_dir_all(&dir).unwrap();
-        let sound = dir.join("day.wav");
-        crate::audio::decoder::write_wav_i24(&sound, 48_000, &[voice(6.0)]).unwrap();
-        let file = create(&dir, "Day", Start::Audio(&sound)).unwrap();
-        let mut s = open(&file);
-        s.keep(0, 0).unwrap();
-        assert_eq!(s.split(0, 0, 4.0).unwrap(), 1);
-        assert_eq!(s.split(0, 0, 1.0).unwrap(), 1);
-        let ids = |s: &Session| s.slots.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(&s), ["day", "day_2", "day_1"], "in the order of time");
-        assert!(s.split(1, 0, 0.5).is_err(), "not in this one");
-        s.rename(1, "MIDDLE/part").unwrap();
-        assert!(s.rename(0, "Middle/Part").is_err());
-        assert!(s.rename(0, "../x").is_err());
-        let long = |p: &str| {
-            let a = crate::audio::decode_file(&dir.join("Day").join(p), &|_| {}).unwrap();
-            a.info.duration_secs()
+    fn clips_are_split_moved_and_make_room() {
+        let dir = dir("clips");
+        let wav = dir.join("My sound.wav");
+        write_wav_i16(&wav, RATE, &[voice()]).unwrap();
+        let file = create(&dir, "P", Start::Audio(&wav)).unwrap();
+        let mut s = Session::open(&file).unwrap();
+        let p = &mut s.project;
+        assert_eq!(p.markers[0].file, "My_sound.wav");
+        let marker = |p: &Project| (p.markers[0].start, p.markers[0].end);
+        // Moved, the marker goes with it; split, it still holds both.
+        let before = p.clone();
+        p.clips[0].start = 1.0;
+        p.follow_change(&before);
+        assert_eq!(marker(p), (1.0, 3.0));
+        let before = p.clone();
+        assert_eq!(p.split(0, 0.5).unwrap(), 1);
+        p.follow_change(&before);
+        assert_eq!(marker(p), (1.0, 3.0));
+        assert_eq!(p.clips[1].start, 1.5);
+        assert!((p.long(0) - 0.5).abs() < 1e-9 && (p.long(1) - 1.5).abs() < 1e-9);
+        assert!(p.split(0, 0.0).is_err());
+        // What is on another track is not its own.
+        p.add_track("Music").unwrap();
+        let other = Clip {
+            name: "tune".into(),
+            track: "Music".into(),
+            start: 0.5,
+            ..p.clips[0].clone()
         };
-        let check = |s: &Session| {
-            assert_eq!(ids(s), ["day", "MIDDLE/part", "day_1"]);
-            assert!((long("export/day.wav") - 1.0).abs() < 0.01);
-            assert!((long("export/MIDDLE/part.wav") - 3.0).abs() < 0.01);
-            assert!((long("export/day_1.wav") - 2.0).abs() < 0.01);
-        };
-        check(&s);
-        let mut s = open(&file);
-        check(&s);
-        s.remove(1).unwrap();
-        let mut s = open(&file);
-        assert_eq!(ids(&s), ["day", "day_1"]);
-        let new = s.insert(Some(0), "line", "One more").unwrap();
-        assert_eq!((new, s.slots[1].id.as_str()), (1, "line_1"));
-        assert_eq!(ids(&open(&file)), ["day", "line_1", "day_1"]);
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn paths_are_the_same_on_every_system() {
-        let p = portable(Path::new("audio\\GOBLIN/Fight.take1.wav"));
-        assert_eq!(p, Path::new("audio/GOBLIN/Fight.take1.wav"));
-    }
-
-    #[test]
-    fn a_sound_becomes_a_project_whole() {
-        let dir = std::env::temp_dir().join(format!("auriscope-import-{}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
-        std::fs::create_dir_all(&dir).unwrap();
-        let sound = dir.join("my take (2).wav");
-        let two = [voice(2.0), voice(2.0)];
-        crate::audio::decoder::write_wav_i24(&sound, 48_000, &two).unwrap();
-        let file = create(&dir, "Edit", Start::Audio(&sound)).unwrap();
-        let mut s = open(&file);
-        let take = &s.report.lines[0].takes[0];
-        assert!((take.edit().end() - 2.0).abs() < 1e-6);
-        s.keep(0, 0).unwrap();
-        let out = file.parent().unwrap().join("export/my_take__2_.wav");
-        let out = crate::audio::decode_file(&out, &|_| {}).unwrap();
-        assert_eq!((out.channels.len(), out.frames()), (2, 96_000));
+        p.clips.push(other);
+        let before = p.clone();
+        p.clips[0].start = 0.9;
+        p.follow_change(&before);
+        assert!((marker(p).0 - 0.9).abs() < 1e-9 && marker(p).1 == 3.0);
+        *p = before.clone();
+        for c in &mut p.clips[..2] {
+            c.track = "Music".into();
+        }
+        p.follow_change(&before);
+        assert_eq!(p.markers[0].track, "Music");
+        *p = before;
+        p.clips.pop();
+        p.remove_track(1).unwrap();
+        // The marker, moved, takes them along.
+        p.place_marker(0, 0.0, 2.0, true);
+        assert_eq!((p.clips[0].start, p.clips[1].start), (0.0, 0.5));
+        p.markers.clear();
+        let copy = p.duplicate(1);
+        assert!((p.clips[copy].start - 2.0).abs() < 1e-9);
+        // Slower: longer, so the ones after it move.
+        p.ripple = true;
+        let before = p.clone();
+        let slow = "[[effect]]\ntype='stretch'\ntimes=2";
+        p.clips[0].effects = Preset::parse(slow).unwrap().effects;
+        p.follow_change(&before);
+        assert!((p.clips[1].start - 1.0).abs() < 1e-9);
+        p.rename_track(0, "Voice").unwrap();
+        assert!(p.clips.iter().all(|c| c.track == "Voice"));
+        assert!(p.remove_track(0).is_err());
+        assert!(p.rename_clip(0, "My_sound_1").is_err());
+        let m = p.add_marker("a/b.ogg", "Voice", (0.0, 1.0)).unwrap();
+        assert_eq!(p.markers[m].format(), Format::Ogg);
+        p.check().unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
 }

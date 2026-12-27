@@ -29,6 +29,9 @@ auriscope-cli render  FILE [options]             # an annotated PNG of waveform 
 auriscope-cli fx      PATH --preset P -o OUT      # the sound with effects on it, in new files
 auriscope-cli script  template LINES.xlsx         # a recording script to fill in, .xlsx or .csv
 auriscope-cli script  check LINES.xlsx            # what is wrong in it, row by row, as JSON
+auriscope-cli project new LINES.xlsx|SOUND|NAME   # a project of the Studio, .auri
+auriscope-cli project check NAME.auri             # what is in it, and what is wrong, as JSON
+auriscope-cli project export NAME.auri [OPTION..] # its files: tracks and markers, any format
 auriscope-cli --help
 auriscope-cli --version
 ```
@@ -37,7 +40,8 @@ auriscope-cli --version
 [Folders](#folders). `render` draws one file. Anything Symphonia decodes works: WAV, AIFF,
 CAF, FLAC, ALAC, APE, MP3, AAC, OGG/Vorbis, Matroska. No command ever writes to the audio it is
 given; `fx` makes new files, and refuses to put them where the originals are. See
-[EFFECTS.md](EFFECTS.md) for it, and [RECORD.md](RECORD.md) for recording from a script.
+[EFFECTS.md](EFFECTS.md) for it, and [RECORD.md](RECORD.md) for recording from a script
+and for projects.
 
 ---
 

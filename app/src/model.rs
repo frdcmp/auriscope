@@ -14,13 +14,17 @@ use auriscope::analysis::spectrum::LiveSpectrum;
 use auriscope::analysis::stats::{FileStats, compute_stats};
 use auriscope::analysis::stft::{DetailTile, Spectrogram, StftParams, ViewParams, render_view};
 use auriscope::analysis::window::WindowKind;
-use auriscope::audio::{DecodedAudio, Engine, decode_file, decoder::write_wav_i16, encode};
-use auriscope::effects::{Band, BandKind, Effect, Preset, TABLE};
+use auriscope::audio::{
+    Bits, DecodedAudio, Engine, Quality, decode_file, decoder::write_wav_i16, encode,
+};
+use auriscope::effects::Preset;
+use auriscope::project::Chain;
 use gpui_kit::{App, AppContext as _, Context, RenderImage};
 
 use crate::control::{Command, Marker, OVERLAPS, Panel, Part, State, hex};
 use crate::prefs::{CEILING, CONTRAST, Drawing, FLOOR, Look, OPACITY, SPAN};
-use crate::text;
+use crate::rack::Knob;
+use crate::{rack, text};
 
 /// How long the view holds still before the visible part is worked out finely.
 const SETTLE: Duration = Duration::from_millis(80);
@@ -216,6 +220,22 @@ impl Player {
     // ---- commands --------------------------------------------------------
 
     pub fn run(&mut self, command: Command, cx: &mut Context<Self>) -> Result<(), String> {
+        let chain = Chain {
+            preset: &mut self.preset.name,
+            on: &mut self.effects_on,
+            effects: &mut self.preset.effects,
+        };
+        let find = |name: &str| self::Preset::find(name, Path::new(""));
+        if let Some(done) = rack::change(&command, chain, find) {
+            if done.is_ok() {
+                if let Command::Preset { name } = &command {
+                    let found = self::Preset::find(name, Path::new(""));
+                    self.preset.description = found.map_or(String::new(), |p| p.description);
+                }
+                self.touch(cx);
+            }
+            return done;
+        }
         use Command::*;
         // Of a file, and there is none.
         let needs_file = !matches!(
@@ -362,69 +382,6 @@ impl Player {
                 };
                 self.set_channel();
             }
-            Command::Preset { name } => {
-                self.preset = match name.as_str() {
-                    "" => self::Preset::default(),
-                    _ => self::Preset::find(&name, Path::new("")).map_err(|e| format!("{e:#}"))?,
-                };
-                self.effects_on = !self.preset.effects.is_empty();
-                self.touch(cx);
-            }
-            EffectsOn { on } => {
-                self.effects_on = on;
-                self.touch(cx);
-            }
-            AddEffect { kind } => {
-                let found = TABLE.iter().find(|k| k.key == kind).ok_or_else(|| {
-                    let all: Vec<_> = TABLE.iter().map(|k| k.key).collect();
-                    format!("{kind}: one of {}", all.join(", "))
-                })?;
-                let mut new = self::Effect::new(found);
-                if found.key == "eq" {
-                    new.bands = starting_bands();
-                }
-                // The first of an empty chain is meant to be heard.
-                self.effects_on |= self.preset.effects.is_empty();
-                self.preset.effects.push(new);
-                self.touch(cx);
-            }
-            RemoveEffect { number } => {
-                self.effect(number)?;
-                self.preset.effects.remove(number - 1);
-                self.touch(cx);
-            }
-            SwitchEffect { number, on } => {
-                self.effect(number)?.on = on;
-                self.touch(cx);
-            }
-            Command::Knob { number, key, value } => {
-                let effect = self.effect(number)?;
-                let found = knobs(effect).into_iter().find(|k| k.key == key);
-                let knob = found.ok_or_else(|| {
-                    let all: Vec<_> = knobs(effect).into_iter().map(|k| k.key).collect();
-                    format!("{key}: one of {}", all.join(", "))
-                })?;
-                turn(effect, &key, value.clamp(knob.min, knob.max));
-                self.touch(cx);
-            }
-            AddBand { number, kind } => {
-                self.equaliser(number)?.push(self::Band {
-                    kind,
-                    hz: 1000.0,
-                    db: 0.0,
-                    q: 0.7,
-                });
-                self.touch(cx);
-            }
-            RemoveBand { number, band } => {
-                self.band(number, band)?;
-                self.equaliser(number)?.remove(band - 1);
-                self.touch(cx);
-            }
-            Command::Band { number, band, kind } => {
-                self.band(number, band)?.kind = kind;
-                self.touch(cx);
-            }
             SavePreset { path } => {
                 let mut own = self.preset.clone();
                 own.name = path
@@ -487,29 +444,6 @@ impl Player {
 
     // ---- effects -----------------------------------------------------------
 
-    fn effect(&mut self, number: usize) -> Result<&mut Effect, String> {
-        let of = self.preset.effects.len();
-        let i = number.checked_sub(1).filter(|i| *i < of);
-        i.map(|i| &mut self.preset.effects[i])
-            .ok_or_else(|| format!("there are {of} effects"))
-    }
-
-    fn equaliser(&mut self, number: usize) -> Result<&mut Vec<Band>, String> {
-        let effect = self.effect(number)?;
-        match effect.kind.key {
-            "eq" => Ok(&mut effect.bands),
-            other => Err(format!("effect {number} is {other}: only eq has bands")),
-        }
-    }
-
-    fn band(&mut self, number: usize, band: usize) -> Result<&mut Band, String> {
-        let bands = self.equaliser(number)?;
-        let of = bands.len();
-        let i = band.checked_sub(1).filter(|i| *i < of);
-        i.map(|i| &mut bands[i])
-            .ok_or_else(|| format!("there are {of} bands"))
-    }
-
     /// Puts them on a moment after the last change: a knob that is being
     /// turned changes all the time.
     fn touch(&mut self, cx: &mut Context<Self>) {
@@ -567,7 +501,13 @@ impl Player {
                 Some(p) => processed(&original, &p)?,
                 None => original,
             };
-            encode::write(&path, a.sample_rate(), &a.channels)?;
+            encode::write(
+                &path,
+                a.sample_rate(),
+                &a.channels,
+                Bits::B16,
+                Quality::Best,
+            )?;
             Ok(format!("{}: {}", text::SAVED, path.display()))
         });
         Ok(())
@@ -1096,23 +1036,6 @@ fn processed(original: &DecodedAudio, preset: &Preset) -> anyhow::Result<Arc<Dec
     Ok(Arc::new(DecodedAudio { info, channels }))
 }
 
-/// A new equaliser: one band for each thing one usually wants from it, all
-/// flat but the rumble.
-fn starting_bands() -> Vec<Band> {
-    let band = |kind, hz| Band {
-        kind,
-        hz,
-        db: 0.0,
-        q: 0.7,
-    };
-    vec![
-        band(BandKind::LowCut, 60.0),
-        band(BandKind::LowShelf, 160.0),
-        band(BandKind::Bell, 1000.0),
-        band(BandKind::HighShelf, 6000.0),
-    ]
-}
-
 /// The command line's options for a picture that looks like the window.
 fn picture_args(d: &Drawing) -> Vec<String> {
     let look = &d.look;
@@ -1144,62 +1067,6 @@ fn picture_args(d: &Drawing) -> Vec<String> {
     args.extend(look.log.then(|| "--log".into()));
     args.extend(d.stft.reassign.then(|| "--reassign".into()));
     args
-}
-
-/// How far up and down an equaliser goes by hand.
-pub const EQ_DB: f64 = 18.0;
-pub const EQ_HZ: (f64, f64) = (20.0, 20_000.0);
-pub const Q: (f64, f64) = (0.1, 30.0);
-
-/// The cuts have no level.
-pub fn is_cut(kind: BandKind) -> bool {
-    matches!(kind, BandKind::LowCut | BandKind::HighCut)
-}
-
-/// One number of an effect, as it is turned.
-pub struct Knob {
-    /// `time_ms`; of an equaliser's second band, `2.hz`.
-    pub key: String,
-    pub label: String,
-    pub min: f64,
-    pub max: f64,
-    pub value: f64,
-    pub unit: &'static str,
-}
-
-impl Knob {
-    fn by_ratio(&self) -> bool {
-        self.min > 0.0 && self.max / self.min >= 50.0
-    }
-
-    /// 0 to 1, along its bar.
-    pub fn place(&self) -> f64 {
-        if self.by_ratio() {
-            (self.value / self.min).ln() / (self.max / self.min).ln()
-        } else {
-            (self.value - self.min) / (self.max - self.min)
-        }
-    }
-
-    pub fn at(&self, place: f64) -> f64 {
-        let place = place.clamp(0.0, 1.0);
-        if self.by_ratio() {
-            self.min * (self.max / self.min).powf(place)
-        } else {
-            self.min + (self.max - self.min) * place
-        }
-    }
-
-    pub fn shown(&self) -> String {
-        let digits = match self.max - self.min {
-            r if r > 500.0 => 0,
-            r if r > 30.0 => 1,
-            _ => 2,
-        };
-        format!("{:.digits$} {}", self.value, self.unit)
-            .trim_end()
-            .replace('-', "−")
-    }
 }
 
 /// A number of the drawing, as it is slid.
@@ -1254,67 +1121,6 @@ impl Slide {
                 spectrogram: value,
             },
         }
-    }
-}
-
-pub fn knobs(effect: &Effect) -> Vec<Knob> {
-    let params = effect.kind.params.iter().zip(&effect.values);
-    let mut all: Vec<Knob> = params
-        .map(|(p, v)| {
-            // `time_ms` reads better as `time`: the unit is on the number.
-            let words: Vec<_> = p.key.split('_').collect();
-            let said = usize::from(words.len() > 1 && !p.unit.is_empty());
-            let label = match p.key {
-                "wet" => "mix".into(),
-                _ => words[..words.len() - said].join(" "),
-            };
-            Knob {
-                key: p.key.into(),
-                label,
-                min: p.min,
-                max: p.max,
-                value: *v,
-                unit: p.unit,
-            }
-        })
-        .collect();
-    for (i, b) in effect.bands.iter().enumerate() {
-        let n = i + 1;
-        let mut add = |key: &str, label: String, (min, max), value, unit| {
-            all.push(Knob {
-                key: format!("{n}.{key}"),
-                label,
-                min,
-                max,
-                value,
-                unit,
-            });
-        };
-        let name = b.kind.label().to_lowercase();
-        add("hz", name, EQ_HZ, b.hz, "Hz");
-        if !is_cut(b.kind) {
-            add("db", "up or down".into(), (-EQ_DB, EQ_DB), b.db, "dB");
-        }
-        add("q", "narrowness".into(), Q, b.q, "");
-    }
-    all
-}
-
-fn turn(effect: &mut Effect, key: &str, value: f64) {
-    if let Some((n, key)) = key.split_once('.') {
-        let band = n
-            .parse::<usize>()
-            .ok()
-            .and_then(|n| effect.bands.get_mut(n - 1));
-        if let Some(b) = band {
-            *match key {
-                "hz" => &mut b.hz,
-                "db" => &mut b.db,
-                _ => &mut b.q,
-            } = value;
-        }
-    } else if let Some(i) = effect.kind.params.iter().position(|p| p.key == key) {
-        effect.values[i] = value;
     }
 }
 

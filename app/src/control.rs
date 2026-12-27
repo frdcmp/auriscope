@@ -8,7 +8,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
 use auriscope::effects::BandKind;
-use auriscope::session::{Problem, Status};
+use auriscope::export::Made;
+use auriscope::project::{ClipReport, MarkerReport, Rack, Track};
+use auriscope::take::Problem;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +176,11 @@ pub enum Command {
     RemoveEffect {
         number: usize,
     },
+    /// To another place of the list.
+    MoveEffect {
+        number: usize,
+        to: usize,
+    },
     SwitchEffect {
         number: usize,
         on: bool,
@@ -211,42 +218,125 @@ pub enum Command {
     },
 
     // From here on, the Studio's.
-    /// A project without a script, empty.
-    NewRecording,
+    /// An empty project, in the folder of projects.
+    NewProject {
+        name: Option<String>,
+    },
     Close,
+    /// Puts it on disk now; it goes there by itself a moment after a change.
+    Save,
     /// A spreadsheet to fill in.
     Template {
         path: PathBuf,
     },
-    /// Starts, or stops. `again`: a new take of the same line, also where
-    /// there is no script.
+    /// By name, or by its number from 1.
+    Track {
+        which: String,
+    },
+    AddTrack {
+        name: Option<String>,
+    },
+    RenameTrack {
+        name: String,
+    },
+    RemoveTrack,
+    /// To another place of the list, from 1.
+    MoveTrack {
+        to: usize,
+    },
+    /// Where a command takes a track, none is the selected one, and `master`
+    /// the master.
+    Fader {
+        db: f32,
+        track: Option<String>,
+    },
+    /// From -1, left, to 1.
+    Pan {
+        to: f32,
+        track: Option<String>,
+    },
+    MuteTrack {
+        on: bool,
+        track: Option<String>,
+    },
+    Solo {
+        on: bool,
+        track: Option<String>,
+    },
+    TrackEffects {
+        on: bool,
+        track: Option<String>,
+    },
+    TrackColour {
+        colour: Rgb,
+        track: Option<String>,
+    },
+    /// Whose effects the commands about effects are for.
+    Rack {
+        of: Rack,
+    },
+    /// Which effect is open under the tracks; none closes it.
+    ShowEffect {
+        number: Option<usize>,
+    },
+    /// The effects as they are, as a preset of the project.
+    KeepPreset {
+        name: String,
+    },
+    /// Starts, or stops. `again`: a new take of the same clip.
     Record {
         #[serde(default)]
         again: bool,
     },
-    PlayAll,
-    /// Without its effects.
+    /// The clip alone, to its end.
+    PlayClip,
+    /// The same, without any effect.
     PlayDry,
     Escape,
-    /// Hears the line's reference.
+    /// Hears what is on the tracks with references, where the marker is.
     Reference,
     /// Whether it is heard before each recording.
     ReferenceFirst {
         on: bool,
     },
+    /// Whether the other tracks are heard while recording.
+    HearOthers {
+        on: bool,
+    },
     /// Keeps the take, and goes to the next line to do.
     Keep,
     Skip,
-    /// A line's file, its number from 1, `next` or `previous`.
-    Line {
+    /// A marker's file, its number from 1, `next` or `previous`.
+    Marker {
+        which: String,
+    },
+    /// Around the selection, or the clip, or from the playhead on.
+    AddMarker {
+        name: Option<String>,
+    },
+    /// The file the marker becomes.
+    RenameMarker {
+        name: String,
+    },
+    PlaceMarker {
+        from: f64,
+        to: f64,
+        /// With what is under it.
+        carry: bool,
+    },
+    /// Only the marker: what is under it stays.
+    RemoveMarker,
+    /// Whether what is on the track is heard before recording.
+    ReferenceTrack {
+        on: bool,
+        track: Option<String>,
+    },
+    /// A clip's name, its number from 1, `next` or `previous`.
+    Clip {
         which: String,
     },
     Take {
         number: usize,
-    },
-    /// The line's effects, when no script says them.
-    Effect {
-        name: String,
     },
     /// A part of its name; none for the system's.
     Mic {
@@ -264,19 +354,23 @@ pub enum Command {
     Snap {
         on: bool,
     },
+    /// A clip that gets longer moves the ones after it.
+    Ripple {
+        on: bool,
+    },
     ScriptPanel {
         on: bool,
     },
     Undo,
     Redo,
-    /// Cuts the marker's sound at the playhead.
+    /// Cuts the clip in two at the playhead.
     Split,
     /// Joins a piece to the next.
     Join,
     /// Takes the selection out, or the chosen piece, and closes the hole.
     Cut,
     /// The same, leaving silence.
-    Mute,
+    Silence,
     /// Keeps only the selection.
     Crop,
     Pauses,
@@ -288,34 +382,64 @@ pub enum Command {
     Volume {
         db: f32,
     },
-    /// Makes two markers of one, at the playhead.
-    Marker,
+    /// Where the clip starts.
+    MoveClip {
+        at: f64,
+        /// To another track, by its name.
+        track: Option<String>,
+    },
+    MuteClip {
+        on: bool,
+    },
+    Duplicate,
+    /// All the markers one after the other, in the order of the list, with what
+    /// is under them.
+    Arrange,
+    /// A sound file onto a track; left out, the selected one and the playhead.
+    Import {
+        path: PathBuf,
+        track: Option<String>,
+        at: Option<f64>,
+    },
+    /// The clip.
     Rename {
         name: String,
     },
-    /// Takes the marker out; its recordings stay on disk.
-    Remove,
-    /// Shows the finished files, one for each marker.
-    Export,
+    /// Takes the clip out; its recordings stay on disk.
+    RemoveClip,
+    ExportPanel {
+        on: bool,
+    },
+    /// Changes what to export, without doing it. The words are those of the
+    /// command line: `mix`, `lufs=-16`.
+    ExportOptions {
+        words: Vec<String>,
+    },
+    /// Changes them, and does it.
+    Export {
+        words: Vec<String>,
+    },
+    StopExport,
     /// Nothing but the answer.
     State,
 }
 
-/// A line of the script, and its marker.
 #[derive(Debug, Clone, Serialize)]
-pub struct LineState {
-    pub file: String,
-    pub text: String,
-    pub status: Status,
-    pub takes: usize,
-    /// The one on the track, from 1.
-    pub take: Option<usize>,
-    /// Where it is on the track.
-    pub marker: Option<(f64, f64)>,
+pub struct MarkerState {
+    #[serde(flatten)]
+    pub marker: MarkerReport,
     pub voice_secs: Option<f64>,
     pub problems: Vec<Problem>,
-    /// Its finished file.
-    pub exported: Option<PathBuf>,
+}
+
+/// The export that is being made, or the last one.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportState {
+    pub running: bool,
+    pub done: usize,
+    pub of: usize,
+    pub files: Vec<Made>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -323,19 +447,34 @@ pub struct StudioState {
     pub project: PathBuf,
     /// The spreadsheet it follows.
     pub script: Option<PathBuf>,
-    pub line: String,
+    /// The file on disk is as it is here.
+    pub saved: bool,
+    pub marker: Option<String>,
+    pub clip: Option<String>,
+    pub track: String,
+    pub rack: Rack,
     /// idle, playing, reference, recording or testing.
     pub phase: &'static str,
     pub at: f64,
+    pub end: f64,
     pub selection: Option<(f64, f64)>,
     pub view: (f64, f64),
     pub looping: bool,
+    pub ripple: bool,
     pub reference_first: bool,
+    pub hear_others: bool,
     pub microphone: Option<String>,
     pub complete: bool,
     pub busy: Option<String>,
     pub error: Option<String>,
-    pub lines: Vec<LineState>,
+    pub master: Track,
+    pub tracks: Vec<Track>,
+    pub presets: Vec<String>,
+    pub markers: Vec<MarkerState>,
+    pub clips: Vec<ClipReport>,
+    /// What an export would do now.
+    pub export_options: auriscope::export::Export,
+    pub export: Option<ExportState>,
 }
 
 /// A marker the file carries.
@@ -388,7 +527,7 @@ pub struct State {
     pub studio: Option<StudioState>,
 }
 
-pub const HELP: &str = "\
+const COMMANDS: &str = "\
 Control the open Auriscope window; it answers with its state, as JSON
 
   open FILE            play | pause | toggle      seek SECONDS
@@ -402,8 +541,9 @@ Control the open Auriscope window; it answers with its state, as JSON
   spectrum on|off      show player|studio         channel N|all
   panel overview|levels|file|effects|view         state
   preset NAME|none     effects_on on|off          add_effect KIND
-  remove_effect N      switch_effect N on|off     knob N KEY VALUE
-  add_band N KIND      remove_band N BAND         band N BAND KIND
+  remove_effect N      switch_effect N on|off     move_effect N TO
+  knob N KEY VALUE     add_band N KIND            remove_band N BAND
+  band N BAND KIND
   save_preset FILE     save_sound FILE            picture FILE.png
 
 A knob of an equaliser is a band's: `knob 1 3.hz 2500`, `3.db`, `3.q`. The kinds
@@ -411,19 +551,44 @@ of band: low_cut, low_shelf, bell, high_shelf, high_cut.
 
 In the Studio (open a .xlsx, .csv or .auri; or `show studio`, then a sound)
 
-  new_recording        close                      template FILE.xlsx
-  record [again]       keep                       skip
-  play_all             play_dry                   escape
-  reference            reference_first on|off     line FILE|N|next|previous
-  take N               effect NAME|none           mic NAME|default
-  mic_channel N|auto   mic_test                   tool move|select|split
-  snap on|off          script_panel on|off        undo | redo
-  split | join         cut | mute | crop          pauses | trim | whole
-  volume DB            marker                     rename FILE
-  remove               export
+Projects  new_project [NAME]   close                 save
+          template FILE.xlsx   import FILE [TRACK [SECONDS]]
+Tracks    track NAME|N         add_track [NAME]      rename_track NAME
+          remove_track         move_track N          fader DB [TRACK]
+          pan -1..1 [TRACK]    solo on|off [TRACK]   mute_track on|off [TRACK]
+          track_effects on|off [TRACK]               track_colour RRGGBB [TRACK]
+          reference_track on|off [TRACK]
+Effects   rack track|clip|master, then the commands for effects above
+          keep_preset NAME     show_effect N|none
+Markers   marker FILE|N|next|previous                add_marker [FILE]
+          rename_marker FILE   remove_marker         place_marker FROM TO [carry]
+Clips     clip NAME|N|next|previous                  move_clip SECONDS [TRACK]
+          rename NAME          duplicate             remove_clip
+          mute_clip on|off     arrange               ripple on|off
+          split | join         cut | silence | crop  pauses | trim | whole
+          volume DB            take N                undo | redo
+Recording record [again]       keep | skip           reference
+          reference_first on|off                     hear_others on|off
+          mic NAME|default     mic_channel N|auto    mic_test
+Listening play | pause         play_clip | play_dry  escape
+Window    tool move|select|split                     snap on|off
+          script_panel on|off  export_panel on|off
+Export    export [OPTIONS]     export_options OPTIONS                stop_export
+
+A marker is a stretch of the timeline with the name of a file: exporting makes
+that file of the tracks that are chosen. The lines of a script are markers. A
+track with references is heard before a marker is recorded.
+
+TRACK is a name; left out, the selected one; `master` is the master. OPTIONS:
+
+{WORDS}
 
 `record` starts, and stops when it is recording. A picture or a sound that is
 being opened is there when `busy` is null again.";
+
+pub fn help() -> String {
+    COMMANDS.replace("{WORDS}", auriscope::export::WORDS)
+}
 
 /// A command as it is written on a command line.
 pub fn parse(words: &[String]) -> Result<Command> {
@@ -474,8 +639,10 @@ pub fn parse(words: &[String]) -> Result<Command> {
             name => name.into(),
         })
     };
+    // The rest is said or not.
+    let more = |i: usize| words.get(i).cloned();
     let Some(name) = words.first() else {
-        bail!("{HELP}");
+        bail!("{}", help());
     };
     Ok(match name.as_str() {
         "open" => Command::Open {
@@ -554,6 +721,10 @@ pub fn parse(words: &[String]) -> Result<Command> {
             kind: word(1)?.into(),
         },
         "remove_effect" => Command::RemoveEffect { number: count(1)? },
+        "move_effect" => Command::MoveEffect {
+            number: count(1)?,
+            to: count(2)?,
+        },
         "switch_effect" => Command::SwitchEffect {
             number: count(1)?,
             on: on(2)?,
@@ -579,9 +750,57 @@ pub fn parse(words: &[String]) -> Result<Command> {
         "save_preset" => Command::SavePreset { path: path(1)? },
         "save_sound" => Command::SaveSound { path: path(1)? },
         "picture" => Command::Picture { path: path(1)? },
-        "new_recording" => Command::NewRecording,
+        "new_project" => Command::NewProject { name: more(1) },
         "close" => Command::Close,
+        "save" => Command::Save,
         "template" => Command::Template { path: path(1)? },
+        "track" => Command::Track {
+            which: word(1)?.into(),
+        },
+        "add_track" => Command::AddTrack { name: more(1) },
+        "rename_track" => Command::RenameTrack {
+            name: word(1)?.into(),
+        },
+        "remove_track" => Command::RemoveTrack,
+        "move_track" => Command::MoveTrack { to: count(1)? },
+        "fader" => Command::Fader {
+            db: num(1)? as f32,
+            track: more(2),
+        },
+        "pan" => Command::Pan {
+            to: num(1)? as f32,
+            track: more(2),
+        },
+        "mute_track" => Command::MuteTrack {
+            on: on(1)?,
+            track: more(2),
+        },
+        "solo" => Command::Solo {
+            on: on(1)?,
+            track: more(2),
+        },
+        "track_effects" => Command::TrackEffects {
+            on: on(1)?,
+            track: more(2),
+        },
+        "track_colour" => Command::TrackColour {
+            colour: colour(1)?,
+            track: more(2),
+        },
+        "rack" => Command::Rack {
+            of: match word(1)? {
+                "track" => Rack::Track,
+                "clip" => Rack::Clip,
+                "master" => Rack::Master,
+                other => bail!("{other}: track, clip or master"),
+            },
+        },
+        "show_effect" => Command::ShowEffect {
+            number: unless("none")?,
+        },
+        "keep_preset" => Command::KeepPreset {
+            name: word(1)?.into(),
+        },
         "record" => Command::Record {
             again: match words.get(1).map(String::as_str) {
                 None => false,
@@ -589,18 +808,39 @@ pub fn parse(words: &[String]) -> Result<Command> {
                 Some(other) => bail!("{other}: again, or nothing"),
             },
         },
-        "play_all" => Command::PlayAll,
+        "play_clip" => Command::PlayClip,
         "play_dry" => Command::PlayDry,
         "escape" => Command::Escape,
         "reference" => Command::Reference,
         "reference_first" => Command::ReferenceFirst { on: on(1)? },
+        "hear_others" => Command::HearOthers { on: on(1)? },
         "keep" => Command::Keep,
         "skip" => Command::Skip,
-        "line" => Command::Line {
+        "clip" => Command::Clip {
             which: word(1)?.into(),
         },
+        "marker" => Command::Marker {
+            which: word(1)?.into(),
+        },
+        "add_marker" => Command::AddMarker { name: more(1) },
+        "rename_marker" => Command::RenameMarker {
+            name: word(1)?.into(),
+        },
+        "place_marker" => Command::PlaceMarker {
+            from: num(1)?,
+            to: num(2)?,
+            carry: match words.get(3).map(String::as_str) {
+                None => false,
+                Some("carry") => true,
+                Some(other) => bail!("{other}: carry, or nothing"),
+            },
+        },
+        "remove_marker" => Command::RemoveMarker,
+        "reference_track" => Command::ReferenceTrack {
+            on: on(1)?,
+            track: more(2),
+        },
         "take" => Command::Take { number: count(1)? },
-        "effect" => Command::Effect { name: named()? },
         "mic" => Command::Mic {
             name: Some(word(1)?.to_owned()).filter(|n| n != "default"),
         },
@@ -617,26 +857,45 @@ pub fn parse(words: &[String]) -> Result<Command> {
             },
         },
         "snap" => Command::Snap { on: on(1)? },
+        "ripple" => Command::Ripple { on: on(1)? },
         "script_panel" => Command::ScriptPanel { on: on(1)? },
         "undo" => Command::Undo,
         "redo" => Command::Redo,
         "split" => Command::Split,
         "join" => Command::Join,
         "cut" => Command::Cut,
-        "mute" => Command::Mute,
+        "silence" => Command::Silence,
         "crop" => Command::Crop,
         "pauses" => Command::Pauses,
         "trim" => Command::Trim,
         "whole" => Command::Whole,
         "volume" => Command::Volume { db: num(1)? as f32 },
-        "marker" => Command::Marker,
+        "move_clip" => Command::MoveClip {
+            at: num(1)?,
+            track: more(2),
+        },
+        "mute_clip" => Command::MuteClip { on: on(1)? },
+        "duplicate" => Command::Duplicate,
+        "arrange" => Command::Arrange,
+        "import" => Command::Import {
+            path: path(1)?,
+            track: more(2),
+            at: words.get(3).map(|_| num(3)).transpose()?,
+        },
         "rename" => Command::Rename {
             name: word(1)?.into(),
         },
-        "remove" => Command::Remove,
-        "export" => Command::Export,
+        "remove_clip" => Command::RemoveClip,
+        "export_panel" => Command::ExportPanel { on: on(1)? },
+        "export_options" => Command::ExportOptions {
+            words: words[1..].to_vec(),
+        },
+        "export" => Command::Export {
+            words: words[1..].to_vec(),
+        },
+        "stop_export" => Command::StopExport,
         "state" => Command::State,
-        other => bail!("{other}: no such command\n\n{HELP}"),
+        other => bail!("{other}: no such command\n\n{}", help()),
     })
 }
 

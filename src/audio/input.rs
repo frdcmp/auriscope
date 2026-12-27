@@ -22,6 +22,8 @@ pub struct Input {
     ring: Consumer<f32>,
     dropped: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
+    /// From the air to the callback, in microseconds.
+    late: Arc<AtomicU64>,
     pub device_name: String,
     pub sample_rate: u32,
     pub channels: usize,
@@ -114,7 +116,9 @@ impl Input {
         let (prod, ring) = RingBuffer::new(sample_rate as usize * channels * RING_SECS);
         let dropped = Arc::new(AtomicU64::new(0));
         let failed = Arc::new(AtomicBool::new(false));
+        let late = Arc::new(AtomicU64::new(0));
         let tap = Tap {
+            late: late.clone(),
             prod,
             channels,
             dropped: dropped.clone(),
@@ -135,6 +139,7 @@ impl Input {
             ring,
             dropped,
             failed,
+            late,
             device_name: name_of(device),
             sample_rate,
             channels,
@@ -153,6 +158,12 @@ impl Input {
         self.dropped.load(Ordering::Relaxed)
     }
 
+    /// How long after it was said a sound gets here, in seconds; 0 when the
+    /// system does not say.
+    pub fn late_secs(&self) -> f64 {
+        self.late.load(Ordering::Relaxed) as f64 / 1e6
+    }
+
     /// The device went away, or its stream broke.
     pub fn failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
@@ -165,6 +176,7 @@ struct Tap {
     channels: usize,
     dropped: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
+    late: Arc<AtomicU64>,
 }
 
 fn build<T>(device: &cpal::Device, cfg: &cpal::StreamConfig, mut tap: Tap) -> Result<cpal::Stream>
@@ -176,7 +188,12 @@ where
     device
         .build_input_stream::<T, _, _>(
             *cfg,
-            move |data: &[T], _info| {
+            move |data: &[T], info| {
+                let t = info.timestamp();
+                if let Some(late) = t.callback.checked_duration_since(t.capture) {
+                    let late = late.as_micros().min(1_000_000) as u64;
+                    tap.late.store(late, Ordering::Relaxed);
+                }
                 // Whole frames only, or the channels would swap places.
                 let frames = (tap.prod.slots() / tap.channels).min(data.len() / tap.channels);
                 for s in &data[..frames * tap.channels] {

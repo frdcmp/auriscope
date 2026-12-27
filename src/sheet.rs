@@ -4,15 +4,14 @@
 //! what is wrong in it is said by row, so that it can be put right there.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use calamine::{Data, Reader};
 use serde::Serialize;
 
 use crate::audio::Format;
-use crate::effects::{self, Preset};
-use crate::session::{Line, check_id};
+use crate::take::check_id;
 
 pub const EXTENSIONS: [&str; 7] = ["xlsx", "xlsm", "xls", "ods", "csv", "tsv", "txt"];
 
@@ -25,12 +24,11 @@ enum Column {
     Min,
     Max,
     Target,
-    Effect,
     Retake,
 }
 
 /// The columns of the template: name, whether it is needed, what it is.
-const COLUMNS: [(&str, bool, &str); 8] = [
+const COLUMNS: [(&str, bool, &str); 7] = [
     (
         "File",
         true,
@@ -62,11 +60,6 @@ const COLUMNS: [(&str, bool, &str); 8] = [
         "The longest it should be. Outside of the two there is a warning, and it can be kept all the same.",
     ),
     (
-        "Effect",
-        false,
-        "The effect on the finished file: a name from the list below. Empty: none.",
-    ),
-    (
         "Retake",
         false,
         "Asks for a line already recorded to be done again, and says why: angrier, and closer to the microphone",
@@ -87,10 +80,29 @@ fn column(name: &str) -> Option<Column> {
         "minseconds" | "min" | "minsecs" | "minduration" => Column::Min,
         "maxseconds" | "max" | "maxsecs" | "maxduration" => Column::Max,
         "seconds" | "targetseconds" | "target" | "duration" => Column::Target,
-        "effect" | "effects" | "preset" => Column::Effect,
         "retake" => Column::Retake,
         _ => return None,
     })
+}
+
+/// A row: a file to record, and how.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Line {
+    /// The name of its file, with its ending; `/` makes folders.
+    pub file: String,
+    /// What is read, or done.
+    pub text: String,
+    /// How: the mood, the situation.
+    pub direction: String,
+    /// A sound to hear before recording, from the spreadsheet's folder.
+    pub reference: Option<PathBuf>,
+    /// How long it should last, silence around it not counted.
+    pub target_secs: Option<f64>,
+    pub min_secs: Option<f64>,
+    pub max_secs: Option<f64>,
+    /// Asks for a line already recorded to be done again, and says why. The
+    /// same reason asks only once.
+    pub retake: Option<String>,
 }
 
 /// Something to put right in the spreadsheet.
@@ -237,21 +249,22 @@ pub fn read(path: &Path) -> Result<Sheet> {
             continue;
         }
         let mut say = |stops: bool, what: String| sheet.problems.push(Problem { row, what, stops });
-        let mut id = get(Column::File).replace('\\', "/");
-        if id.to_lowercase().ends_with(".wav") {
-            id.truncate(id.len() - 4);
-        }
-        if id.is_empty() {
+        let mut file = get(Column::File).replace('\\', "/");
+        if file.is_empty() {
             say(true, "File is empty".into());
         } else {
             // Its takes have the name without the ending: that is what is single.
-            let bare = Format::split(&id).and_then(|(bare, _)| check_id(bare).map(|()| bare));
-            match bare {
+            let split = Format::split(&file).and_then(|(bare, format)| {
+                check_id(bare)?;
+                Ok((bare.to_owned(), format.unwrap_or_default()))
+            });
+            match split {
                 Err(e) => say(true, e.to_string()),
-                Ok(bare) => {
+                Ok((bare, format)) => {
                     if let Some(first) = seen.insert(bare.to_lowercase(), row) {
                         say(true, format!("“{bare}” is already in row {first}"));
                     }
+                    file = format!("{bare}.{}", format.ending());
                 }
             }
         }
@@ -271,12 +284,6 @@ pub fn read(path: &Path) -> Result<Sheet> {
         {
             say(true, format!("Min seconds, {a}, is more than Max, {b}"));
         }
-        let effect = get(Column::Effect);
-        if !effect.is_empty()
-            && let Err(e) = Preset::find(effect, folder)
-        {
-            say(true, format!("{e:#}"));
-        }
         let some = |s: &str| (!s.is_empty()).then(|| s.to_owned());
         let reference = some(&get(Column::Reference).replace('\\', "/"));
         if let Some(r) = &reference
@@ -286,15 +293,13 @@ pub fn read(path: &Path) -> Result<Sheet> {
         }
         sheet.rows.push(row);
         sheet.lines.push(Line {
-            id,
+            file,
             text: get(Column::Text).to_owned(),
             direction: get(Column::Direction).to_owned(),
-            reference,
+            reference: reference.map(PathBuf::from),
             target_secs,
             min_secs,
             max_secs,
-            variants: None,
-            preset: some(effect),
             retake: some(get(Column::Retake)),
         });
     }
@@ -332,7 +337,7 @@ pub fn guess_secs(text: &str) -> Option<f64> {
     (letters > 0).then(|| (0.25 + letters as f64 / 13.0).max(0.4))
 }
 
-const EXAMPLES: [[&str; 8]; 3] = [
+const EXAMPLES: [[&str; 7]; 3] = [
     [
         "ORC/Fight_1.wav",
         "Get them!",
@@ -340,7 +345,6 @@ const EXAMPLES: [[&str; 8]; 3] = [
         "",
         "0.5",
         "1.1",
-        "orc",
         "",
     ],
     [
@@ -350,7 +354,6 @@ const EXAMPLES: [[&str; 8]; 3] = [
         "",
         "1",
         "2.5",
-        "orc",
         "",
     ],
     [
@@ -360,7 +363,6 @@ const EXAMPLES: [[&str; 8]; 3] = [
         "",
         "",
         "",
-        "guardian",
         "",
     ],
 ];
@@ -396,7 +398,7 @@ fn workbook(path: &Path) -> Result<()> {
         .set_background_color(Color::RGB(0x1f3a5f));
     let wrap = Format::new().set_text_wrap().set_align(FormatAlign::Top);
     let sheet = book.add_worksheet().set_name("Script")?;
-    let wide = [22.0, 48.0, 44.0, 26.0, 13.0, 13.0, 16.0, 36.0];
+    let wide = [22.0, 48.0, 44.0, 26.0, 13.0, 13.0, 36.0];
     for (i, (name, _, _)) in COLUMNS.iter().enumerate() {
         sheet.write_with_format(0, i as u16, *name, &bold)?;
         sheet.set_column_width(i as u16, wide[i])?;
@@ -438,10 +440,6 @@ fn workbook(path: &Path) -> Result<()> {
         "Any other column is left alone. Take out the example rows.",
         false,
     )?;
-    say("Effect", "What it does", true)?;
-    for (name, about) in effects::known() {
-        say(&name, &about, false)?;
-    }
     book.save(path)?;
     Ok(())
 }
@@ -466,9 +464,9 @@ mod tests {
             assert_eq!(s.problems, [], "{name}");
             assert!(s.ignored.is_empty());
             assert_eq!(s.rows, [2, 3, 4]);
-            assert_eq!(s.lines[0].id, "ORC/Fight_1");
+            assert_eq!(s.lines[0].file, "ORC/Fight_1.wav");
             assert_eq!(s.lines[0].min_secs, Some(0.5));
-            assert_eq!(s.lines[2].preset.as_deref(), Some("guardian"));
+            assert_eq!(s.lines[2].file, "GUARD/Halt.mp3");
         }
         assert!(template(&dir.join("lines.doc")).is_err());
         std::fs::remove_dir_all(&dir).ok();
@@ -484,10 +482,10 @@ mod tests {
         let s = read(&path).unwrap();
         assert_eq!(s.problems, []);
         assert_eq!(s.ignored, ["Chi"]);
-        assert_eq!(s.lines[0].id, "orc/via");
+        assert_eq!(s.lines[0].file, "orc/via.wav");
         assert_eq!(s.lines[0].text, "Perché; no?");
         assert_eq!(s.lines[0].min_secs, Some(0.8));
-        assert_eq!(s.lines[1].id, "101");
+        assert_eq!(s.lines[1].file, "101.wav");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -497,13 +495,14 @@ mod tests {
         let path = dir.join("bad.csv");
         let text = "File,Text,Min seconds,Max seconds,Effect,Reference\n\
                     a,Hello,,,,\nA,Again,,,,\n../x,Up,,,,\nb,,,,,\n\
-                    c,Long,3,2,,\nd,What,soon,,,\ne,Fx,,,no-such-thing,\nf,Ref,,,,gone.wav\n";
+                    c,Long,3,2,,\nd,What,soon,,,\nf,Ref,,,,gone.wav\n";
         std::fs::write(&path, text).unwrap();
         let s = read(&path).unwrap();
         let rows: Vec<_> = s.problems.iter().map(|p| (p.row, p.stops)).collect();
         let stops = [(3, true), (4, true), (5, true), (6, true), (7, true)];
         assert_eq!(rows[..5], stops);
-        assert_eq!(rows[5..], [(8, true), (9, false)]);
+        assert_eq!(rows[5..], [(8, false)]);
+        assert_eq!(s.ignored, ["Effect"], "effects are the project's");
         let said = s.sound().unwrap_err().to_string();
         assert!(said.contains("Row 3: “A” is already in row 2"), "{said}");
         std::fs::write(&path, "Name,Age\nx,3\n").unwrap();
