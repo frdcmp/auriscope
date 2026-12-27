@@ -540,9 +540,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
 
 /// The file it becomes, without the folder when that is its track's name.
 fn short(m: &auriscope::project::Marker) -> &str {
-    let own = m.file.split_once('/');
-    own.filter(|(f, _)| f.eq_ignore_ascii_case(&m.track))
-        .map_or(&m.file, |(_, name)| name)
+    auriscope::project::bare(&m.track, &m.file)
 }
 
 /// Of the dot of a line of the script.

@@ -656,6 +656,8 @@ Window    tool move|select|split                     snap on|off
 Keys      key COMMAND KEY...|none|default            key all default
 Export    export [OPTIONS]     export_options OPTIONS                stop_export
 
+Markers of two tracks can have the same FILE: TRACK/FILE is one of them.
+
 A track is an audio track, of one channel or two. A marker is a stretch of it with
 the name of a file: exporting makes that file of the tracks that are chosen. The lines of a script are markers, with
 their text, and `clip` is null until one is recorded. What a line is to

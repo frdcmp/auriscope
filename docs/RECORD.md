@@ -58,6 +58,10 @@ with the same name beside it, made the first time:
   it is in the mix that is exported too. The track's effects and volume don't touch it. The
   ear by the track's name folds it away (`ctl show_references off`).
 
+**The name of a marker is its own on its track**: *IT* and *FR* can both have a `Halt.wav`. A
+command, or `markers=` of an export, tells them apart as `IT/Halt.wav` and `FR/Halt.wav`, and when
+two files of an export would have the same name each goes in the folder of its track.
+
 **More than one script** can be in a project: *Lines from a script…*, under the **+** of the
 tracks, or `ctl import MORE.xlsx`. A character that has a track already
 goes on that one, after what is there.

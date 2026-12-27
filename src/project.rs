@@ -332,7 +332,7 @@ fn id(file: &str) -> &str {
 }
 
 impl Marker {
-    /// Its name without the ending: two markers never have the same.
+    /// Its name without the ending: two of a track never have the same.
     pub fn id(&self) -> &str {
         id(&self.file)
     }
@@ -346,6 +346,15 @@ impl Marker {
         same(&self.file, name) || same(self.id(), name)
     }
 
+    /// By its name, or that after its track's.
+    pub fn is_there(&self, name: &str) -> bool {
+        let own = name
+            .get(..self.track.len())
+            .filter(|t| same(t, &self.track));
+        let own = own.and_then(|t| name[t.len()..].strip_prefix('/'));
+        self.is(name) || own.is_some_and(|n| self.is(n))
+    }
+
     pub fn is_line(&self) -> bool {
         !self.line.is_empty()
     }
@@ -357,6 +366,12 @@ impl Marker {
             .or_else(|| sheet::guess_secs(&self.text))
             .unwrap_or(2.0)
     }
+}
+
+/// The name of a marker without the folder, when that is called as its track.
+pub fn bare<'a>(track: &str, name: &'a str) -> &'a str {
+    let own = name.split_once('/').filter(|(f, _)| same(f, track));
+    own.map_or(name, |(_, name)| name)
 }
 
 /// How much two stretches have in common.
@@ -479,8 +494,9 @@ impl Project {
                 Ok(())
             };
             check().with_context(|| format!("marker “{}”", m.file))?;
-            if self.markers[..i].iter().any(|o| same(o.id(), m.id())) {
-                bail!("two markers are called “{}”", m.id());
+            let mut others = self.markers[..i].iter();
+            if others.any(|o| same(&o.track, &m.track) && same(o.id(), m.id())) {
+                bail!("two markers of “{}” are called “{}”", m.track, m.id());
             }
         }
         Ok(())
@@ -544,11 +560,13 @@ impl Project {
             bail!("a track can't be called “{to}”, or there is one already");
         }
         let from = std::mem::replace(&mut self.tracks[track].name, to.to_owned());
-        let clips = self.clips.iter_mut().map(|c| &mut c.track);
-        let markers = self.markers.iter_mut().map(|m| &mut m.track);
-        for t in clips.chain(markers).filter(|t| same(t, &from)) {
-            *t = to.to_owned();
-        }
+        self.keep_chosen(|p| {
+            let clips = p.clips.iter_mut().map(|c| &mut c.track);
+            let markers = p.markers.iter_mut().map(|m| &mut m.track);
+            for t in clips.chain(markers).filter(|t| same(t, &from)) {
+                *t = to.to_owned();
+            }
+        });
         let chosen = self.export.tracks.iter_mut();
         for t in chosen.filter(|t| same(t, &from)) {
             *t = to.to_owned();
@@ -571,8 +589,10 @@ impl Project {
         let gone = self.tracks.remove(track).name;
         self.clips.retain(|c| !same(&c.track, &gone));
         let first = self.tracks[0].name.clone();
-        for m in self.markers.iter_mut().filter(|m| same(&m.track, &gone)) {
-            m.track.clone_from(&first);
+        for m in 0..self.markers.len() {
+            if same(&self.markers[m].track, &gone) {
+                self.move_to(m, &first);
+            }
         }
         Ok(())
     }
@@ -668,8 +688,82 @@ impl Project {
 
     // ---- markers -----------------------------------------------------------
 
+    /// By its file, or `TRACK/FILE` when other tracks have one with that name.
     pub fn marker(&self, name: &str) -> Option<usize> {
-        self.markers.iter().position(|m| m.is(name))
+        let own = self.markers.iter().position(|m| m.is(name));
+        own.or_else(|| self.markers.iter().position(|m| m.is_there(name)))
+    }
+
+    pub fn marker_on(&self, track: &str, name: &str) -> Option<usize> {
+        let is = |m: &Marker| same(&m.track, track) && m.is(name);
+        self.markers.iter().position(is)
+    }
+
+    /// What finds this one and no other: its file, with the track before it when
+    /// others have the same.
+    pub fn called(&self, marker: usize) -> String {
+        let m = &self.markers[marker];
+        let others = self.markers.iter().filter(|o| same(o.id(), m.id()));
+        match others.count() {
+            0 | 1 => m.file.clone(),
+            _ => format!("{}/{}", m.track, m.file),
+        }
+    }
+
+    /// Whether another marker of a track has this name already. `ORC/Halt` on
+    /// the track ORC is its `Halt`.
+    fn taken(&self, track: &str, name: &str, but: Option<usize>) -> bool {
+        let mut others = self.markers.iter().enumerate();
+        others.any(|(i, m)| {
+            Some(i) != but && same(&m.track, track) && same(bare(track, m.id()), bare(track, name))
+        })
+    }
+
+    /// The name itself, or with a number when the track has it.
+    fn free_on(&self, track: &str, name: &str, but: Option<usize>) -> String {
+        if !self.taken(track, name, but) {
+            return name.to_owned();
+        }
+        let base = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        let base = base.trim_end_matches('_');
+        let mut all = (1..).map(|n| format!("{base}_{n}"));
+        all.find(|n| !self.taken(track, n, but)).unwrap_or_default()
+    }
+
+    /// A marker goes to another track, with another name if that one has it.
+    fn move_to(&mut self, marker: usize, track: &str) {
+        let m = &self.markers[marker];
+        if same(&m.track, track) {
+            return;
+        }
+        let name = self.free_on(track, m.id(), Some(marker));
+        let file = format!("{name}.{}", m.format().ending());
+        self.keep_chosen(|p| {
+            let m = &mut p.markers[marker];
+            (m.file, m.track) = (file, track.to_owned());
+        });
+    }
+
+    /// The markers chosen for the export still are when their names change.
+    fn keep_chosen(&mut self, how: impl FnOnce(&mut Self)) {
+        let all = 0..self.markers.len();
+        let chosen: Vec<_> = all.filter(|m| self.export.has_marker(self, *m)).collect();
+        how(self);
+        if self.export.markers.is_some() {
+            let names = chosen.into_iter().map(|m| self.called(m));
+            self.export.markers = Some(names.collect());
+        }
+    }
+
+    /// The marker of an earlier project that this one was.
+    fn was(&self, marker: usize, before: &Self) -> Option<usize> {
+        let m = &self.markers[marker];
+        before.marker_on(&m.track, m.id()).or_else(|| {
+            // It was on another track; not one that is still there.
+            let gone = |b: &Marker| self.marker_on(&b.track, b.id()).is_none();
+            let mut all = before.markers.iter();
+            all.position(|b| same(b.id(), m.id()) && gone(b))
+        })
     }
 
     /// The clips that belong to a marker: those of its track with most of them
@@ -737,10 +831,7 @@ impl Project {
     pub fn add_marker(&mut self, name: &str, track: &str, (a, b): (f64, f64)) -> Result<usize> {
         let (id, format) = Format::split(name)?;
         check_id(id)?;
-        let id = match self.marker(id) {
-            None => id.to_owned(),
-            Some(_) => self.free_name(id),
-        };
+        let id = self.free_on(track, id, None);
         self.markers.push(Marker {
             file: format!("{id}.{}", format.unwrap_or_default().ending()),
             start: a,
@@ -755,16 +846,13 @@ impl Project {
     pub fn rename_marker(&mut self, marker: usize, to: &str) -> Result<()> {
         let (id, format) = Format::split(to)?;
         check_id(id)?;
-        if self.marker(id).is_some_and(|m| m != marker) {
-            bail!("another one is called “{id}”");
+        let track = &self.markers[marker].track;
+        if self.taken(track, id, Some(marker)) {
+            bail!("another one of “{track}” is called “{id}”");
         }
         let ending = format.unwrap_or(self.markers[marker].format()).ending();
         let file = format!("{id}.{ending}");
-        let was = std::mem::replace(&mut self.markers[marker].file, file.clone());
-        let chosen = self.export.markers.iter_mut().flatten();
-        for m in chosen.filter(|m| same(m, &was) || same(m, self::id(&was))) {
-            m.clone_from(&file);
-        }
+        self.keep_chosen(|p| p.markers[marker].file = file);
         Ok(())
     }
 
@@ -787,7 +875,7 @@ impl Project {
             }
         }
         if let Some(track) = track {
-            track.clone_into(&mut self.markers[marker].track);
+            self.move_to(marker, track);
         }
         (self.markers[marker].start, self.markers[marker].end) = (a, b);
     }
@@ -829,7 +917,7 @@ impl Project {
     /// and what got longer moves what comes after, if it is to.
     pub fn follow_change(&mut self, before: &Self) {
         for i in 0..self.markers.len() {
-            let Some(b) = before.marker(self.markers[i].id()) else {
+            let Some(b) = self.was(i, before) else {
                 continue;
             };
             let m = (self.markers[i].start, self.markers[i].end);
@@ -843,7 +931,7 @@ impl Project {
         // Each by its name: what it was as long as, and where it is.
         let mut grown = Vec::new();
         for (i, m) in self.markers.iter().enumerate() {
-            if let Some(b) = before.marker(m.id()).map(|b| &before.markers[b]) {
+            if let Some(b) = self.was(i, before).map(|b| &before.markers[b]) {
                 grown.push((m.start, true, i, b.end - b.start));
             }
         }
@@ -893,7 +981,7 @@ impl Project {
             return;
         };
         if let Some(track) = to {
-            self.markers[marker].track = track;
+            self.move_to(marker, &track);
         }
         let m = &self.markers[marker];
         let (start, end) = (m.start, m.end);
@@ -1078,10 +1166,16 @@ impl Project {
             let known = old.iter().position(|m| m.is_line() && is(m));
             let new = known.is_none();
             let mut m = known.map(|i| old.remove(i)).unwrap_or_default();
+            if self.track(&m.track).is_none() {
+                let folder = line.file.split_once('/').map_or(FIRST_TRACK, |f| f.0);
+                m.track = self.track_called(folder);
+            }
             if new {
-                // Somebody else's by that name keeps it.
+                // Another of the track by that name keeps it.
                 let all = || old.iter().chain(&self.markers);
-                let taken = |n: &str| all().any(|o| same(o.id(), n));
+                let all = || all().filter(|o| same(&o.track, &m.track));
+                let track = &m.track;
+                let taken = |n: &str| all().any(|o| same(bare(track, o.id()), bare(track, n)));
                 let own = id(&line.file);
                 m.file.clone_from(&line.file);
                 if taken(own) {
@@ -1092,10 +1186,6 @@ impl Project {
                 }
             } else if m.file == m.line {
                 m.file.clone_from(&line.file);
-            }
-            if self.track(&m.track).is_none() {
-                let folder = line.file.split_once('/').map_or(FIRST_TRACK, |f| f.0);
-                m.track = self.track_called(folder);
             }
             m.line.clone_from(&line.file);
             m.script.clone_from(script);
@@ -1154,7 +1244,7 @@ impl Project {
             let clip = Clip {
                 takes: vec![take],
                 take: Some(1),
-                ..Clip::new(reference_name(m), "", m.start)
+                ..Clip::new(self.reference(i)?, "", m.start)
             };
             Some((i, clip))
         };
@@ -1215,12 +1305,9 @@ impl Project {
     /// What the reference of a line is called, when there is one.
     pub fn reference(&self, marker: usize) -> Option<String> {
         let m = self.markers.get(marker)?;
-        m.reference.as_ref().map(|_| reference_name(m))
+        let name = || format!("{REFERENCE}/{}", id(&self.called(marker)));
+        m.reference.as_ref().map(|_| name())
     }
-}
-
-fn reference_name(m: &Marker) -> String {
-    format!("{REFERENCE}/{}", m.id())
 }
 
 /// What is known of a project without listening to it.
@@ -1862,6 +1949,42 @@ track = 'Orc'
         std::fs::write(&s.file, text + "\n# mine\n").unwrap();
         assert!(s.save().unwrap_err().is::<Changed>());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn each_track_has_its_own_names() {
+        let mut p = Project::new();
+        for t in ["DE", "FR"] {
+            p.add_track(t).unwrap();
+            p.add_marker("Halt", t, (0.0, 1.0)).unwrap();
+        }
+        let files = |p: &Project| -> Vec<_> { p.markers.iter().map(|m| m.file.clone()).collect() };
+        assert_eq!(files(&p), ["Halt.wav", "Halt.wav"]);
+        assert_eq!(
+            (p.called(0), p.called(1)),
+            ("DE/Halt.wav".into(), "FR/Halt.wav".into())
+        );
+        assert_eq!(
+            [p.marker("fr/halt"), p.marker("Halt.wav")],
+            [Some(1), Some(0)]
+        );
+        assert_eq!(p.marker_on("FR", "Halt"), Some(1));
+        Project::parse(&toml::to_string(&p).unwrap()).unwrap();
+        // On one track it is another's, also with the track before it.
+        for name in ["Halt", "de/Halt"] {
+            let m = p.add_marker(name, "DE", (2.0, 3.0)).unwrap();
+            assert!(p.markers.remove(m).id().ends_with("Halt_1"));
+        }
+        // What was chosen for the export is, by whatever name.
+        p.export.markers = Some(vec!["FR/Halt.wav".into()]);
+        p.rename_track(1, "ES").unwrap();
+        assert!(p.export.has_marker(&p, 1) && !p.export.has_marker(&p, 0));
+        let before = p.clone();
+        p.place_marker(1, (5.0, 6.0), true, Some("DE"));
+        p.follow_change(&before);
+        assert_eq!(files(&p), ["Halt.wav", "Halt_1.wav"]);
+        assert!(p.export.has_marker(&p, 1) && !p.export.has_marker(&p, 0));
+        assert!(p.rename_marker(1, "Halt").is_err());
     }
 
     #[test]

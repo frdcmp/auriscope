@@ -116,7 +116,7 @@ tracks=Master,A,B        the channels, each with its own files: Master is what i
 together=on|off          the tracks in one file, not each in its own
 range=markers            a file for each marker, of each channel
 range=project            all of it; range=FROM-TO: only these seconds
-markers=A,B              only these; markers=all
+markers=A,B              only these; markers=all. TRACK/A when two tracks have an A
 folder=PATH              from the project's folder; left out, export
 name=PATTERN             of each file, with {marker}, {track} and {project} in it;
                          left out, {marker}; with Master and tracks {track}/{marker}
@@ -229,7 +229,7 @@ impl Export {
 
     pub fn has_marker(&self, project: &Project, marker: usize) -> bool {
         let m = &project.markers[marker];
-        let named = |all: &Vec<String>| all.iter().any(|n| m.is(n));
+        let named = |all: &Vec<String>| all.iter().any(|n| m.is_there(n));
         self.markers.as_ref().is_none_or(named)
     }
 
@@ -334,6 +334,7 @@ impl Export {
                 });
             }
         }
+        apart(&mut files, project);
         files
     }
 }
@@ -360,6 +361,28 @@ pub struct Planned {
     span: (f64, f64),
     /// What is heard in it, in order.
     clips: Vec<usize>,
+}
+
+/// Markers of two tracks can have the same name: their files are then each in the
+/// folder of its track.
+fn apart(files: &mut [Planned], project: &Project) {
+    let mut of: HashMap<String, HashSet<Option<usize>>> = HashMap::new();
+    for f in &*files {
+        of.entry(f.name.to_lowercase())
+            .or_default()
+            .insert(f.marker);
+    }
+    for f in files {
+        let Some(m) = f.marker.filter(|_| of[&f.name.to_lowercase()].len() > 1) else {
+            continue;
+        };
+        if project.called(m) == project.markers[m].file {
+            continue;
+        }
+        let at = f.name.rfind('/').map_or(0, |i| i + 1);
+        let track = fit(&project.markers[m].track);
+        f.name.insert_str(at, &format!("{track}/"));
+    }
 }
 
 /// The first name that two files would have.
@@ -711,6 +734,24 @@ mod tests {
         let alone = Export::default().files(&s.project, "P");
         assert_eq!(alone.iter().map(|f| f.clips.len()).max(), Some(1));
         assert_eq!(names("name={project}_{marker}").0, ["P_a.wav", "P_b.wav"]);
+        // The same name on two tracks: each in the folder of its own.
+        let mut two = s.project.clone();
+        two.rename_marker(1, "a").unwrap();
+        let of = |words: &[&str]| -> Vec<_> {
+            let words: Vec<_> = words.iter().map(|w| (*w).to_owned()).collect();
+            let files = Export::default().with(&words, &two).unwrap();
+            files.files(&two, "P").into_iter().map(|f| f.name).collect()
+        };
+        assert_eq!(of(&[]), ["One/a.wav", "Two/a.wav"]);
+        assert_eq!(of(&["tracks=all"]), ["One/a.wav", "Two/a.wav"]);
+        assert_eq!(of(&["markers=two/a"]), ["a.wav"]);
+        let all = [
+            "Master/One/a.wav",
+            "Master/Two/a.wav",
+            "One/a.wav",
+            "Two/a.wav",
+        ];
+        assert_eq!(of(&["tracks=master,One,Two"]), all);
         assert!(names("tracks=").0.is_empty() && names("markers=").0.is_empty());
 
         for bad in [

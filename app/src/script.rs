@@ -322,7 +322,7 @@ fn row(studio: &Entity<Studio>, suite: &Suite, i: usize, cx: &App) -> Option<Any
     let of = project.clip_of(i);
     let clip = s.clips.iter().find(|c| Some(c.of) == of);
     let long = clip.map(|c| format!("{:.1} s", c.end() - c.start()));
-    let (suite, which) = (suite.clone(), line.file.clone());
+    let (suite, which) = (suite.clone(), project.called(i));
     let row = h_flex()
         .id(i)
         .h(px(ROW))

@@ -721,7 +721,10 @@ impl Studio {
         let clip = self.cur.and_then(|c| was.clips.get(c));
         let clip = clip.and_then(|c| s.project.clip(&c.name));
         let mark = self.mark.and_then(|m| was.markers.get(m));
-        let mark = mark.and_then(|m| s.project.marker(m.id()));
+        let mark = mark.and_then(|m| {
+            let there = s.project.marker_on(&m.track, m.id());
+            there.or_else(|| s.project.marker(m.id()))
+        });
         let track = was.tracks.get(self.track);
         let track = track.and_then(|t| s.project.track(&t.name));
         (self.mark, self.cur) = (mark, clip);
@@ -2355,8 +2358,10 @@ impl Studio {
                 let marker = match which.as_str() {
                     "next" => self.mark.map_or(0, |m| (m + 1).min(last)),
                     "previous" => self.mark.map_or(0, |m| m.saturating_sub(1)),
+                    // Of the chosen track, before those of the others.
                     name => project
-                        .marker(name)
+                        .marker_on(&project.tracks[self.track].name, name)
+                        .or_else(|| project.marker(name))
                         .or_else(|| name.parse::<usize>().ok()?.checked_sub(1))
                         .filter(|i| *i <= last)
                         .ok_or_else(|| format!("no marker is called “{name}”"))?,
@@ -2596,7 +2601,10 @@ impl Studio {
             project: s.file.clone(),
             scripts: s.sheets(),
             saved: self.dirty.is_none(),
-            marker: self.marker().map(|m| m.file.clone()),
+            marker: self
+                .mark
+                .filter(|m| *m < p.markers.len())
+                .map(|m| p.called(m)),
             clip: self.sheet().map(|c| c.name.clone()),
             track: self.track_now().map_or(String::new(), |t| t.name.clone()),
             rack: self.rack.clone(),

@@ -355,9 +355,9 @@ fn grid(s: &Studio, suite: &Suite, files: &[Planned]) -> gpui_kit::Div {
 fn markers(s: &Studio, suite: &Suite, files: &[Planned]) -> Option<AnyElement> {
     let project = s.project()?;
     let e = &project.export;
-    let all = project.markers.iter().enumerate();
+    let all = 0..project.markers.len();
     let all: Rc<Vec<_>> = Rc::new(
-        all.map(|(i, m)| (m.file.clone(), e.has_marker(project, i)))
+        all.map(|i| (project.called(i), e.has_marker(project, i)))
             .collect(),
     );
     let mut made = vec![0; all.len()];
@@ -396,10 +396,13 @@ fn markers(s: &Studio, suite: &Suite, files: &[Planned]) -> Option<AnyElement> {
 /// The marker that is chosen in the Studio, or those in the selection.
 fn quick(s: &Studio, suite: &Suite) -> Option<AnyElement> {
     let project = s.project()?;
-    let one = s.marker().map(|m| (text::only(m.id()), m.file.clone()));
+    let one = s.marker().zip(s.mark);
+    let one = one.map(|(m, i)| (text::only(m.id()), project.called(i)));
     let selected = s.selection.map(|(a, b)| {
-        let on = project.markers.iter().filter(|m| m.start < b && m.end > a);
-        on.map(|m| &*m.file).collect::<Vec<_>>().join(",")
+        let on = project.markers.iter().enumerate();
+        let on = on.filter(|(_, m)| m.start < b && m.end > a);
+        let on: Vec<_> = on.map(|(i, _)| project.called(i)).collect();
+        on.join(",")
     });
     let selected = selected.filter(|n| !n.is_empty());
     let selected = selected.map(|n| (text::IN_SELECTION.to_owned(), n));
