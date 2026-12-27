@@ -8,7 +8,7 @@ use std::rc::Rc;
 use auriscope::audio::{Bits, Format, Quality};
 use auriscope::export::{Channels, Planned, Range, twice};
 use auriscope::project::MASTER;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -23,7 +23,7 @@ use crate::stage::What as Typed;
 use crate::studio::Studio;
 use crate::suite::Suite;
 use crate::window::{Held, Shell};
-use crate::{text, theme, track, views};
+use crate::{press, text, theme, track, views};
 
 const LUFS: (f64, f64) = (-36.0, -6.0);
 const PEAK: (f64, f64) = (-12.0, 0.0);
@@ -127,17 +127,17 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         .when(folder.is_dir(), |h| {
             let folder = folder.clone();
             h.child(
-                Button::new("export-show")
+                press::button("export-show")
                     .ghost()
                     .label(text::SHOW_FOLDER)
                     .on_click(move |_, _, cx| cx.reveal_path(&folder)),
             )
         })
         .child(match running {
-            true => Button::new("export-stop")
+            true => press::button("export-stop")
                 .label(text::STOP)
                 .on_click(press(Command::StopExport)),
-            false => Button::new("export-go")
+            false => press::button("export-go")
                 .primary()
                 .label(text::EXPORT_GO)
                 .when(!ready, |b| b.opacity(0.4))
@@ -541,7 +541,7 @@ fn options(shell: &Shell, files: &[Planned], cx: &mut Context<Shell>) -> impl In
                 .truncate()
                 .pt(px(4.))
                 .into_any_element(),
-            Button::new("export-folder")
+            press::button("export-folder")
                 .small()
                 .label(text::CHOOSE)
                 .on_click(cx.listener(|this, _, _, cx| this.ask_folder(cx)))

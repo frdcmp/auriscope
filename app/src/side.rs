@@ -11,7 +11,7 @@ use auriscope::effects::{self, BandKind, Effect, Known, TABLE};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::{IconName, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -27,7 +27,7 @@ use crate::rack::{Knob, knobs};
 use crate::stage::What;
 use crate::suite::Suite;
 use crate::window::{At, Held, Shell};
-use crate::{text, theme, views};
+use crate::{press, text, theme, views};
 
 pub const TABS: [(Panel, &str); 5] = [
     (Panel::Overview, text::OVERVIEW),
@@ -383,7 +383,7 @@ pub fn choice(
     command: Command,
 ) -> Button {
     let suite = suite.clone();
-    let button = Button::new(id.into())
+    let button = press::button(id.into())
         .small()
         .label(label)
         .on_click(move |_, _, cx| {
@@ -637,7 +637,7 @@ fn equaliser(
         }));
     let each = (1..=bands.len()).map(|n| {
         let at = at.clone();
-        let button = Button::new(SharedString::from(format!("band-{number}-{n}")))
+        let button = press::button(SharedString::from(format!("band-{number}-{n}")))
             .small()
             .label(n.to_string())
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -652,7 +652,7 @@ fn equaliser(
     });
     let each: Vec<_> = each.collect();
     let here = at.clone();
-    let add = Button::new(SharedString::from(format!("band-{number}-add")))
+    let add = press::button(SharedString::from(format!("band-{number}-add")))
         .small()
         .label("+")
         .tooltip(text::ADD_BAND)
@@ -677,14 +677,14 @@ fn equaliser(
     let kind = bands.get(chosen - 1).map(|b| {
         let menu = {
             let (suite, at) = (suite.clone(), at.clone());
-            Button::new(SharedString::from(format!("kind-{number}")))
+            press::button(SharedString::from(format!("kind-{number}")))
                 .small()
                 .label(b.kind.label())
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {
                     BandKind::ALL.into_iter().fold(menu, |menu, kind| {
                         let (suite, at) = (suite.clone(), at.clone());
-                        let item = PopupMenuItem::new(kind.label());
+                        let item = press::item(kind.label(), true);
                         menu.item(item.on_click(move |_, _, cx| {
                             let band = chosen;
                             suite.press(at.command(Command::Band { number, band, kind }), cx);
@@ -790,13 +790,17 @@ fn chain_items(
     }
     for name in folders {
         let (all, inner) = (all.clone(), format!("{folder}{name}/"));
-        menu = menu.submenu(name.to_owned(), window, cx, move |menu, window, cx| {
-            chain_items(&all, own, &inner, menu, window, cx)
-        });
+        menu = menu.submenu_with_icon(
+            Some(press::over(true)),
+            name.to_owned(),
+            window,
+            cx,
+            move |menu, window, cx| chain_items(&all, own, &inner, menu, window, cx),
+        );
     }
     files.into_iter().fold(menu, |menu, (k, name)| {
         let (suite, key) = (all.suite.clone(), k.key.clone());
-        let item = PopupMenuItem::new(name).disabled(all.master && k.whole);
+        let item = press::item(name, !(all.master && k.whole));
         menu.item(item.on_click(move |_, _, cx| {
             let name = key.clone();
             suite.press(Command::Preset { name }, cx);
@@ -814,7 +818,7 @@ pub fn chain_menu(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let (suite, shell) = (suite.clone(), cx.entity().downgrade());
-    Button::new(id)
+    press::button(id)
         .ghost()
         .small()
         .icon(IconName::Ellipsis)
@@ -826,19 +830,32 @@ pub fn chain_menu(
                 known: effects::known(),
                 master,
             });
-            let menu = menu.submenu(text::LOAD_CHAIN, window, cx, move |menu, window, cx| {
-                let mut menu = menu;
-                for (own, title) in [(true, text::OWN_CHAINS), (false, text::FACTORY_CHAINS)] {
-                    if all.known.iter().any(|k| k.own == own) {
-                        menu = chain_items(&all, own, "", menu.label(title), window, cx);
+            let menu = menu.submenu_with_icon(
+                Some(press::over(true)),
+                text::LOAD_CHAIN,
+                window,
+                cx,
+                move |menu, window, cx| {
+                    let mut menu = menu;
+                    for (own, title) in [(true, text::OWN_CHAINS), (false, text::FACTORY_CHAINS)] {
+                        if all.known.iter().any(|k| k.own == own) {
+                            menu = chain_items(
+                                &all,
+                                own,
+                                "",
+                                menu.item(press::item(title, false)),
+                                window,
+                                cx,
+                            );
+                        }
                     }
-                }
-                menu
-            });
-            let save = PopupMenuItem::new(text::SAVE_CHAIN).disabled(!any);
-            let gone = PopupMenuItem::new(text::NO_CHAIN).disabled(!any);
-            let bring = PopupMenuItem::new(text::IMPORT_CHAIN);
-            let folder = PopupMenuItem::new(text::CHAINS_FOLDER);
+                    menu
+                },
+            );
+            let save = press::item(text::SAVE_CHAIN, any);
+            let gone = press::item(text::NO_CHAIN, any);
+            let bring = press::item(text::IMPORT_CHAIN, true);
+            let folder = press::item(text::CHAINS_FOLDER, true);
             menu.item(save.on_click(move |_, window, cx| {
                 let shell = shell.clone();
                 // Once the menu is gone, and has given the keys back.
@@ -876,7 +893,7 @@ pub fn chain_name(shell: &Shell) -> Option<AnyElement> {
 
 pub fn add_menu(suite: &Suite, id: &'static str, master: bool) -> AnyElement {
     let suite = suite.clone();
-    Button::new(id)
+    press::button(id)
         .small()
         .label(text::ADD_EFFECT)
         .dropdown_caret(true)
@@ -886,7 +903,7 @@ pub fn add_menu(suite: &Suite, id: &'static str, master: bool) -> AnyElement {
             let fits = |k: &&'static effects::Kind| !master || !Effect::new(k).whole();
             TABLE.iter().filter(fits).fold(menu, |menu, kind| {
                 let suite = suite.clone();
-                menu.item(PopupMenuItem::new(kind.label).on_click(move |_, _, cx| {
+                menu.item(press::item(kind.label, true).on_click(move |_, _, cx| {
                     let kind = kind.key.to_owned();
                     match suite.run(Command::AddEffect { kind }, cx) {
                         Err(e) => suite.complain(&e, cx),
@@ -974,7 +991,7 @@ fn effects(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         .when(any, |v| {
             v.child(
                 h_flex().child(
-                    Button::new("save-sound")
+                    press::button("save-sound")
                         .small()
                         .label(text::SAVE_SOUND)
                         .on_click(cx.listener(|this, _, _, cx| {

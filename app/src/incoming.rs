@@ -1,6 +1,6 @@
 //! What a spreadsheet would change, before it does.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -10,7 +10,7 @@ use gpui_kit::{
 use crate::control::Command;
 use crate::studio::Studio;
 use crate::suite::Suite;
-use crate::{text, theme};
+use crate::{press, text, theme};
 
 /// Of each kind, no more names than these.
 const NAMES: usize = 6;
@@ -22,7 +22,7 @@ pub fn panel(s: &Studio, suite: &Suite) -> Option<AnyElement> {
     let button = |id, label, yes: bool| {
         let suite = suite.clone();
         let command = Command::TakeLines { yes };
-        Button::new(id)
+        press::button(id)
             .label(label)
             .on_click(move |_, _, cx| suite.press(command.clone(), cx))
     };

@@ -27,7 +27,7 @@ const REFERS: (f32, f32, f32) = (0.28, 40.0, 72.0);
 const REFERRED: f32 = 128.0;
 const FLAGGED: f32 = 60.0;
 /// Of a clip, over its sound: it is taken by it.
-const NAME: f32 = 20.0;
+pub const NAME: f32 = 20.0;
 /// Between a lane's edge and its clips.
 const AIR: f32 = 3.0;
 /// How tall a lane may be.

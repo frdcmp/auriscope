@@ -12,7 +12,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
@@ -40,7 +40,7 @@ use crate::studio::{self, Landing, Studio};
 use crate::suite::Suite;
 use crate::update::{self, Release};
 use crate::views::{self, Lane};
-use crate::{history, incoming, mixdown, text, theme, track};
+use crate::{history, incoming, mixdown, press, text, theme, track};
 
 pub const CONTEXT: &str = "Auriscope";
 /// How often the Studio looks around when nothing moves in it.
@@ -809,7 +809,7 @@ impl Shell {
             return None;
         }
         let suite = self.suite.clone();
-        let button = Button::new("recent-projects")
+        let button = press::button("recent-projects")
             .ghost()
             .small()
             .label(text::RECENT)
@@ -817,7 +817,7 @@ impl Shell {
         Some(button.dropdown_menu(move |menu, _, _| {
             all.iter().fold(menu, |menu, path| {
                 let (suite, path) = (suite.clone(), path.clone());
-                let item = PopupMenuItem::new(text::project_in(&path));
+                let item = press::item(text::project_in(&path), true);
                 menu.item(item.on_click(move |_, _, cx| {
                     let path = path.clone();
                     suite.press(Command::Open { path }, cx);
@@ -869,7 +869,7 @@ impl Shell {
                         .children(name),
                 )
                 .child(clicked(
-                    Button::new("open-other")
+                    press::button("open-other")
                         .ghost()
                         .small()
                         .icon(IconName::FolderOpen)
@@ -881,7 +881,7 @@ impl Shell {
                     part == Part::Studio && self.studio.read(cx).session.is_some(),
                     |h| {
                         let suite = self.suite.clone();
-                        let history = Button::new("history-open")
+                        let history = press::button("history-open")
                             .ghost()
                             .small()
                             .label(text::HISTORY)
@@ -890,7 +890,7 @@ impl Shell {
                                 this.run(Command::HistoryPanel { on: true }, cx);
                             }));
                         h.child(clicked(history)).child(clicked(
-                            Button::new("close-project")
+                            press::button("close-project")
                                 .ghost()
                                 .small()
                                 .label(text::CLOSE)
@@ -901,7 +901,7 @@ impl Shell {
                 .child(div().flex_1())
                 .children(newer.map(|r| {
                     clicked(
-                        Button::new("newer")
+                        press::button("newer")
                             .ghost()
                             .small()
                             .label(text::newer(&r.version))
@@ -1076,7 +1076,7 @@ impl Shell {
     ) -> Button {
         let suite = self.suite.clone();
         let colour = if on { theme::accent() } else { theme::soft() };
-        Button::new(id)
+        press::button(id)
             .ghost()
             .icon(Icon::new(icon).text_color(colour))
             .tooltip(tip)
@@ -1194,7 +1194,7 @@ impl Shell {
                 Command::Spectrum { on: !spectrum },
             ))
             .child(
-                Button::new("picture")
+                press::button("picture")
                     .ghost()
                     .icon(Icon::new(IconName::Camera).text_color(theme::soft()))
                     .tooltip(text::PICTURE)
@@ -1281,7 +1281,7 @@ impl Shell {
             .child(div().text_size(px(22.)).child(text::EMPTY_TITLE))
             .child(div().text_color(theme::dim()).child(hint))
             .child(
-                Button::new("open")
+                press::button("open")
                     .primary()
                     .label(text::OPEN)
                     .icon(IconName::FolderOpen)

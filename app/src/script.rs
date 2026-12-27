@@ -4,7 +4,7 @@
 
 use auriscope::sheet;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -20,7 +20,7 @@ use crate::stage::{What, start_or_stop};
 use crate::studio::{Phase, Studio};
 use crate::suite::Suite;
 use crate::window::Shell;
-use crate::{keys, text, theme, views};
+use crate::{keys, press, text, theme, views};
 
 const ROW: f32 = 46.0;
 
@@ -86,7 +86,7 @@ fn files(shell: &Shell, cx: &Context<Shell>) -> impl IntoElement + use<> {
     h_flex()
         .flex_none()
         .child(
-            Button::new("script-import")
+            press::button("script-import")
                 .ghost()
                 .small()
                 .label(text::IMPORT)
@@ -94,7 +94,7 @@ fn files(shell: &Shell, cx: &Context<Shell>) -> impl IntoElement + use<> {
                 .on_click(cx.listener(|this, _, _, cx| this.ask_sounds(cx))),
         )
         .child(
-            Button::new("script-export")
+            press::button("script-export")
                 .ghost()
                 .small()
                 .label(text::EXPORT_SCRIPT)

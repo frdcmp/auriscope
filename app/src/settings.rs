@@ -1,7 +1,7 @@
 //! The settings: what a stop does, and the key commands.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,7 +15,7 @@ use crate::control::Command;
 use crate::keys::{self, Group, Shortcut};
 use crate::stage::{key_cap, lit};
 use crate::window::Shell;
-use crate::{text, theme};
+use crate::{press, text, theme};
 
 pub struct Settings {
     find: Entity<InputState>,
@@ -84,14 +84,14 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                 .child(text::SETTINGS),
         )
         .child(
-            Button::new("settings-shut")
+            press::button("settings-shut")
                 .ghost()
                 .small()
                 .label("✕")
                 .on_click(press(shut.clone())),
         );
     let choice = |id, label, on: bool| {
-        let b = Button::new(id).small().label(label);
+        let b = press::button(id).small().label(label);
         lit(b, returns == on).on_click(press(Command::StopReturns { on }))
     };
     let stop = h_flex()
@@ -133,7 +133,7 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         )
         .when(keys::any_changed(), |h| {
             h.child(
-                Button::new("keys-reset")
+                press::button("keys-reset")
                     .ghost()
                     .small()
                     .label(text::KEYS_RESET)
@@ -238,7 +238,7 @@ fn row(s: &'static Shortcut, waiting: Option<&str>, cx: &mut Context<Shell>) -> 
             )
         })
         .child(
-            Button::new(format!("{id}-add"))
+            press::button(format!("{id}-add"))
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(IconName::Plus).text_color(theme::soft()))
@@ -252,7 +252,7 @@ fn row(s: &'static Shortcut, waiting: Option<&str>, cx: &mut Context<Shell>) -> 
         )
         .child(div().w(px(26.)).when(keys::changed(id), |d| {
             d.child(
-                Button::new(format!("{id}-reset"))
+                press::button(format!("{id}-reset"))
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::RotateCcw).text_color(theme::soft()))

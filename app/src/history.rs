@@ -1,7 +1,7 @@
 //! How the project was: the versions somebody kept, the backups that are made by
 //! themselves, and going back to one.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -12,7 +12,7 @@ use gpui_kit::{
 use crate::control::Command;
 use crate::side::choice;
 use crate::window::Shell;
-use crate::{text, theme};
+use crate::{press, text, theme};
 
 const ROW: f32 = 44.0;
 
@@ -46,7 +46,7 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         .gap_2()
         .child(div().flex_1().child(Input::new(&shell.note)))
         .child(
-            Button::new("save-version")
+            press::button("save-version")
                 .primary()
                 .label(text::SAVE_VERSION)
                 .on_click(cx.listener(|this, _, window, cx| this.save_version(window, cx))),
@@ -98,7 +98,7 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                             ),
                     )
                     .child(
-                        Button::new(("back-to", i))
+                        press::button(("back-to", i))
                             .small()
                             .label(text::GO_BACK)
                             .on_click(move |_, _, cx| {

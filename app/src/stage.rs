@@ -2,13 +2,13 @@
 //! clips under the pointer, and the deck at the bottom.
 
 use auriscope::audio::input;
-use auriscope::project::{MASTER, Marker, Rack, Track, VOLUME};
+use auriscope::project::{MASTER, Marker, Rack, Track, VOLUME, bare};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Selectable as _, Side, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, CursorStyle, Entity, Focusable as _, FontWeight,
@@ -27,7 +27,7 @@ use crate::track::{
     self, Edge, Hold, RULER, flag_at, hold, lane_at, lanes, reference_at, secs, time_at,
 };
 use crate::window::{CLICK, Held, Shell};
-use crate::{keys, text, theme, views};
+use crate::{keys, press, text, theme, views};
 
 /// One ring or two: how many channels a track has.
 fn channels(suite: &Suite, i: usize, stereo: bool, command: Command) -> impl IntoElement + use<> {
@@ -109,6 +109,8 @@ pub enum Pull {
 
 /// A track lower than this has no room for its buttons.
 pub const LOW: f32 = 60.0;
+/// How wide the name of something is at least, while it is typed.
+const NAMED: f32 = 110.0;
 /// What there is of a track to take it by, to make it taller.
 const EDGE: f32 = 6.0;
 
@@ -200,7 +202,7 @@ fn act(
     command: Command,
 ) -> Button {
     let suite = suite.clone();
-    Button::new(id)
+    press::button(id)
         .label(label)
         .children(keys::first(key).map(key_cap))
         .on_click(move |_, _, cx| suite.press(command.clone(), cx))
@@ -293,7 +295,8 @@ impl Shell {
                 cx.notify();
             });
             if e.click_count > 1 {
-                self.start_typing(What::Marker, was.file, window, cx);
+                let name = bare(&was.track, &was.file).to_owned();
+                self.start_typing(What::Marker, name, window, cx);
                 return;
             }
             self.pull = Some(Pull::Marker {
@@ -634,6 +637,8 @@ impl Shell {
             }
         });
         input.update(cx, |i, cx| i.select_all(window, cx));
+        // Or the press that opened it gives the keys back to what was pressed.
+        window.prevent_default();
         input.focus_handle(cx).focus(window, cx);
         let heard = cx.subscribe_in(&input, window, |this, input, e: &InputEvent, window, cx| {
             let done = match e {
@@ -647,7 +652,9 @@ impl Shell {
             let name = input.read(cx).value().trim().to_string();
             if done || typing.what.stays() {
                 let command = match typing.what {
-                    What::Marker => Command::RenameMarker { name },
+                    What::Marker => Command::RenameMarker {
+                        name: this.in_folder(name, cx),
+                    },
                     What::Clip => Command::Rename { name },
                     What::Track => Command::RenameTrack { name },
                     What::Preset => Command::SavePreset { name },
@@ -678,6 +685,17 @@ impl Shell {
             _heard: heard,
         });
         cx.notify();
+    }
+
+    /// The new name of the chosen marker, in the folder it had, that is not shown
+    /// when it is called as the track.
+    fn in_folder(&self, name: String, cx: &App) -> String {
+        let marker = self.studio.read(cx).marker();
+        let was = marker.map(|m| m.file.strip_suffix(bare(&m.track, &m.file)).unwrap_or(""));
+        match name.contains('/') || name.is_empty() {
+            true => name,
+            false => format!("{}{name}", was.unwrap_or("")),
+        }
     }
 
     /// What finds the chosen marker again.
@@ -728,7 +746,7 @@ impl Shell {
             Err(_) => text::NO_MIC.into(),
         };
         let suite = self.suite.clone();
-        let mic = Button::new("mic")
+        let mic = press::button("mic")
             .ghost()
             .small()
             .icon(IconName::Mic)
@@ -737,7 +755,7 @@ impl Shell {
             .dropdown_menu(move |menu, _, cx| mic_menu(&suite, menu, cx));
         let now = s.project().map_or(0, |p| p.sample_rate);
         let suite = self.suite.clone();
-        let rate = Button::new("sample-rate")
+        let rate = press::button("sample-rate")
             .ghost()
             .small()
             .label(text::khz(now))
@@ -745,10 +763,11 @@ impl Shell {
             .dropdown_menu(move |menu, _, _| {
                 let item = |hz: u32| {
                     let suite = suite.clone();
-                    PopupMenuItem::new(text::khz(hz))
+                    press::item(text::khz(hz), true)
                         .checked(hz == now)
                         .on_click(move |_, _, cx| suite.press(Command::SampleRate { hz }, cx))
                 };
+                let menu = menu.check_side(Side::Right);
                 rates(now).into_iter().fold(menu, |m, hz| m.item(item(hz)))
             });
         let export = Command::ExportPanel { on: true };
@@ -803,30 +822,47 @@ impl Shell {
     fn naming(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let typing = self.typing.as_ref()?;
         let (s, b) = (self.studio.read(cx), self.track.get());
-        let (t, y) = match typing.what {
+        let parts = |lane| track::parts(s, lane, lanes(s, f32::from(b.size.height)).high(lane));
+        let (lane, from, to, (down, tall)) = match typing.what {
             What::Marker => {
-                let lane = s.project()?.track(&s.marker()?.track)?;
-                (s.marker()?.start, track::lane_top(s, b, lane))
+                let m = s.marker()?;
+                let lane = s.project()?.track(&m.track)?;
+                (lane, m.start, m.end, parts(lane).flags)
             }
             What::Clip => {
                 let c = s.clip()?;
-                (c.start(), track::lane_top(s, b, c.lane))
+                let (from, _) = parts(c.lane).clips;
+                (c.lane, c.start(), c.end(), (from, track::NAME))
             }
             _ => return None,
         };
-        let x = track::x_of(s.view, b, t);
-        let x = x.min(f32::from(b.size.width) - 260.).max(0.);
+        // Where the name is: as wide as what has it, but for a very short one.
+        let all = f32::from(b.size.width) - views::GUTTER;
+        let x = track::x_of(s.view, b, from).clamp(0.0, (all - NAMED).max(0.0));
+        let wide = (track::x_of(s.view, b, to).min(all) - x).max(NAMED);
+        let colour = track::colour(s.project()?.tracks.get(lane));
         Some(
-            div()
+            h_flex()
                 .absolute()
                 .left(px(x))
-                .top(px(y))
-                .w(px(240.))
+                .top(px(track::lane_top(s, b, lane) + down))
+                .w(px(wide))
+                .h(px(tall.max(track::NAME)))
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .bg(theme::panel())
-                .rounded(px(5.))
-                .child(Input::new(&typing.input).small()),
+                .bg(theme::back())
+                .border_1()
+                .border_color(colour)
+                .rounded(px(4.))
+                .overflow_hidden()
+                .child(
+                    Input::new(&typing.input)
+                        .xsmall()
+                        .appearance(false)
+                        .px(px(6.))
+                        .font_family(theme::MONO)
+                        .text_size(px(views::SMALL)),
+                ),
         )
     }
 
@@ -1006,7 +1042,7 @@ impl Shell {
             .collect();
         let suite = self.suite.clone();
         let shell = cx.entity().downgrade();
-        let add = Button::new("add-track")
+        let add = press::button("add-track")
             .ghost()
             .xsmall()
             .icon(IconName::Plus)
@@ -1014,12 +1050,12 @@ impl Shell {
             .dropdown_menu(move |menu, _, _| {
                 let one = |name: &'static str, stereo: bool| {
                     let suite = suite.clone();
-                    PopupMenuItem::new(name).on_click(move |_, _, cx| {
+                    press::item(name, true).on_click(move |_, _, cx| {
                         suite.press(Command::AddTrack { name: None, stereo }, cx);
                     })
                 };
                 let shell = shell.clone();
-                let script = PopupMenuItem::new(text::ADD_SCRIPT).on_click(move |_, _, cx| {
+                let script = press::item(text::ADD_SCRIPT, true).on_click(move |_, _, cx| {
                     shell.update(cx, |this, cx| this.ask_sounds(cx)).ok();
                 });
                 menu.item(one(text::ADD_MONO, false))
@@ -1206,7 +1242,7 @@ impl Shell {
                             track: track.clone(),
                         };
                         h.child(lit(
-                            Button::new(("show-references", i))
+                            press::button(("show-references", i))
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::Ear)
@@ -1316,7 +1352,7 @@ impl Shell {
                     .gap_2()
                     .mt_2()
                     .child(
-                        Button::new("open-script")
+                        press::button("open-script")
                             .primary()
                             .icon(IconName::FolderOpen)
                             .label(text::OPEN_SCRIPT)
@@ -1333,7 +1369,7 @@ impl Shell {
                         },
                     ))
                     .child(
-                        Button::new("template")
+                        press::button("template")
                             .ghost()
                             .label(text::SAVE_TEMPLATE)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1447,7 +1483,7 @@ impl Shell {
                 s.script_open,
             ))
             .child(
-                Button::new("import")
+                press::button("import")
                     .ghost()
                     .small()
                     .icon(IconName::Plus)
@@ -1732,7 +1768,7 @@ fn insert(
                 .child(e.kind.label),
         )
         .child(
-            Button::new(("insert-gone", number))
+            press::button(("insert-gone", number))
                 .ghost()
                 .xsmall()
                 .label("✕")
@@ -1776,16 +1812,20 @@ fn mic_menu(
     let s = suite.studio.read(cx);
     let item = |label: String, on: bool, command: Command| {
         let suite = suite.clone();
-        PopupMenuItem::new(label)
+        press::item(label, true)
             .checked(on)
             .on_click(move |_, _, cx| suite.press(command.clone(), cx))
     };
     let wanted = s.prefs.mic.clone();
-    let mut menu = menu.scrollable(true).max_h(px(460.)).item(item(
-        text::SYSTEM_MIC.into(),
-        wanted.is_none(),
-        Command::Mic { name: None },
-    ));
+    let mut menu = menu
+        .check_side(Side::Right)
+        .scrollable(true)
+        .max_h(px(460.))
+        .item(item(
+            text::SYSTEM_MIC.into(),
+            wanted.is_none(),
+            Command::Mic { name: None },
+        ));
     for name in input::devices().unwrap_or_default() {
         let on = wanted.as_ref().is_some_and(|w| name.contains(w.as_str()));
         let command = Command::Mic {

@@ -9,6 +9,7 @@ mod keys;
 mod mixdown;
 mod model;
 mod prefs;
+mod press;
 mod rack;
 mod script;
 mod settings;

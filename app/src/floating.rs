@@ -22,7 +22,7 @@ use crate::side::editor;
 use crate::studio::{Beside, Floating};
 use crate::suite::Suite;
 use crate::window::{At, CONTEXT, Shell, clicked, follower};
-use crate::{script, text, theme, track};
+use crate::{press, script, text, theme, track};
 
 /// The equaliser, and the others by how many knobs they have.
 const EQ: (f32, f32) = (700.0, 310.0);
@@ -350,7 +350,7 @@ fn inside(
 /// The way out of a window.
 pub fn shutter(suite: &Suite, command: Command) -> Button {
     let suite = suite.clone();
-    Button::new("float-shut")
+    press::button("float-shut")
         .ghost()
         .cursor_pointer()
         .small()
@@ -408,7 +408,7 @@ pub fn bar(
 pub fn power(suite: &Suite, id: &'static str, on: bool, command: Command) -> Button {
     let suite = suite.clone();
     let colour = if on { theme::accent() } else { theme::dim() };
-    Button::new(id)
+    press::button(id)
         .ghost()
         .cursor_pointer()
         .small()
