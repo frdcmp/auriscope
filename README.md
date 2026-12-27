@@ -369,8 +369,8 @@ What is left to do.
 You need a stable Rust toolchain, and `rust-toolchain.toml` pins the exact version. Linux needs the headers of ALSA, xkbcommon and XCB. The Windows program is cross-compiled from Linux with MinGW: see `packaging/release`.
 
 ```bash
-sudo pacman -S alsa-lib libxkbcommon libxkbcommon-x11 libxcb wayland     # Arch
-sudo apt install libasound2-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev   # Debian / Ubuntu
+sudo pacman -S alsa-lib libxkbcommon libxkbcommon-x11 libxcb fontconfig wayland     # Arch
+sudo apt install libasound2-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig-dev libwayland-dev   # Debian / Ubuntu
 
 cargo run --bin auriscope -- path/to/file.flac
 ```

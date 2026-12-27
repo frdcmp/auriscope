@@ -262,8 +262,8 @@ else
     cat >&2 <<'HINT'
 
 The build failed. If it stopped on a missing system library, install:
-  Arch:           sudo pacman -S alsa-lib libxkbcommon libxkbcommon-x11 libxcb wayland
-  Debian/Ubuntu:  sudo apt install libasound2-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev
+  Arch:           sudo pacman -S alsa-lib libxkbcommon libxkbcommon-x11 libxcb fontconfig wayland
+  Debian/Ubuntu:  sudo apt install libasound2-dev libxkbcommon-x11-dev libxcb1-dev libfontconfig-dev libwayland-dev
 and run this again.
 HINT
     exit 1
