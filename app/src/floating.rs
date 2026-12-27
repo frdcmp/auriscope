@@ -352,6 +352,7 @@ pub fn shutter(suite: &Suite, command: Command) -> Button {
     let suite = suite.clone();
     Button::new("float-shut")
         .ghost()
+        .cursor_pointer()
         .small()
         .label("✕")
         .tooltip(text::CLOSE)
@@ -366,7 +367,8 @@ pub fn bar(
     first: impl IntoElement,
     shut: Button,
 ) -> TitleBar {
-    TitleBar::new().window_controls(false).child(
+    let bar = TitleBar::new().window_controls(false).cursor_grab();
+    bar.child(
         h_flex()
             .flex_1()
             .min_w_0()
@@ -408,6 +410,7 @@ pub fn power(suite: &Suite, id: &'static str, on: bool, command: Command) -> But
     let colour = if on { theme::accent() } else { theme::dim() };
     Button::new(id)
         .ghost()
+        .cursor_pointer()
         .small()
         .icon(Icon::new(IconName::Power).text_color(colour))
         .tooltip(if on { text::ON } else { text::OFF })
