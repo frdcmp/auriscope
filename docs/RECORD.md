@@ -228,6 +228,11 @@ first, and with one (`ctl track_channels mono master`) left and right are put to
 else, and so are the files exported through it. The tracks stay as they are: a mono voice with
 a stereo reverb on it is stereo until there.
 
+Drag a clip to another track; one in several pieces goes with all of them. Drag a track or a
+group by its name up or down the list (`ctl move_track N`). The **right button**
+of the mouse opens a menu for what is under it: a track, a clip, a marker, an effect among the
+inserts, an empty part of a track, or the place under the tracks, where tracks are added.
+
 A **group** (the **+**, *Group track*; `ctl add_group NAME`) is a track for other tracks to go
 through, as in Cubase: it has their effects, fader, pan, mute and solo in one place, and no clips.
 Every track goes to the Master, that is the last group, until *Output*, under its name at the left,

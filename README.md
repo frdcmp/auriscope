@@ -222,6 +222,7 @@ Text is set in [Inter](https://rsms.me/inter/) and [JetBrains Mono](https://www.
 | wheel | Player: zoom at the pointer. Studio: up and down the tracks | `M` `S` | Mute, solo the track |
 | `Ctrl`+wheel | Player: along the file. Studio: zoom at the pointer (`Shift`: along) | `Insert` | Add a marker |
 | drag | Select | `↑` `↓` | The marker before, after |
+| | | right button | A menu for the track, clip, marker or effect under it |
 
 They are like Cubase's, and each can be changed in the settings (`Ctrl+,`).
 All of the Studio's are in [docs/RECORD.md](docs/RECORD.md).

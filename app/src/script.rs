@@ -196,7 +196,7 @@ fn files(shell: &Shell, cx: &Context<Shell>) -> impl IntoElement + use<> {
                 .small()
                 .label(text::IMPORT)
                 .tooltip(text::IMPORT_SCRIPT_HINT)
-                .on_click(cx.listener(|this, _, _, cx| this.ask_sounds(cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.ask_sounds(None, cx))),
         )
         .child(
             press::button("script-export")

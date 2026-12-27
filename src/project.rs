@@ -1053,9 +1053,10 @@ impl Project {
             }
         };
         let now: Vec<usize> = (0..self.clips.len()).filter(theirs).collect();
-        // Gone to another track together: that is where it is recorded.
-        let to = now.first().map(|i| self.clips[*i].track.clone());
-        let to = to.filter(|t| now.iter().all(|i| same(&self.clips[*i].track, t)));
+        // Gone to another track together: that is where it is recorded, if they are
+        // still under it.
+        let track = now.first().map(|i| self.clips[*i].track.clone());
+        let track = track.filter(|t| now.iter().all(|i| same(&self.clips[*i].track, t)));
         let ends = |p: &Self, of: &[usize]| {
             let spans: Vec<_> = of.iter().filter_map(|i| p.span(*i)).collect();
             let start = spans.iter().map(|s| s.0).reduce(f64::min)?;
@@ -1064,9 +1065,6 @@ impl Project {
         let (Some(old), Some(new)) = (ends(before, &old), ends(self, &now)) else {
             return;
         };
-        if let Some(track) = to {
-            self.move_to(marker, &track);
-        }
         let m = &self.markers[marker];
         let (start, end) = (m.start, m.end);
         let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
@@ -1076,6 +1074,11 @@ impl Project {
         );
         if to > from {
             (self.markers[marker].start, self.markers[marker].end) = (from, to);
+        }
+        let m = &self.markers[marker];
+        let held = shared(new, (m.start, m.end)) > (new.1 - new.0) * 0.5;
+        if let Some(track) = track.filter(|_| held) {
+            self.move_to(marker, &track);
         }
     }
 
@@ -2485,6 +2488,15 @@ track = 'Orc'
         }
         p.follow_change(&before);
         assert_eq!(p.markers[0].track, "Music");
+        // Longer than what is under it, it stays when that goes away.
+        *p = before.clone();
+        p.markers[0].end = 3.5;
+        let longer = p.clone();
+        for c in &mut p.clips[..2] {
+            (c.track, c.start) = ("Music".into(), c.start + 9.0);
+        }
+        p.follow_change(&longer);
+        assert_eq!((&*p.markers[0].track, marker(p)), ("Track 1", (1.0, 3.5)));
         *p = before;
         p.clips.pop();
         p.remove_track(1).unwrap();

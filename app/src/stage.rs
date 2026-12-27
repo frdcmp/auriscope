@@ -21,6 +21,7 @@ use gpui_kit::{
 
 use crate::control::{Command, Said, Tool};
 use crate::floating::power;
+use crate::menus;
 use crate::rack::Knob;
 use crate::side::{adds, chain_menu, chain_name, choice, heading};
 use crate::studio::{Clip, Grip, Level, Phase, RATE, Studio, pulled};
@@ -72,14 +73,30 @@ fn channels(suite: &Suite, i: usize, t: &Track) -> impl IntoElement + use<> {
 }
 
 /// Takes the track out, but asks first.
-fn remove_track(suite: &Suite, t: &Track, inside: (usize, usize)) -> impl IntoElement + use<> {
+fn remove_track(
+    suite: &Suite,
+    t: &Track,
+    inside: (usize, usize),
+    open: bool,
+    cx: &Context<Shell>,
+) -> impl IntoElement + use<> {
     let (suite, name) = (suite.clone(), t.name.clone());
     let says = match t.group {
         true => text::REMOVE_GROUP_IS.to_owned(),
         false => text::goes_with_it(inside),
     };
     // Of this track: of another it is not open any more.
+    let (shell, asked) = (cx.entity().downgrade(), Some(t.name.clone()));
     Popover::new(SharedString::from(format!("remove-track {name}")))
+        .open(open)
+        .on_open_change(move |open, _, cx| {
+            let (open, asked) = (*open, asked.clone());
+            let set = move |this: &mut Shell, cx: &mut Context<Shell>| {
+                this.removing = asked.clone().filter(|_| open);
+                cx.notify();
+            };
+            shell.update(cx, set).ok();
+        })
         .trigger(
             press::button("remove-track")
                 .ghost()
@@ -166,16 +183,9 @@ fn route(suite: &Suite, p: &Project, track: usize) -> impl IntoElement + use<> {
     let Some(t) = p.tracks.get(track) else {
         return v_flex();
     };
-    let name = t.name.clone();
-    let to = p.output(track);
-    let now = to.map_or(MASTER, |g| &p.tracks[g].name).to_owned();
-    // Not into itself, by any way.
-    let below = p.below(track);
-    let into = |(i, g): (usize, &Track)| {
-        let fits = g.group && i != track && !below.contains(&i);
-        fits.then(|| (g.name.clone(), Some(i) == to))
-    };
-    let groups: Vec<_> = p.tracks.iter().enumerate().filter_map(into).collect();
+    let now = p.output(track);
+    let now = now.map_or(MASTER, |g| &p.tracks[g].name).to_owned();
+    let outputs = menus::Outputs::of(p, track);
     let from: Vec<_> = (0..p.tracks.len())
         .filter(|i| p.output(*i) == Some(track))
         .map(|i| p.tracks[i].name.clone())
@@ -195,27 +205,9 @@ fn route(suite: &Suite, p: &Project, track: usize) -> impl IntoElement + use<> {
         .min_w_0()
         .label(now)
         .dropdown_caret(true)
-        .dropdown_menu(move |menu, _, _| {
-            let one = |to: String, is: bool| {
-                let (suite, track) = (suite.clone(), Some(name.clone()));
-                let item = press::item(to.clone(), true).checked(is);
-                item.on_click(move |_, _, cx| {
-                    let (to, track) = (to.clone(), track.clone());
-                    suite.press(Command::Output { to, track }, cx);
-                })
-            };
-            let menu = menu
-                .check_side(Side::Right)
-                .item(one(MASTER.into(), to.is_none()));
-            let menu = groups
-                .iter()
-                .fold(menu, |menu, (g, is)| menu.item(one(g.clone(), *is)));
-            let (suite, of) = (suite.clone(), Some(name.clone()));
-            let new = press::item(text::NEW_GROUP, true).on_click(move |_, _, cx| {
-                let of = of.clone();
-                suite.press(Command::AddGroup { name: None, of }, cx);
-            });
-            menu.separator().item(new)
+        .dropdown_menu(move |menu, _, _| match &outputs {
+            Some(o) => o.menu(&suite, menu),
+            None => menu,
         });
     v_flex()
         .gap_1p5()
@@ -355,6 +347,30 @@ struct Carried {
     name: &'static str,
 }
 
+/// A track that is being carried up or down the list.
+#[derive(Clone)]
+struct CarriedTrack {
+    /// Its place, from 0.
+    from: usize,
+    name: String,
+    colour: gpui_kit::Hsla,
+}
+
+impl Render for CarriedTrack {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .rounded(px(6.))
+            .bg(theme::raised())
+            .text_color(theme::ink())
+            .text_size(px(13.))
+            .child(div().w(px(4.)).h(px(14.)).rounded(px(2.)).bg(self.colour))
+            .child(self.name.clone())
+    }
+}
+
 impl Render for Carried {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -362,6 +378,7 @@ impl Render for Carried {
             .py_1()
             .rounded(px(6.))
             .bg(theme::raised())
+            .text_color(theme::ink())
             .text_size(px(13.))
             .child(self.name)
     }
@@ -599,6 +616,25 @@ impl Shell {
             f32::from(d.x).abs().max(f32::from(d.y).abs()) > CLICK
         };
         let near = if s.snap { secs(s.view, b, PULL) } else { 0.0 };
+        // A piece is moved inside its clip; to another track the clip goes, with
+        // all its pieces as they were.
+        if let Some(Pull::Piece {
+            was,
+            key,
+            grip: Grip::Body(_),
+            at,
+            ..
+        }) = &self.pull
+            && audio_at(s, b, e.position.y).is_some_and(|lane| lane != was.lane)
+        {
+            self.pull = Some(Pull::Clip {
+                into: time_at(s.view, b, at.x) - was.start(),
+                was: was.clone(),
+                key: key.clone(),
+                at: *at,
+                moved: true,
+            });
+        }
         match &mut self.pull {
             Some(Pull::Height {
                 lane,
@@ -1160,6 +1196,10 @@ impl Shell {
                                         MouseButton::Middle,
                                         cx.listener(Self::track_down),
                                     )
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(Self::timeline_menu),
+                                    )
                                     .on_scroll(
                                         cx.listener(|this, e, _, cx| this.track_wheel(e, cx)),
                                     )
@@ -1272,7 +1312,7 @@ impl Shell {
         let inserts: Vec<_> = effects
             .iter()
             .enumerate()
-            .map(|(i, e)| insert(suite, i + 1, e, open[i], on))
+            .map(|(i, e)| insert(suite, i + 1, e, open[i], on, cx))
             .collect();
         let free = (effects.len() + 1..=SLOTS.max(effects.len() + 1))
             .map(|n| slot(n, n == effects.len() + 1, flows, cx));
@@ -1535,33 +1575,7 @@ impl Shell {
             .xsmall()
             .icon(IconName::Plus)
             .tooltip(keys::tip(text::ADD_KIND, "add_track"))
-            .dropdown_menu(move |menu, _, _| {
-                let one = |name: &'static str, stereo: bool| {
-                    let suite = suite.clone();
-                    press::item(name, true).on_click(move |_, _, cx| {
-                        suite.press(Command::AddTrack { name: None, stereo }, cx);
-                    })
-                };
-                let to = suite.clone();
-                let group = press::item(text::ADD_GROUP, true).on_click(move |_, _, cx| {
-                    to.press(
-                        Command::AddGroup {
-                            name: None,
-                            of: None,
-                        },
-                        cx,
-                    );
-                });
-                let shell = shell.clone();
-                let script = press::item(text::ADD_SCRIPT, true).on_click(move |_, _, cx| {
-                    shell.update(cx, |this, cx| this.ask_sounds(cx)).ok();
-                });
-                menu.item(one(text::ADD_MONO, false))
-                    .item(one(text::ADD_STEREO, true))
-                    .item(group)
-                    .separator()
-                    .item(script)
-            });
+            .dropdown_menu(move |menu, _, _| menus::add(&suite, shell.clone(), menu));
         v_flex()
             .id("names")
             .w(px(NAMES))
@@ -1571,6 +1585,7 @@ impl Shell {
             .border_r_1()
             .border_color(theme::line())
             .bg(theme::panel())
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::add_menu))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 let by = f32::from(e.delta.pixel_delta(px(40.0)).y);
                 this.scroll_tracks(by, cx);
@@ -1728,6 +1743,13 @@ impl Shell {
     ) -> AnyElement {
         let suite = self.suite.clone();
         let which = (i + 1).to_string();
+        let to = suite.clone();
+        let typing = self.typing.as_ref().is_some_and(|t| t.what == What::Track);
+        let carried = CarriedTrack {
+            from: i,
+            name: t.name.clone(),
+            colour: track::colour(Some(t)),
+        };
         let name = match now {
             true => self.typed(What::Track, t.name.clone(), cx),
             false => div()
@@ -1787,7 +1809,13 @@ impl Shell {
                     })
                     .child(div().flex_1())
                     .when(now && !only, |h| {
-                        h.child(remove_track(&self.suite, t, inside))
+                        h.child(remove_track(
+                            &self.suite,
+                            t,
+                            inside,
+                            self.removing.as_ref() == Some(&t.name),
+                            cx,
+                        ))
                     })
                     .when(has, |h| {
                         let shown = !t.references_folded;
@@ -1832,6 +1860,28 @@ impl Shell {
             }))
             .overflow_hidden()
             .child(self.edge(i, high, cx))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e, window, cx| this.track_menu(i, e, window, cx)),
+            )
+            // While its name is typed, the pointer chooses letters.
+            .when(!typing, |d| {
+                d.on_drag(carried, |c, _, _, cx| cx.new(|_| c.clone()))
+            })
+            .drag_over::<CarriedTrack>(move |d, c, _, _| match c.from {
+                // Where it would be: under this one, or over it.
+                from if from < i => d.border_b_2().border_color(theme::accent()),
+                from if from > i => d.border_t_2().border_color(theme::accent()),
+                _ => d,
+            })
+            .on_drop(move |c: &CarriedTrack, _, cx| {
+                if c.from == i {
+                    return;
+                }
+                let which = (c.from + 1).to_string();
+                to.press(Command::Track { which }, cx);
+                to.press(Command::MoveTrack { to: i + 1 }, cx);
+            })
             .on_click(move |_, _, cx| {
                 let which = which.clone();
                 suite.press(Command::Track { which }, cx);
@@ -2052,7 +2102,7 @@ impl Shell {
                     .small()
                     .icon(IconName::Plus)
                     .label(text::IMPORT)
-                    .on_click(cx.listener(|this, _, _, cx| this.ask_sounds(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_sounds(None, cx))),
             )
             .child(div().flex_1())
             .child(undo(
@@ -2306,6 +2356,7 @@ fn insert(
     e: &auriscope::effects::Effect,
     open: bool,
     heard: bool,
+    cx: &mut Context<Shell>,
 ) -> AnyElement {
     let press = |command: Command| {
         let suite = suite.clone();
@@ -2382,6 +2433,10 @@ fn insert(
                 number: Some(number),
             },
         }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e, window, cx| this.insert_menu(number, e, window, cx)),
+        )
         .on_drag(carried, |c, _, _, cx| cx.new(|_| c.clone()))
         .drag_over::<Carried>(|d, _, _, _| d.border_color(theme::ink()))
         .on_drop(move |c: &Carried, _, cx| {

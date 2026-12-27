@@ -7,6 +7,7 @@ mod floating;
 mod history;
 mod incoming;
 mod keys;
+mod menus;
 mod mixdown;
 mod model;
 mod prefs;

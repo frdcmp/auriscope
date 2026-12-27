@@ -41,7 +41,7 @@ use crate::studio::{self, Landing, Studio};
 use crate::suite::Suite;
 use crate::update::{self, Release};
 use crate::views::{self, Lane};
-use crate::{history, incoming, mixdown, press, text, theme, track};
+use crate::{history, incoming, menus, mixdown, press, text, theme, track};
 
 pub const CONTEXT: &str = "Auriscope";
 /// How often the Studio looks around when nothing moves in it.
@@ -115,6 +115,10 @@ pub struct Shell {
     pub typing: Option<Typing>,
     /// An effect is being chosen.
     pub adding: Option<Adding>,
+    /// What the right button opened.
+    pub menu: Option<menus::Open>,
+    /// The track that is about to be removed: it is asked.
+    pub removing: Option<String>,
     /// The text of a line, as it is written.
     pub wording: Option<Wording>,
     /// Of the version that is about to be kept.
@@ -258,6 +262,8 @@ impl Shell {
             listed: 0,
             typing: None,
             adding: None,
+            menu: None,
+            removing: None,
             wording: None,
             note,
             band: None,
@@ -757,7 +763,8 @@ impl Shell {
         }
     }
 
-    pub fn ask_sounds(&mut self, cx: &mut Context<Self>) {
+    /// `there`: on this track, at this time; or on the chosen one, at the playhead.
+    pub fn ask_sounds(&mut self, there: Option<(usize, f64)>, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -767,8 +774,8 @@ impl Shell {
         cx.spawn(async move |this, cx| match paths.await {
             Ok(Ok(Some(paths))) => {
                 this.update(cx, |this, cx| {
-                    let at = this.studio.read(cx).head;
-                    this.import(paths, None, at, cx);
+                    let at = there.map_or(this.studio.read(cx).head, |p| p.1);
+                    this.import(paths, there.map(|p| p.0), at, cx);
                 })
                 .ok();
             }
@@ -1102,7 +1109,7 @@ impl Shell {
         match keys::does(id, &self.suite, cx) {
             Does::Run(command) => self.run(command, cx),
             Does::Open => self.ask_file(cx),
-            Does::Import => self.ask_sounds(cx),
+            Does::Import => self.ask_sounds(None, cx),
             Does::Nothing => {}
         }
     }
@@ -1473,6 +1480,7 @@ impl Render for Shell {
             })
             .children(settings::panel(self, cx))
             .children(adding::panel(self, cx))
+            .children(menus::panel(self, window))
             .child(follower(cx.entity()))
     }
 }

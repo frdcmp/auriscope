@@ -1215,6 +1215,12 @@ impl Studio {
         self.arrange();
     }
 
+    /// A track, and nothing that is on it or on another.
+    pub fn choose_lane(&mut self, lane: usize) {
+        (self.mark, self.cur, self.piece, self.track) = (None, None, 0, lane);
+        self.arrange();
+    }
+
     /// The marker at a time, when it is of the chosen track: one goes to a time
     /// and not to another track.
     fn marker_here(&self, t: f64) -> Option<usize> {
@@ -1318,6 +1324,10 @@ impl Studio {
         let project = self.project().ok_or(text::NOTHING_OPEN)?;
         self.copied = Some(project.copy(clip.of, range).map_err(said)?);
         if cut { self.cut(false) } else { Ok(()) }
+    }
+
+    pub fn has_copied(&self) -> bool {
+        self.copied.is_some()
     }
 
     /// The playhead goes to its end: once more, and it is there twice.
