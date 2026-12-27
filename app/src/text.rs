@@ -310,7 +310,6 @@ pub const EXPORT_GO: &str = "Export";
 pub const EXPORTING_NOW: &str = "an export is still going";
 pub const SHOW_FOLDER: &str = "Show folder";
 pub const CHANNELS_OF: &str = "Channels";
-pub const MASTER_IS: &str = "the full mix";
 pub const IS_MUTED: &str = "muted";
 pub const APART: &str = "A file each";
 pub const TOGETHER: &str = "Mixed in one";

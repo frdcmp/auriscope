@@ -277,7 +277,7 @@ fn grid(s: &Studio, suite: &Suite, files: &[Planned]) -> gpui_kit::Div {
         let (suite, all) = (suite.clone(), channels.clone());
         let t = project.track(name).map(|t| &project.tracks[t]);
         let note = match t {
-            None => Some(text::MASTER_IS),
+            None => None,
             Some(t) => t.mute.then_some(text::IS_MUTED),
         };
         ticked(format!("export-channel-{i}"), *on)
