@@ -1203,7 +1203,7 @@ impl Session {
         let folder = self.folder();
         // A number never used, whatever the project remembers.
         let file = (1..)
-            .map(|n| PathBuf::from(AUDIO).join(format!("{id}.take{n}.wav")))
+            .map(|n| PathBuf::from(format!("{AUDIO}/{id}.take{n}.wav")))
             .find(|f| !folder.join(f).exists())
             .context("no free name for the recording")?;
         let to = folder.join(&file);
@@ -1242,7 +1242,7 @@ impl Session {
         let folder = self.folder();
         let names = std::iter::once(stem.clone()).chain((2..).map(|n| format!("{stem}_{n}")));
         let file = names
-            .map(|n| PathBuf::from(AUDIO).join(format!("{n}.{ending}")))
+            .map(|n| PathBuf::from(format!("{AUDIO}/{n}.{ending}")))
             .find(|f| !folder.join(f).exists())
             .context("no free name for the sound")?;
         std::fs::create_dir_all(folder.join(AUDIO))?;
