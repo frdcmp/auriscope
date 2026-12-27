@@ -1,20 +1,22 @@
 //! The script in a window of its own: the line there is to say, in letters to
-//! be read from the microphone, what records it and goes to the next, and the
-//! list of them all.
+//! be read from the microphone and pressed to be written, what records it and goes
+//! to the next, and the list of them all.
 
 use auriscope::sheet;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
-    uniform_list,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px, uniform_list,
 };
 
-use crate::control::Command;
+use crate::control::{Command, Said};
 use crate::floating::{bar, shutter};
-use crate::stage::start_or_stop;
+use crate::stage::{What, start_or_stop};
 use crate::studio::{Phase, Studio};
 use crate::suite::Suite;
 use crate::window::Shell;
@@ -26,7 +28,7 @@ pub fn inside(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
     let suite = &shell.suite;
     let s = shell.studio.read(cx);
     let project = s.project()?;
-    let name = project.script_name();
+    let name = s.name().unwrap_or_default();
     window.set_window_title(&name);
     let of = project.markers.len();
     let kept = (0..of).filter(|i| project.clip_of(*i).is_some()).count();
@@ -34,6 +36,9 @@ pub fn inside(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
     let shut = shutter(suite, Command::ScriptPanel { on: false });
     let trouble = s.trouble.clone();
     let done = text::done(kept, of);
+    let files = files(shell, cx);
+    let words = says(shell, cx);
+    let s = shell.studio.read(cx);
     let (studio, to) = (shell.studio.clone(), suite.clone());
     let progress = div()
         .h(px(3.))
@@ -43,9 +48,9 @@ pub fn inside(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
     Some(
         v_flex()
             .size_full()
-            .child(bar(theme::ink(), name.into(), done.into(), div(), shut))
+            .child(bar(theme::ink(), name.into(), done.into(), files, shut))
             .child(progress)
-            .child(says(s))
+            .child(words)
             .child(controls(shell, s))
             .children(trouble.map(|t| {
                 div()
@@ -67,9 +72,106 @@ pub fn inside(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
     )
 }
 
+/// The text of a line, while it is written.
+pub struct Wording {
+    /// The marker it is of.
+    of: String,
+    input: Entity<TextareaState>,
+    _heard: Subscription,
+}
+
+/// The spreadsheets: one that comes, and one that goes.
+fn files(shell: &Shell, cx: &Context<Shell>) -> impl IntoElement + use<> {
+    let suite = shell.suite.clone();
+    h_flex()
+        .flex_none()
+        .child(
+            Button::new("script-import")
+                .ghost()
+                .small()
+                .label(text::IMPORT)
+                .tooltip(text::IMPORT_SCRIPT_HINT)
+                .on_click(cx.listener(|this, _, _, cx| this.ask_sounds(cx))),
+        )
+        .child(
+            Button::new("script-export")
+                .ghost()
+                .small()
+                .label(text::EXPORT_SCRIPT)
+                .tooltip(text::EXPORT_SCRIPT_HINT)
+                .on_click(move |_, _, cx| {
+                    match suite.run(Command::ExportScript { to: None }, cx) {
+                        Ok(()) => {
+                            let to = suite.studio.read(cx).written.clone();
+                            to.iter().for_each(|to| cx.reveal_path(to));
+                        }
+                        Err(e) => suite.complain(&e, cx),
+                    }
+                }),
+        )
+}
+
+impl Shell {
+    fn write_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.studio.read(cx).marker().map(|m| m.text.clone());
+        let Some((now, of)) = now.zip(self.line_now(cx)) else {
+            return;
+        };
+        let input = cx.new(|cx| {
+            let new = TextareaState::new(window, cx);
+            new.submit_on_enter(true).default_value(now)
+        });
+        input.focus_handle(cx).focus(window, cx);
+        let heard = cx.subscribe_in(&input, window, |this, input, e: &InputEvent, window, cx| {
+            if !matches!(
+                e,
+                InputEvent::PressEnter { shift: false, .. } | InputEvent::Blur
+            ) {
+                return;
+            }
+            let Some(w) = this.wording.take() else {
+                return;
+            };
+            let said = input.read(cx).value().trim().to_string();
+            let what = Said::Text(said);
+            let line = Some(w.of);
+            this.suite.press(Command::Line { line, what }, cx);
+            this.focus.focus(window, cx);
+            cx.notify();
+        });
+        self.wording = Some(Wording {
+            of,
+            input,
+            _heard: heard,
+        });
+        cx.notify();
+    }
+}
+
+/// Something of the line that is written by pressing it. Empty, it says what
+/// goes there.
+fn written(
+    id: &'static str,
+    now: &str,
+    none: &'static str,
+    cx: &Context<Shell>,
+    write: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let empty = now.is_empty();
+    div()
+        .id(id)
+        .rounded(px(4.))
+        .cursor_text()
+        .hover(|d| d.bg(theme::raised()))
+        .when(empty, |d| d.text_color(theme::dim()).child(none))
+        .when(!empty, |d| d.child(now.to_owned()))
+        .on_click(cx.listener(move |this, _, window, cx| write(this, window, cx)))
+}
+
 /// What the chosen line says, and how to say it. Always as tall: what is under
 /// it stays still from one line to the next.
-fn says(s: &Studio) -> AnyElement {
+fn says(shell: &Shell, cx: &Context<Shell>) -> AnyElement {
+    let s = shell.studio.read(cx);
     let all = v_flex()
         .h(px(150.))
         .flex_none()
@@ -86,27 +188,47 @@ fn says(s: &Studio) -> AnyElement {
     };
     let guess = sheet::guess_secs(&line.text);
     let length = text::length(line.min_secs, line.max_secs, guess);
+    let typing = |what| {
+        let typing = shell.typing.as_ref().filter(|t| t.what == what);
+        typing.map(|t| Input::new(&t.input).small())
+    };
+    // As it is typed: `0.5-2`.
+    let end = |s: Option<f64>| s.map_or(String::new(), |s| s.to_string());
+    let range = match (line.min_secs, line.max_secs) {
+        (None, None) => String::new(),
+        (a, b) => format!("{}-{}", end(a), end(b)),
+    };
+    let length = match typing(What::Seconds) {
+        Some(input) => div().w(px(90.)).child(input).into_any_element(),
+        None => {
+            let now = length.unwrap_or_default();
+            written(
+                "line-seconds",
+                &now,
+                text::NO_SECONDS,
+                cx,
+                move |this, w, cx| {
+                    this.start_typing(What::Seconds, range.clone(), w, cx);
+                },
+            )
+            .flex_none()
+            .px_1()
+            .into_any_element()
+        }
+    };
     // Long lines get smaller letters rather than more room.
     let size = match line.text.chars().count() {
         0..=60 => 21.,
         61..=180 => 16.,
         _ => 13.5,
     };
-    all.child(
-        h_flex()
-            .gap_3()
-            .text_size(px(12.5))
-            .text_color(theme::dim())
-            .child(file_name(&line.file).text_color(theme::ink()))
-            .children(length.map(|l| div().flex_none().child(l)))
-            .children(
-                line.reference
-                    .as_ref()
-                    .map(|r| div().flex_none().child(text::refers(r.secs))),
-            ),
-    )
-    .child(
-        v_flex()
+    let words = match &shell.wording {
+        Some(w) => div()
+            .flex_1()
+            .min_h_0()
+            .child(Textarea::new(&w.input).h_full())
+            .into_any_element(),
+        None => v_flex()
             .id("say")
             .flex_1()
             .min_h_0()
@@ -115,16 +237,56 @@ fn says(s: &Studio) -> AnyElement {
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(size))
             .line_height(gpui_kit::relative(1.25))
-            .child(line.text.clone()),
+            .child(written(
+                "line-text",
+                &line.text,
+                text::NO_TEXT,
+                cx,
+                Shell::write_text,
+            ))
+            .into_any_element(),
+    };
+    let direction = match typing(What::Direction) {
+        Some(input) => input.into_any_element(),
+        None => {
+            let now = line.direction.clone();
+            let from = now.clone();
+            written(
+                "line-direction",
+                &now,
+                text::NO_DIRECTION,
+                cx,
+                move |this, w, cx| {
+                    this.start_typing(What::Direction, from.clone(), w, cx);
+                },
+            )
+            .truncate()
+            .into_any_element()
+        }
+    };
+    all.child(
+        h_flex()
+            .h(px(24.))
+            .flex_none()
+            .gap_3()
+            .text_size(px(12.5))
+            .text_color(theme::dim())
+            .child(file_name(&line.file).text_color(theme::ink()))
+            .child(length)
+            .children(
+                line.reference
+                    .as_ref()
+                    .map(|r| div().flex_none().child(text::refers(r.secs))),
+            ),
     )
+    .child(words)
     .child(
         div()
-            .h(px(20.))
+            .h(px(24.))
             .flex_none()
-            .truncate()
             .text_size(px(14.))
             .text_color(theme::warn())
-            .child(line.direction.clone()),
+            .child(direction),
     )
     .into_any_element()
 }

@@ -17,7 +17,7 @@ use gpui_kit::{
     Subscription, Window, div, px,
 };
 
-use crate::control::{Command, Tool};
+use crate::control::{Command, Said, Tool};
 use crate::floating::power;
 use crate::rack::Knob;
 use crate::side::{add_menu, choice, heading, preset_menu, slid};
@@ -118,11 +118,22 @@ pub enum What {
     Track,
     Preset,
     ExportName,
+    Direction,
+    Seconds,
+}
+
+impl What {
+    /// There is no Enter to wait for: leaving it is enough.
+    fn stays(self) -> bool {
+        matches!(self, Self::ExportName | Self::Direction | Self::Seconds)
+    }
 }
 
 pub struct Typing {
-    what: What,
-    input: Entity<InputState>,
+    pub what: What,
+    /// The marker that was chosen then.
+    of: Option<String>,
+    pub input: Entity<InputState>,
     _heard: Subscription,
 }
 
@@ -612,8 +623,7 @@ impl Shell {
                 return;
             };
             let name = input.read(cx).value().trim().to_string();
-            // In the window of the export there is nothing to press Enter for.
-            if done || typing.what == What::ExportName {
+            if done || typing.what.stays() {
                 let command = match typing.what {
                     What::Marker => Command::RenameMarker { name },
                     What::Clip => Command::Rename { name },
@@ -621,6 +631,17 @@ impl Shell {
                     What::Preset => Command::KeepPreset { name },
                     What::ExportName => Command::ExportOptions {
                         words: vec![format!("name={name}")],
+                    },
+                    What::Direction => Command::Line {
+                        line: typing.of,
+                        what: Said::Direction(name),
+                    },
+                    What::Seconds => match Said::seconds(&name) {
+                        Ok(what) => Command::Line {
+                            line: typing.of,
+                            what,
+                        },
+                        Err(e) => return this.suite.complain(&e, cx),
                     },
                 };
                 this.run(command, cx);
@@ -630,10 +651,20 @@ impl Shell {
         });
         self.typing = Some(Typing {
             what,
+            of: self.line_now(cx),
             input,
             _heard: heard,
         });
         cx.notify();
+    }
+
+    /// What finds the chosen marker again.
+    pub fn line_now(&self, cx: &App) -> Option<String> {
+        let s = self.studio.read(cx);
+        s.project()
+            .zip(s.mark)
+            .filter(|(p, m)| *m < p.markers.len())
+            .map(|(p, m)| p.called(m))
     }
 
     /// A name that can be changed: pressing it, it is typed.

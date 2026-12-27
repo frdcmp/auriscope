@@ -339,8 +339,8 @@ pub const MARKER: &str = "marker";
 pub const ADD_MARKER: &str = "Marker";
 pub const ADD_MARKER_HINT: &str =
     "Marks the selection, or the clip, with the name of a file: it is what gets exported";
+pub const NOTHING_TO_TAKE: &str = "no lines are waiting to be imported";
 pub const NO_MARKER: &str = "no marker is chosen";
-pub const LINE_STAYS: &str = "it is a line of the script: take it out there";
 pub const IN_SELECTION: &str = "In the selection";
 
 pub const SETTINGS: &str = "Settings";
@@ -384,12 +384,38 @@ pub const ADD_SCRIPT: &str = "Lines from a script…";
 pub const SCRIPT: &str = "Script";
 pub const ADD_KIND: &str = "Add a track, or the lines of a script";
 
-pub fn lines_added(n: usize) -> String {
-    match n {
-        1 => "1 line added".into(),
-        n => format!("{n} lines added"),
-    }
+/// What became of a script that was imported.
+pub fn lines_taken(of: &auriscope::project::Outcome) -> String {
+    let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}"));
+    let all = [
+        count(of.new.len(), "new"),
+        count(of.changed.len(), "changed"),
+        count(of.same, "as before"),
+        count(of.lost.len(), "with no reference where it says"),
+    ];
+    let all: Vec<_> = all.into_iter().flatten().collect();
+    format!("Lines: {}", all.join(", "))
 }
+
+pub fn take_lines(name: &str) -> String {
+    format!("Import {name}?")
+}
+
+pub fn script_written(name: &str) -> String {
+    format!("Written: {name}")
+}
+
+pub const LINES_NEW: &str = "New";
+pub const LINES_CHANGED: &str = "Changed: text, direction, seconds, reference or track";
+pub const LINES_GONE: &str = "Not in this script. They stay";
+pub const REFERENCES_LOST: &str = "References that are not where it says";
+pub const LINES_KEPT: &str = "Recordings and names stay as they are. Undo puts it all back.";
+pub const EXPORT_SCRIPT: &str = "Export";
+pub const EXPORT_SCRIPT_HINT: &str = "Write the lines as they are now, as an Excel file";
+pub const IMPORT_SCRIPT_HINT: &str = "Lines from a spreadsheet: new ones, or this script changed";
+pub const NO_TEXT: &str = "Press to write what is said";
+pub const NO_DIRECTION: &str = "How it is said";
+pub const NO_SECONDS: &str = "Seconds";
 
 pub fn heard_as_one(track: &str) -> String {
     format!("{track} is mono: the two channels are heard as one")
@@ -398,3 +424,5 @@ pub fn heard_as_one(track: &str) -> String {
 pub fn records_here(key: &str) -> String {
     format!("{key} records here")
 }
+
+pub const CANCEL: &str = "Cancel";

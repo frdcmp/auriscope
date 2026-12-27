@@ -1,7 +1,8 @@
 //! A recording script as a spreadsheet: Excel or CSV, one row for each file.
 //!
-//! The spreadsheet belongs to whoever wrote it. It is read, never written, and
-//! what is wrong in it is said by row, so that it can be put right there.
+//! A spreadsheet that is read is never written to: what is wrong in it is said by
+//! row, so that it can be put right there. The lines of a project are written as
+//! another, that can be read again.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,10 +24,11 @@ enum Column {
     Reference,
     Min,
     Max,
+    Track,
 }
 
 /// The columns of the template: name, whether it is needed, what it is.
-const COLUMNS: [(&str, bool, &str); 6] = [
+const COLUMNS: [(&str, bool, &str); 7] = [
     (
         "File",
         true,
@@ -57,6 +59,11 @@ const COLUMNS: [(&str, bool, &str); 6] = [
         false,
         "The longest it should be: a note too.",
     ),
+    (
+        "Track",
+        false,
+        "The track it is recorded on, when it is not called as the folder of the file.",
+    ),
 ];
 
 fn column(name: &str) -> Option<Column> {
@@ -72,6 +79,7 @@ fn column(name: &str) -> Option<Column> {
         "reference" | "referenceaudio" | "ref" => Column::Reference,
         "minseconds" | "min" | "minsecs" | "minduration" => Column::Min,
         "maxseconds" | "max" | "maxsecs" | "maxduration" => Column::Max,
+        "track" => Column::Track,
         _ => return None,
     })
 }
@@ -91,6 +99,8 @@ pub struct Line {
     /// How long it should last, silence around it not counted.
     pub min_secs: Option<f64>,
     pub max_secs: Option<f64>,
+    /// Empty: as the folder of the file.
+    pub track: String,
 }
 
 /// Something to put right in the spreadsheet.
@@ -257,7 +267,7 @@ pub fn read(path: &Path) -> Result<Sheet> {
             }
         }
         if get(Column::Text).is_empty() {
-            say(true, "Text is empty".into());
+            say(false, "Text is empty".into());
         }
         let mut secs = |c| {
             seconds(get(c)).unwrap_or_else(|e| {
@@ -286,6 +296,7 @@ pub fn read(path: &Path) -> Result<Sheet> {
             reference: reference.map(PathBuf::from),
             min_secs,
             max_secs,
+            track: get(Column::Track).to_owned(),
         });
     }
     if sheet.lines.is_empty() {
@@ -322,7 +333,7 @@ pub fn guess_secs(text: &str) -> Option<f64> {
     (letters > 0).then(|| (0.25 + letters as f64 / 13.0).max(0.4))
 }
 
-const EXAMPLES: [[&str; 6]; 3] = [
+const EXAMPLES: [[&str; 7]; 3] = [
     [
         "ORC/Fight_1.wav",
         "Get them!",
@@ -330,6 +341,7 @@ const EXAMPLES: [[&str; 6]; 3] = [
         "",
         "0.5",
         "1.1",
+        "",
     ],
     [
         "ORC/Laugh.wav",
@@ -338,11 +350,13 @@ const EXAMPLES: [[&str; 6]; 3] = [
         "",
         "1",
         "2.5",
+        "",
     ],
     [
         "GUARD/Halt.mp3",
         "Halt! Nobody crosses the bridge at night.",
         "Firm, and tired of saying it",
+        "",
         "",
         "",
         "",
@@ -352,26 +366,74 @@ const EXAMPLES: [[&str; 6]; 3] = [
 /// A script to fill in: `.xlsx`, with the columns explained on a second sheet,
 /// or `.csv`.
 pub fn template(path: &Path) -> Result<()> {
-    let ext = path.extension().unwrap_or_default().to_string_lossy();
     let names = COLUMNS.map(|c| c.0);
+    let rows: Vec<_> = EXAMPLES.iter().map(|r| r.map(str::to_owned)).collect();
+    save(path, &names, &rows)
+}
+
+/// A line of a project as it is written: the columns that are read, and then
+/// where it is, how long its recording is, and whether there is one.
+pub struct Row {
+    pub file: String,
+    pub text: String,
+    pub direction: String,
+    pub reference: String,
+    pub min_secs: String,
+    pub max_secs: String,
+    pub track: String,
+    pub start: String,
+    pub secs: String,
+    pub recorded: &'static str,
+}
+
+/// The lines of a project, as `.xlsx` or `.csv`.
+pub fn write(path: &Path, rows: &[Row]) -> Result<()> {
+    let own = COLUMNS.map(|c| c.0);
+    let [a, b, c, d, e, f, g] = own;
+    let names = [a, b, c, d, e, f, g, "Start", "Seconds", "Recorded"];
+    let row = |r: &Row| {
+        let r = [
+            &r.file,
+            &r.text,
+            &r.direction,
+            &r.reference,
+            &r.min_secs,
+            &r.max_secs,
+            &r.track,
+            &r.start,
+            &r.secs,
+            r.recorded,
+        ];
+        r.map(str::to_owned)
+    };
+    save(path, &names, &rows.iter().map(row).collect::<Vec<_>>())
+}
+
+fn save<const N: usize>(path: &Path, names: &[&str; N], rows: &[[String; N]]) -> Result<()> {
+    let ext = path.extension().unwrap_or_default().to_string_lossy();
     match ext.to_lowercase().as_str() {
         "csv" => {
             let mut out = csv::Writer::from_writer(Vec::new());
             out.write_record(names)?;
-            for row in EXAMPLES {
+            for row in rows {
                 out.write_record(row)?;
             }
             // With the mark, Excel knows that it is UTF-8.
             let mut bytes = "\u{feff}".as_bytes().to_vec();
-            bytes.extend(out.into_inner().context("write the template")?);
+            bytes.extend(out.into_inner().context("write the lines")?);
             std::fs::write(path, bytes).with_context(|| format!("write {}", path.display()))
         }
-        "xlsx" => workbook(path).with_context(|| format!("write {}", path.display())),
-        _ => bail!("a template is a .xlsx or a .csv file"),
+        "xlsx" => workbook(path, names, rows).with_context(|| format!("write {}", path.display())),
+        _ => bail!("a script is written as a .xlsx or a .csv file"),
     }
 }
 
-fn workbook(path: &Path) -> Result<()> {
+/// How wide each column is; those after are as the last one.
+const WIDE: [f64; 8] = [22.0, 48.0, 44.0, 26.0, 13.0, 13.0, 16.0, 11.0];
+/// Those that are numbers.
+const NUMBERS: [usize; 4] = [4, 5, 7, 8];
+
+fn workbook<const N: usize>(path: &Path, names: &[&str; N], rows: &[[String; N]]) -> Result<()> {
     use rust_xlsxwriter::{Color, Format, FormatAlign, Workbook};
     let mut book = Workbook::new();
     let bold = Format::new()
@@ -380,19 +442,19 @@ fn workbook(path: &Path) -> Result<()> {
         .set_background_color(Color::RGB(0x1f3a5f));
     let wrap = Format::new().set_text_wrap().set_align(FormatAlign::Top);
     let sheet = book.add_worksheet().set_name("Script")?;
-    let wide = [22.0, 48.0, 44.0, 26.0, 13.0, 13.0];
-    for (i, (name, _, _)) in COLUMNS.iter().enumerate() {
+    for (i, name) in names.iter().enumerate() {
         sheet.write_with_format(0, i as u16, *name, &bold)?;
-        sheet.set_column_width(i as u16, wide[i])?;
+        sheet.set_column_width(i as u16, WIDE[i.min(WIDE.len() - 1)])?;
         // So that a new row looks like the others.
         sheet.set_column_format(i as u16, &wrap)?;
     }
-    for (r, row) in EXAMPLES.iter().enumerate() {
+    for (r, row) in rows.iter().enumerate() {
         for (c, value) in row.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
             let at = (r as u32 + 1, c as u16);
-            match value.parse::<f64>() {
-                Ok(n) => sheet.write_with_format(at.0, at.1, n, &wrap)?,
-                Err(_) => sheet.write_with_format(at.0, at.1, *value, &wrap)?,
+            let number = value.parse::<f64>().ok().filter(|_| NUMBERS.contains(&c));
+            match number {
+                Some(n) => sheet.write_with_format(at.0, at.1, n, &wrap)?,
+                None => sheet.write_with_format(at.0, at.1, value, &wrap)?,
             };
         }
     }
@@ -418,8 +480,8 @@ fn workbook(path: &Path) -> Result<()> {
         say(name, &format!("{needed}{about}"), false)?;
     }
     say(
-        "Your own columns",
-        "Any other column is left alone. Take out the example rows.",
+        "Other columns",
+        "Any other column is left alone when it is read.",
         false,
     )?;
     book.save(path)?;
@@ -481,7 +543,7 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let s = read(&path).unwrap();
         let rows: Vec<_> = s.problems.iter().map(|p| (p.row, p.stops)).collect();
-        let stops = [(3, true), (4, true), (5, true), (6, true), (7, true)];
+        let stops = [(3, true), (4, true), (5, false), (6, true), (7, true)];
         assert_eq!(rows[..5], stops);
         assert_eq!(rows[5..], [(8, false)]);
         assert_eq!(s.ignored, ["Effect"], "effects are the project's");

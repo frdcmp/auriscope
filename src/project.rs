@@ -3,25 +3,29 @@
 //!
 //! ```text
 //! Orc voices/
-//!   Orc voices.auri     tracks, effects, clips and how they are cut, markers
-//!   audio/              the recordings, as they came, never changed
-//!   references/         what the lines are to sound like, copied from where the
-//!                       spreadsheet says
-//!   export/             what was exported, unless another folder was asked for
+//!   Orc voices.auri       tracks, effects, clips and how they are cut, markers
+//!   data/
+//!     raw/                the recordings, and the sounds that were brought in
+//!       references/       what the lines are to sound like
+//!     imported/scripts/   the spreadsheets, as they came
+//!     extracted/audio/    what was exported, unless another folder was asked for
+//!     extracted/scripts/  the lines as spreadsheets
 //! ```
+//!
+//! What the project needs is copied into its folder, and it names nothing out of
+//! it: the folder can be moved, and still opens. What is in `raw` never changes.
 //!
 //! The `.auri` file is TOML. A person may read it, and a program may write it:
 //! an open window follows what is written.
 //!
 //! A marker is a stretch of the timeline with the name of a file: it is what an
-//! export makes of the tracks that are chosen. The lines of a spreadsheet are
-//! markers, still to be recorded, on the track of who says them. What a line is
-//! to sound like goes with it. The spreadsheet says nothing of how anything
-//! sounds.
+//! export makes of the tracks that are chosen. The lines of a spreadsheet become
+//! markers, still to be recorded, on the track of who says them, and from then on
+//! are the project's: the spreadsheet can be read again, and can be written.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -35,10 +39,13 @@ use crate::sheet::{self, Line};
 use crate::take::check_id;
 
 pub const EXTENSION: &str = "auri";
-pub const AUDIO: &str = "audio";
-const REFERENCES: &str = "references";
+const RAW: &str = "data/raw";
+const REFERENCES: &str = "data/raw/references";
+const SCRIPTS: &str = "data/imported/scripts";
+pub const EXTRACTED: &str = "data/extracted/audio";
+const EXTRACTED_SCRIPTS: &str = "data/extracted/scripts";
 /// Of the file. A project with another number is not opened.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 /// Between one clip and the next, when they are put one after the other.
 pub const GAP: f64 = 0.4;
 pub const FIRST_TRACK: &str = "Track 1";
@@ -66,10 +73,6 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-fn none(path: &Path) -> bool {
-    path.as_os_str().is_empty()
-}
-
 /// Of a new project, unless another is asked for.
 pub fn usual_rate() -> u32 {
     48_000
@@ -95,7 +98,7 @@ pub struct Project {
     /// any time and nothing is lost.
     #[serde(default = "usual_rate")]
     pub sample_rate: u32,
-    /// The spreadsheets its lines come from, from the project's own folder.
+    /// The spreadsheets its lines came from, the last one last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<PathBuf>,
 
@@ -240,13 +243,9 @@ pub struct Marker {
     pub end: f64,
     /// Where it is recorded.
     pub track: String,
-    /// The file as the script calls it, when it is a line of the script: what
-    /// follows is said there.
+    /// What the script it came with called it; empty: it came with none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub line: String,
-    /// Which script, as the project calls it.
-    #[serde(default, skip_serializing_if = "none")]
-    pub script: PathBuf,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -437,9 +436,7 @@ impl Project {
         }
         let which: Which = toml::from_str(text)?;
         if which.format != Some(FORMAT) {
-            bail!(
-                "this project was not made with this version of Auriscope (format = {FORMAT}); its recordings are in the folder {AUDIO}"
-            );
+            bail!("this project was not made with this version of Auriscope (format = {FORMAT})");
         }
         let project: Self = toml::from_str(text)?;
         project.check()?;
@@ -449,6 +446,14 @@ impl Project {
     /// What would not work, said by name.
     pub fn check(&self) -> Result<()> {
         check_rate(self.sample_rate)?;
+        let takes = self.clips.iter().flat_map(|c| &c.takes).map(|t| &t.file);
+        let refers = self.markers.iter().filter_map(|m| m.reference.as_ref());
+        let files = takes.chain(refers.map(|r| &r.file)).chain(&self.scripts);
+        for f in files {
+            if !f.components().all(|c| matches!(c, Component::Normal(_))) {
+                bail!("{} is not in the project's folder", f.display());
+            }
+        }
         self.master.check().context(MASTER)?;
 
         if let Some(e) = self.master.effects.iter().find(|e| e.whole()) {
@@ -511,16 +516,6 @@ impl Project {
     pub fn track_of(&self, clip: usize) -> Option<&Track> {
         self.track(&self.clips.get(clip)?.track)
             .map(|t| &self.tracks[t])
-    }
-
-    /// What its scripts are called together.
-    pub fn script_name(&self) -> String {
-        let names = self.scripts.iter().filter_map(|s| s.file_stem());
-        let names: Vec<_> = names.map(|n| n.to_string_lossy()).collect();
-        match names.is_empty() {
-            true => "Markers".into(),
-            false => names.join(", "),
-        }
     }
 
     /// Adds a track; its number.
@@ -1134,7 +1129,6 @@ impl Project {
             file: m.file.clone(),
             track: m.track.clone(),
             line: m.line.clone(),
-            script: m.script.clone(),
             text: m.text.clone(),
             direction: m.direction.clone(),
             min_secs: m.min_secs,
@@ -1152,71 +1146,87 @@ impl Project {
 
     // ---- the script ----------------------------------------------------------
 
-    /// The lines as the scripts have them now. What was recorded for a line that
-    /// is gone stays, under a marker like any other.
-    fn follow(&mut self, scripts: &[Script]) {
-        let mut old = std::mem::take(&mut self.markers);
-        let there = scripts.iter().filter(|s| self.scripts.contains(&s.path));
-        let lines: Vec<_> = there
-            .flat_map(|s| s.lines.iter().map(move |w| (&s.path, w)))
-            .collect();
-        for (script, w) in lines {
-            let line = &w.line;
-            let is = |m: &Marker| m.script == *script && same(id(&m.line), id(&line.file));
-            let known = old.iter().position(|m| m.is_line() && is(m));
-            let new = known.is_none();
-            let mut m = known.map(|i| old.remove(i)).unwrap_or_default();
-            if self.track(&m.track).is_none() {
-                let folder = line.file.split_once('/').map_or(FIRST_TRACK, |f| f.0);
-                m.track = self.track_called(folder);
-            }
-            if new {
-                // Another of the track by that name keeps it.
-                let all = || old.iter().chain(&self.markers);
-                let all = || all().filter(|o| same(&o.track, &m.track));
-                let track = &m.track;
-                let taken = |n: &str| all().any(|o| same(bare(track, o.id()), bare(track, n)));
-                let own = id(&line.file);
-                m.file.clone_from(&line.file);
-                if taken(own) {
-                    let ending = m.format().ending();
-                    let mut free = (2..).map(|n| format!("{own}_{n}"));
-                    let free = free.find(|n| !taken(n)).unwrap_or_default();
-                    m.file = format!("{free}.{ending}");
+    /// The lines of a spreadsheet. One that is there already is known by its file,
+    /// also by the one it came with, and keeps its recordings and its place; a new
+    /// one goes after all there is on its track. None is taken out.
+    fn take_lines(&mut self, lines: &[Wanted]) -> Outcome {
+        let mut out = Outcome::default();
+        let mut seen = vec![false; self.markers.len()];
+        for w in lines {
+            let (line, name) = (&w.line, id(&w.line.file));
+            let folder = line.file.split_once('/').map_or(FIRST_TRACK, |f| f.0);
+            let home = match line.track.as_str() {
+                "" => folder,
+                track => track,
+            };
+            let find = |is: &dyn Fn(&Marker) -> bool| {
+                let mut all = self.markers.iter().zip(&seen);
+                all.position(|(m, seen)| !seen && is(m))
+            };
+            let known =
+                find(&|m| same(&m.track, home) && same(bare(home, m.id()), bare(home, name)))
+                    .or_else(|| find(&|m| same(m.id(), name)))
+                    .or_else(|| find(&|m| m.is_line() && same(id(&m.line), name)));
+            let i = match known {
+                Some(i) => i,
+                None => {
+                    let track = self.track_called(home);
+                    let start = self.next_place(&track);
+                    let ending = Format::of_file(Path::new(&line.file)).unwrap_or_default();
+                    self.markers.push(Marker {
+                        file: format!("{}.{}", self.free_on(&track, name, None), ending.ending()),
+                        start,
+                        track,
+                        ..Marker::default()
+                    });
+                    seen.push(false);
+                    self.markers.len() - 1
                 }
-            } else if m.file == m.line {
-                m.file.clone_from(&line.file);
+            };
+            seen[i] = true;
+            let was = self.markers[i].clone();
+            if known.is_some() && !line.track.is_empty() {
+                let track = self.track_called(home);
+                let at = (self.markers[i].start, self.markers[i].end);
+                self.place_marker(i, at, true, Some(&track));
             }
-            m.line.clone_from(&line.file);
-            m.script.clone_from(script);
+            let m = &mut self.markers[i];
+            if same(bare(&m.track, m.id()), bare(&m.track, name)) {
+                let ending = Format::of_file(Path::new(&line.file)).unwrap_or(m.format());
+                m.file = format!("{}.{}", m.id(), ending.ending());
+            }
             m.text.clone_from(&line.text);
             m.direction.clone_from(&line.direction);
             (m.min_secs, m.max_secs) = (line.min_secs, line.max_secs);
-            if new {
-                // After all there is on its track, also what was not looked at yet.
-                let there = old.iter().filter(|o| same(&o.track, &m.track));
-                let ends = there.map(|m| m.end + GAP);
-                m.start = ends.fold(self.next_place(&m.track), f64::max);
-                let long = w.reference.as_ref().map(|r| r.secs);
+            match &w.reference {
+                Refers::No => m.reference = None,
+                Refers::To(r) => m.reference = Some(r.clone()),
+                Refers::Lost(name) => {
+                    let had = m.reference.take();
+                    m.reference = had.filter(|r| copy_of(&r.file, name));
+                    if m.reference.is_none() {
+                        out.lost.push(name.to_string_lossy().into_owned());
+                    }
+                }
+            }
+            if known.is_none() {
+                let long = m.reference.as_ref().map(|r| r.secs);
                 m.end = m.start + long.unwrap_or_else(|| m.expected());
             }
-            m.reference.clone_from(&w.reference);
-            self.markers.push(m);
-        }
-        for mut m in old {
-            if m.is_line() {
-                m.line.clear();
-                m.script = PathBuf::new();
-                m.reference = None;
-                self.markers.push(m);
-                let last = self.markers.len() - 1;
-                if self.clip_of(last).is_none() {
-                    self.markers.pop();
-                }
-            } else {
-                self.markers.push(m);
+            let same_as_it_was = *m == was;
+            m.line.clone_from(&line.file);
+            match known {
+                None => out.new.push(self.called(i)),
+                Some(_) if same_as_it_was => out.same += 1,
+                Some(_) => out.changed.push(self.called(i)),
             }
         }
+        // Of another script nothing was to be expected.
+        if !out.changed.is_empty() || out.same > 0 {
+            let gone = (0..self.markers.len()).filter(|i| !seen[*i] && self.markers[*i].is_line());
+            out.gone = gone.map(|i| self.called(i)).collect();
+        }
+        out
     }
 }
 
@@ -1323,9 +1333,8 @@ pub struct Report {
 pub struct MarkerReport {
     pub file: String,
     pub track: String,
-    /// What its script calls it; empty when it is not a line of one.
+    /// What the script it came with called it; empty: it came with none.
     pub line: String,
-    pub script: PathBuf,
     pub text: String,
     pub direction: String,
     pub min_secs: Option<f64>,
@@ -1366,7 +1375,6 @@ impl std::error::Error for Changed {}
 pub struct Session {
     pub file: PathBuf,
     pub project: Project,
-    scripts: Vec<Script>,
     /// Of the file, as it was read or written last.
     seen: u64,
 }
@@ -1377,81 +1385,89 @@ fn mark(text: &str) -> u64 {
     h.finish()
 }
 
-/// A spreadsheet as it was read last. One that was taken out of the project
-/// stays here: Undo wants it back.
-struct Script {
-    /// As the project calls it.
-    path: PathBuf,
-    lines: Vec<Wanted>,
+/// What is taken from a spreadsheet, and what it does to the project.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Outcome {
+    /// By the file of each.
+    pub new: Vec<String>,
+    pub changed: Vec<String>,
+    /// As they were.
+    pub same: usize,
+    /// Of an earlier script, and not in this one. They stay.
+    pub gone: Vec<String>,
+    /// References that are not where it says.
+    pub lost: Vec<String>,
 }
 
-/// A line of the script, and its reference as the project has it.
+/// A spreadsheet that was read, and is still to be taken.
+#[derive(Debug, Clone)]
+pub struct Incoming {
+    pub sheet: PathBuf,
+    pub outcome: Outcome,
+    lines: Vec<Wanted>,
+    /// Its own copy, from the project's folder.
+    own: PathBuf,
+    copies: Copies,
+}
+
+#[derive(Debug, Clone)]
 struct Wanted {
     line: Line,
-    reference: Option<Reference>,
+    reference: Refers,
 }
 
-/// The lines of a spreadsheet, that `script` says where it is from the project's
-/// folder. Their references are copied into the project, once each.
-fn lines_of(folder: &Path, script: &Path, project: &Project) -> Result<Vec<Wanted>> {
-    let read = sheet::read(&folder.join(script))?;
-    read.sound()?;
-    let beside = folder.join(script.parent().unwrap_or(Path::new("")));
-    let mut brought = HashMap::new();
-    let mut all = Vec::new();
-    for line in read.lines {
-        let reference = match line.reference.as_ref().map(|r| beside.join(r)) {
-            None => None,
-            // Not there any more: the project has its own.
-            Some(from) if !from.is_file() => {
-                let had = project
-                    .markers
-                    .iter()
-                    .find(|m| m.script == script && same(id(&m.line), id(&line.file)));
-                let had = had.and_then(|m| m.reference.clone());
-                had.filter(|r| copy_of(&r.file, &from) && folder.join(&r.file).is_file())
+#[derive(Debug, Clone)]
+enum Refers {
+    No,
+    To(Reference),
+    Lost(PathBuf),
+}
+
+/// What is to be copied into a project: from where, and to where from its folder.
+#[derive(Debug, Clone, Default)]
+struct Copies(Vec<(PathBuf, PathBuf)>);
+
+impl Copies {
+    /// Where a file goes in one of the project's folders: once if the same is
+    /// there, and with a number if another has its name.
+    fn place(&mut self, home: &Path, folder: &str, from: &Path) -> Result<PathBuf> {
+        let bytes = std::fs::read(from).with_context(|| format!("read {}", from.display()))?;
+        let part =
+            |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+        let (stem, ending) = (part(from.file_stem()), part(from.extension()));
+        let names = std::iter::once(stem.clone()).chain((2..).map(|n| format!("{stem}_{n}")));
+        for to in names.map(|n| PathBuf::from(format!("{folder}/{n}.{ending}"))) {
+            let there = match self.0.iter().find(|c| c.1 == to) {
+                Some(c) => c.0.clone(),
+                None => home.join(&to),
+            };
+            if !there.exists() {
+                self.0.push((from.to_path_buf(), to.clone()));
+                return Ok(to);
             }
-            Some(from) => match brought.get(&from) {
-                Some(known) => Option::clone(known),
-                None => {
-                    let new = bring(folder, &from)?;
-                    brought.insert(from, new.clone());
-                    new
-                }
-            },
-        };
-        all.push(Wanted { line, reference });
+            let long = std::fs::metadata(&there).map(|m| m.len()).ok();
+            if long == Some(bytes.len() as u64) && std::fs::read(&there).is_ok_and(|t| t == bytes) {
+                return Ok(to);
+            }
+        }
+        bail!("no free name for {}", from.display())
     }
-    Ok(all)
+
+    fn make(&self, home: &Path) -> Result<()> {
+        for (from, to) in &self.0 {
+            let to = home.join(to);
+            let copy = || {
+                std::fs::create_dir_all(to.parent().unwrap_or(home))?;
+                std::fs::copy(from, &to)
+            };
+            copy().with_context(|| format!("copy {} to {}", from.display(), to.display()))?;
+        }
+        Ok(())
+    }
 }
 
-/// Copies a reference into the project, unless the same sound is there. Another
-/// by that name stays as it is: an earlier project may want it back. None: it
-/// is no sound.
-fn bring(folder: &Path, from: &Path) -> Result<Option<Reference>> {
-    let Ok(audio) = decode_file(from, &|_| {}) else {
-        return Ok(None);
-    };
-    let sound = std::fs::read(from).with_context(|| format!("read {}", from.display()))?;
-    let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
-    let (stem, ending) = (part(from.file_stem()), part(from.extension()));
-    let names = std::iter::once(stem.clone()).chain((2..).map(|n| format!("{stem}_{n}")));
-    let mut files = names.map(|n| PathBuf::from(format!("{REFERENCES}/{n}.{ending}")));
-    let long = sound.len() as u64;
-    let is_it = |to: &Path| {
-        std::fs::metadata(to).is_ok_and(|m| m.len() == long)
-            && std::fs::read(to).is_ok_and(|there| there == sound)
-    };
-    let fits = |f: &PathBuf| !folder.join(f).exists() || is_it(&folder.join(f));
-    let file = files.find(fits).context("no free name for the reference")?;
-    let to = folder.join(&file);
-    if !to.exists() {
-        std::fs::create_dir_all(folder.join(REFERENCES))
-            .and_then(|()| std::fs::write(&to, &sound))
-            .with_context(|| format!("write {}", to.display()))?;
-    }
-    let secs = audio.info.duration_secs();
-    Ok(Some(Reference { file, secs }))
+fn secs_of(file: &Path) -> Option<f64> {
+    Some(decode_file(file, &|_| {}).ok()?.info.duration_secs())
 }
 
 /// Whether a file of the project's was copied from there, by its name.
@@ -1483,18 +1499,11 @@ impl Session {
         let mut new = Self {
             file: std::path::absolute(&file)?,
             project,
-            scripts: Vec::new(),
             seen: mark(&text),
         };
-        for path in new.project.scripts.clone() {
-            let sheet = new.folder().join(&path);
-            if !sheet.is_file() {
-                bail!("the script is not there any more: {}", sheet.display());
-            }
-            let lines = lines_of(new.folder(), &path, &new.project)?;
-            new.scripts.push(Script { path, lines });
+        if new.project.tracks.is_empty() {
+            new.project.add_track(FIRST_TRACK)?;
         }
-        new.settle();
         let folder = new.folder().to_path_buf();
         let takes = new.project.clips.iter_mut().flat_map(|c| &mut c.takes);
         for take in takes.filter(|t| t.secs <= 0.0) {
@@ -1503,15 +1512,6 @@ impl Session {
                 .duration_secs();
         }
         Ok(new)
-    }
-
-    /// After the project was put back as it was before: the script still says
-    /// which lines there are.
-    pub fn settle(&mut self) {
-        self.project.follow(&self.scripts);
-        if self.project.tracks.is_empty() {
-            self.project.add_track(FIRST_TRACK).ok();
-        }
     }
 
     pub fn folder(&self) -> &Path {
@@ -1539,20 +1539,94 @@ impl Session {
         all.map(|s| self.folder().join(s)).collect()
     }
 
-    /// The lines of another spreadsheet, each on the track of who says it, after
-    /// all there is. How many.
-    pub fn add_script(&mut self, sheet: &Path) -> Result<usize> {
-        let path = from_folder(self.folder(), &std::path::absolute(sheet)?);
-        if self.project.scripts.contains(&path) {
-            bail!("the project has that script already");
+    /// Reads a spreadsheet, and says what it would do. Nothing is changed yet.
+    pub fn read_script(&self, sheet: &Path) -> Result<Incoming> {
+        let sheet = std::path::absolute(sheet)?;
+        let read = sheet::read(&sheet)?;
+        read.sound()?;
+        let (home, beside) = (self.folder(), sheet.parent().unwrap_or(Path::new("")));
+        let mut copies = Copies::default();
+        let own = copies.place(home, SCRIPTS, &sheet)?;
+        let mut known: HashMap<PathBuf, Refers> = HashMap::new();
+        let mut lines = Vec::new();
+        for line in read.lines {
+            let Some(name) = line.reference.clone() else {
+                let reference = Refers::No;
+                lines.push(Wanted { line, reference });
+                continue;
+            };
+            if !known.contains_key(&name) {
+                let from = beside.join(&name);
+                // Only a name: also one that the project has, as it writes them.
+                let ours = Path::new(REFERENCES).join(&name);
+                let named = name.components().count() == 1;
+                let found = match secs_of(&from) {
+                    Some(secs) => Some((copies.place(home, REFERENCES, &from)?, secs)),
+                    None => secs_of(&home.join(&ours))
+                        .filter(|_| named)
+                        .map(|s| (ours, s)),
+                };
+                let found = found.map(|(file, secs)| Refers::To(Reference { file, secs }));
+                known.insert(name.clone(), found.unwrap_or(Refers::Lost(name.clone())));
+            }
+            let reference = known[&name].clone();
+            lines.push(Wanted { line, reference });
         }
-        let lines = lines_of(self.folder(), &path, &self.project)?;
-        let many = lines.len();
-        self.scripts.retain(|s| s.path != path);
-        self.project.scripts.push(path.clone());
-        self.scripts.push(Script { path, lines });
-        self.settle();
-        Ok(many)
+        Ok(Incoming {
+            outcome: self.project.clone().take_lines(&lines),
+            sheet,
+            lines,
+            own,
+            copies,
+        })
+    }
+
+    /// Takes the lines, and copies the spreadsheet and its references.
+    pub fn take_script(&mut self, of: &Incoming) -> Result<Outcome> {
+        of.copies.make(self.folder())?;
+        let p = &mut self.project;
+        p.scripts.retain(|s| *s != of.own);
+        p.scripts.push(of.own.clone());
+        Ok(p.take_lines(&of.lines))
+    }
+
+    /// Writes the lines as they are now, as a spreadsheet that can be read again:
+    /// into the project, with the time in its name, or to `to`. Where it is.
+    pub fn write_script(&self, to: Option<&Path>) -> Result<PathBuf> {
+        let to = match to {
+            Some(to) => std::path::absolute(to)?,
+            None => {
+                let now = jiff::Zoned::now().strftime("%Y-%m-%d %H.%M.%S");
+                let folder = self.folder().join(EXTRACTED_SCRIPTS);
+                std::fs::create_dir_all(&folder)?;
+                folder.join(format!("{} {now}.xlsx", self.name()))
+            }
+        };
+        let p = &self.project;
+        let secs =
+            |s: Option<f64>| s.map_or(String::new(), |s| format!("{}", (s * 1e3).round() / 1e3));
+        let row = |(i, m): (usize, &Marker)| {
+            let clip = p.clip_of(i);
+            let refers = m.reference.as_ref().and_then(|r| r.file.file_name());
+            sheet::Row {
+                file: p.called(i),
+                text: m.text.clone(),
+                direction: m.direction.clone(),
+                reference: refers.map_or(String::new(), |r| r.to_string_lossy().into_owned()),
+                min_secs: secs(m.min_secs),
+                max_secs: secs(m.max_secs),
+                track: m.track.clone(),
+                start: secs(Some(m.start)),
+                secs: secs(clip.and_then(|c| p.span(c)).map(|(a, b)| b - a)),
+                recorded: if clip.is_some() { "yes" } else { "no" },
+            }
+        };
+        let rows: Vec<_> = p.markers.iter().enumerate().map(row).collect();
+        if rows.is_empty() {
+            bail!("there are no lines, and no markers, to write");
+        }
+        sheet::write(&to, &rows)?;
+        Ok(to)
     }
 
     /// Whether the file is still as it was read or written last.
@@ -1589,7 +1663,7 @@ impl Session {
             true => c.name.clone(),
             false => self.recording_name(&c.track),
         };
-        let file = PathBuf::from(format!("{AUDIO}/{name}.wav"));
+        let file = PathBuf::from(format!("{RAW}/{name}.wav"));
         let to = self.folder().join(&file);
         if let Some(dir) = to.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
@@ -1610,7 +1684,7 @@ impl Session {
     pub fn recording_name(&self, track: &str) -> String {
         let (p, base) = (&self.project, plain(track));
         let free = |n: &String| {
-            let file = format!("{AUDIO}/{n}.wav");
+            let file = format!("{RAW}/{n}.wav");
             p.clip(n).is_none() && p.marker(n).is_none() && !self.folder().join(file).exists()
         };
         let mut all = (1..).map(|n| format!("{base}_{n:04}"));
@@ -1627,18 +1701,10 @@ impl Session {
     /// Puts a sound file on a track. The clip's number.
     pub fn import(&mut self, path: &Path, track: &str, start: f64) -> Result<usize> {
         let audio = decode_file(path, &|_| {})?;
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        let stem = plain(&stem);
-        let ending = path.extension().unwrap_or_default().to_string_lossy();
-        let folder = self.folder();
-        let names = std::iter::once(stem.clone()).chain((2..).map(|n| format!("{stem}_{n}")));
-        let file = names
-            .map(|n| PathBuf::from(format!("{AUDIO}/{n}.{ending}")))
-            .find(|f| !folder.join(f).exists())
-            .context("no free name for the sound")?;
-        std::fs::create_dir_all(folder.join(AUDIO))?;
-        std::fs::copy(path, folder.join(&file))
-            .with_context(|| format!("copy {}", path.display()))?;
+        let stem = plain(&path.file_stem().unwrap_or_default().to_string_lossy());
+        let mut copies = Copies::default();
+        let file = copies.place(self.folder(), RAW, path)?;
+        copies.make(self.folder())?;
         let name = self.project.clip_name(&stem);
         // A track with nothing on it is as what comes first.
         let p = &mut self.project;
@@ -1680,7 +1746,7 @@ fn write(file: &Path, text: &str) -> Result<()> {
         .with_context(|| format!("write {}", file.display()))
 }
 
-/// The project of a spreadsheet, made at this rate if there is none yet.
+/// The project of a spreadsheet, beside it: made at this rate if there is none.
 pub fn of_sheet(sheet: &Path, rate: u32) -> Result<PathBuf> {
     let sheet = std::path::absolute(sheet)?;
     let name = sheet.file_stem().unwrap_or_default().to_string_lossy();
@@ -1692,19 +1758,6 @@ pub fn of_sheet(sheet: &Path, rate: u32) -> Result<PathBuf> {
     }
 }
 
-/// A spreadsheet as a project in this folder calls it: beside each other, the
-/// two can move together.
-fn from_folder(home: &Path, sheet: &Path) -> PathBuf {
-    let within = sheet.strip_prefix(home).map(Path::to_path_buf);
-    let beside = || {
-        let beside = sheet.strip_prefix(home.parent()?).ok()?;
-        Some(Path::new("..").join(beside))
-    };
-    let path = within.ok().or_else(beside);
-    let path = path.unwrap_or_else(|| sheet.to_path_buf());
-    path.to_string_lossy().replace('\\', "/").into()
-}
-
 /// What a new project starts with.
 pub enum Start<'a> {
     Empty,
@@ -1714,7 +1767,7 @@ pub enum Start<'a> {
     Audio(&'a Path),
 }
 
-/// Makes `folder/NAME/NAME.auri` with its `audio` folder, and returns the file.
+/// Makes `folder/NAME/NAME.auri` with its folders, and returns the file.
 /// Without a `rate` it is the sound's own, or the usual one.
 pub fn create(folder: &Path, name: &str, start: Start<'_>, rate: Option<u32>) -> Result<PathBuf> {
     rate.map_or(Ok(()), check_rate)?;
@@ -1731,18 +1784,24 @@ pub fn create(folder: &Path, name: &str, start: Start<'_>, rate: Option<u32>) ->
     project.sample_rate = rate.unwrap_or(usual_rate());
     if let Start::Script(path) = start {
         sheet::read(path)?.sound()?;
-        let path = std::path::absolute(path)?;
-        project.scripts = vec![from_folder(&home, &path)];
         project.ripple = true;
     }
     if let (Start::Audio(path), None) = (&start, rate) {
         project.sample_rate = decode_file(path, &|_| {})?.sample_rate();
     }
-    std::fs::create_dir_all(home.join(AUDIO))
-        .with_context(|| format!("create {}", home.display()))?;
+    for folder in [REFERENCES, SCRIPTS, EXTRACTED, EXTRACTED_SCRIPTS] {
+        std::fs::create_dir_all(home.join(folder))
+            .with_context(|| format!("create {}", home.display()))?;
+    }
     let file = home.join(format!("{name}.{EXTENSION}"));
     write(&file, &toml::to_string(&project)?)?;
     let mut session = Session::open(&file)?;
+    if let Start::Script(path) = start {
+        let script = session.read_script(path)?;
+        // Only the tracks of its lines.
+        session.project.tracks.clear();
+        session.take_script(&script)?;
+    }
     if let Start::Audio(path) = start {
         let clip = session.import(path, FIRST_TRACK, 0.0)?;
         let ending = Format::of_file(path).unwrap_or_default().ending();
@@ -1808,7 +1867,7 @@ mod tests {
 
     #[test]
     fn what_an_agent_writes_is_read_and_a_mistake_is_named() {
-        let text = "format = 3
+        let text = "format = 4
 [[preset]]
 name = 'Mine'
 [[preset.effect]]
@@ -1837,7 +1896,7 @@ track = 'Orc'
             let e = Project::parse(&text.replace(from, to)).unwrap_err();
             format!("{e:#}")
         };
-        assert!(says("format = 3", "").contains("not made with this version"));
+        assert!(says("format = 4", "").contains("not made with this version"));
         assert!(says("track = 'orc'", "track = 'elf'").contains("no track “elf”"));
         assert!(says("track = 'orc'", "trak = 'orc'").contains("trak"));
         assert!(says("ORC/Halt.wav", "../Halt.wav").contains("marker"));
@@ -1886,8 +1945,6 @@ track = 'Orc'
             s.project.tracks[1].solo,
             s.project.tracks[0].hear_references,
         ) = (false, false);
-        assert_eq!(s.project.script_name(), "lines");
-        assert_eq!(Project::new().script_name(), "Markers");
         assert_eq!(s.project.markers[1].file, "ELF/b.mp3");
         // As long as the reference, that is where the line will be.
         let a = &s.project.markers[0];
@@ -1906,7 +1963,7 @@ track = 'Orc'
         let files: Vec<_> = c.takes.iter().map(|t| t.file.clone()).collect();
         assert_eq!(
             files,
-            ["audio/ORC_0001.wav", "audio/ORC_0002.wav"].map(PathBuf::from)
+            ["ORC_0001", "ORC_0002"].map(|n| PathBuf::from(format!("{RAW}/{n}.wav")))
         );
         assert_eq!((&*c.name, &*c.shown()), ("ORC_0001", "ORC_0002"));
         let m = &s.project.markers;
@@ -1935,14 +1992,30 @@ track = 'Orc'
         s.project.rename_marker(0, "Better.ogg").unwrap();
         s.save().unwrap();
 
-        // Another text, a line that is gone with its recording, a new one.
-        sheet("File,Text\nORC/a,One!\nd,Four\n");
-        let mut s = Session::open(&csv).unwrap();
+        // Read again: another text, a line that is gone, a new one.
+        sheet("File,Text\nORC/a,One!\nELF/b.mp3,Two\nd,Four\n");
+        assert_eq!(
+            Session::open(&csv).unwrap().project,
+            s.project,
+            "not by itself"
+        );
+        let script = s.read_script(&csv).unwrap();
+        let had = s.project.clone();
+        let out = s.take_script(&script).unwrap();
+        assert_eq!(out, script.outcome);
+        assert_eq!(
+            (out.new, out.changed),
+            (vec!["d.wav".into()], vec!["Better.ogg".into()])
+        );
+        assert_eq!(
+            (out.same, out.gone),
+            (1, vec!["c.wav".into(), "ORC/z.wav".into()])
+        );
         let of = |s: &Session, n: &str| s.project.markers[s.project.marker(n).unwrap()].clone();
         assert_eq!(of(&s, "Better").text, "One!");
-        assert!(!of(&s, "ELF/b").is_line() && of(&s, "d").is_line());
-        assert!(s.project.marker("c").is_none());
-        assert!(s.project.markers.iter().all(|m| m.reference.is_none()));
+        assert!(of(&s, "Better").reference.is_none() && of(&s, "c").is_line());
+        assert_eq!(s.project.clips, had.clips);
+        s.save().unwrap();
 
         // Who else writes the file is not written over.
         let text = std::fs::read_to_string(&s.file).unwrap();
@@ -1988,40 +2061,85 @@ track = 'Orc'
     }
 
     #[test]
-    fn the_references_are_copied_into_the_project() {
+    fn all_a_project_needs_is_in_its_folder() {
         let dir = dir("references");
-        let wav = |name: &str, secs: usize| {
-            let to = dir.join(name);
+        let wav = |name: &str, many: usize| {
+            let to = dir.join("lent").join(name);
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-            write_wav_i16(&to, RATE, &[voice().repeat(secs)]).unwrap();
+            write_wav_i16(&to, RATE, &[voice().repeat(many)]).unwrap();
             to
         };
         let (one, _) = (wav("en/halt.wav", 1), wav("it/halt.wav", 2));
-        let csv = dir.join("lines.csv");
+        let csv = dir.join("lent/lines.csv");
         let text = format!(
-            "File,Text,Reference\nIT/a,Uno,en/halt.wav\nFR/a,Un,{}\nDE/a,Eins,it/halt.wav\n",
+            "File,Text,Reference\nIT/a,Uno,en/halt.wav\nFR/a,Un,{}\nDE/a,Eins,it/halt.wav\nES/a,Dos,no.wav\n",
             one.display()
         );
         std::fs::write(&csv, text).unwrap();
-        let open = || {
-            let mut s = Session::open(&csv).unwrap();
-            s.save().unwrap();
+        let file = create(&dir, "P", Start::Script(&csv), None).unwrap();
+        // Lent, and gone; and the project is somewhere else.
+        std::fs::rename(dir.join("lent"), dir.join("back")).unwrap();
+        std::fs::rename(file.parent().unwrap(), dir.join("moved")).unwrap();
+        let mut s = Session::open(&dir.join("moved/P.auri")).unwrap();
+        let refers = |s: &Session| -> Vec<_> {
             let all = s.project.markers.iter().map(|m| m.reference.clone());
-            let all = all.map(|r| r.map(|r| r.file.to_string_lossy().into_owned()));
-            all.map(Option::unwrap_or_default).collect::<Vec<_>>()
+            all.map(|r| r.map(|r| r.file.to_string_lossy().into_owned()))
+                .collect()
         };
-        let own = ["halt.wav", "halt.wav", "halt_2.wav"].map(|n| format!("{REFERENCES}/{n}"));
-        assert_eq!(open(), own, "once each, wherever the path starts from");
-        assert_eq!(open(), own);
-        let there = || std::fs::read_dir(dir.join("lines/references")).unwrap();
-        assert_eq!(there().count(), 2);
-        // Another sound in its place is another file; gone, the project has it.
-        wav("en/halt.wav", 3);
-        let new = open();
-        assert_eq!(new[0], format!("{REFERENCES}/halt_3.wav"));
-        std::fs::remove_dir_all(dir.join("en")).unwrap();
-        std::fs::remove_dir_all(dir.join("it")).unwrap();
-        assert_eq!(open(), new);
+        let own = |n: &str| Some(format!("{REFERENCES}/{n}"));
+        let had = [own("halt.wav"), own("halt.wav"), own("halt_2.wav"), None];
+        assert_eq!(refers(&s), had, "once each, wherever the path starts from");
+        let mut files = s.project.files();
+        assert!(files.iter().all(|f| s.folder().join(f).is_file()));
+        files.dedup();
+        assert_eq!(files.len(), 2);
+        assert_eq!(
+            s.project.scripts,
+            [PathBuf::from(format!("{SCRIPTS}/lines.csv"))]
+        );
+        assert!(s.sheets()[0].is_file());
+
+        // The same script without its references: the project has them.
+        let again = s.read_script(&dir.join("back/lines.csv")).unwrap().outcome;
+        assert_eq!((again.same, again.lost), (4, vec!["no.wav".into()]));
+        std::fs::remove_dir_all(dir.join("back/en")).unwrap();
+        std::fs::remove_dir_all(dir.join("back/it")).unwrap();
+        let script = s.read_script(&dir.join("back/lines.csv")).unwrap();
+        assert_eq!(s.take_script(&script).unwrap().same, 4);
+        assert_eq!((refers(&s), s.project.scripts.len()), (had.to_vec(), 1));
+
+        // Written, and read again: nothing is another, whatever was renamed.
+        s.project.rename_marker(0, "Better.ogg").unwrap();
+        s.project.add_marker("a", "FR", (9.0, 10.0)).unwrap();
+        s.project.markers[2].min_secs = Some(0.75);
+        s.project.markers[2].text = "=1984".into();
+        for name in ["out.xlsx", "out.csv"] {
+            let to = s.write_script(Some(&dir.join(name))).unwrap();
+            let out = s.read_script(&to).unwrap().outcome;
+            let none: Vec<String> = Vec::new();
+            assert_eq!(
+                (out.same, &out.changed, &out.new),
+                (5, &none, &none),
+                "{name}"
+            );
+        }
+        let to = s.write_script(None).unwrap();
+        assert!(to.starts_with(s.folder().join(EXTRACTED_SCRIPTS)));
+        // Changed out there, and on another track.
+        let to = dir.join("out.csv");
+        let text = std::fs::read_to_string(&to).unwrap();
+        std::fs::write(&to, text.replace("Eins", "Zwei").replace(",IT,", ",PT,")).unwrap();
+        let script = s.read_script(&to).unwrap();
+        assert_eq!(script.outcome.changed, ["Better.ogg"]);
+        s.take_script(&script).unwrap();
+        assert_eq!(s.project.markers[0].track, "PT");
+
+        // Nothing out of the folder is taken from a file.
+        let text = std::fs::read_to_string(&s.file).unwrap();
+        for bad in ["../halt.wav", "/tmp/halt.wav"] {
+            let bad = text.replace("data/raw/references/halt.wav", bad);
+            assert!(Project::parse(&bad).is_err());
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2033,31 +2151,15 @@ track = 'Orc'
             dir.join(name)
         };
         let one = sheet("one.csv", "File,Text\nORC/a,One\nELF/b,Two\n");
-        let two = sheet("two.csv", "File,Text\nORC/a,Again\nCAT/c,Meow\n");
+        let two = sheet("two.csv", "File,Text\nORC/c,Again\nCAT/c,Meow\n");
         let mut s = Session::open(&one).unwrap();
-        assert_eq!(s.add_script(&two).unwrap(), 2);
-        assert!(s.add_script(&two).is_err());
-        let names = |s: &Session| -> Vec<_> {
-            let all = s.project.markers.iter();
-            all.map(|m| (m.file.clone(), m.track.clone())).collect()
-        };
-        let all = names(&s);
-        let of = |f: &str, t: &str| (f.to_owned(), t.to_owned());
-        assert_eq!(all[2..], [of("ORC/a_2.wav", "ORC"), of("CAT/c.wav", "CAT")]);
+        let script = s.read_script(&two).unwrap();
+        let out = s.take_script(&script).unwrap();
+        assert_eq!((out.new.len(), out.gone.len()), (2, 0));
         assert_eq!(s.project.tracks.len(), 3, "who is in both has one track");
         let m = &s.project.markers;
         assert!(m[2].start > m[0].end && m[1].start == 0.0 && m[3].start == 0.0);
-        s.save().unwrap();
-        let again = Session::open(&s.file).unwrap();
-        assert_eq!((names(&again), again.sheets().len()), (all, 2));
-        // Undone, its lines are gone; done again, they are back.
-        let had = s.project.clone();
-        s.project.scripts.pop();
-        s.settle();
-        assert_eq!(s.project.markers.len(), 2);
-        s.project = had;
-        s.settle();
-        assert_eq!(s.project.markers.len(), 4);
+        assert_eq!(s.project.scripts.len(), 2);
         std::fs::remove_dir_all(&dir).ok();
     }
 

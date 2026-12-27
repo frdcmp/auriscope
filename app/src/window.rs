@@ -31,6 +31,7 @@ use crate::keys::{self, Does, Press};
 use crate::model::{Player, Slide};
 use crate::prefs::Prefs;
 use crate::rack::{is_cut, knobs};
+use crate::script::Wording;
 use crate::settings::{self, Settings};
 use crate::side::{self, TABS};
 use crate::stage::{Pull, Typing};
@@ -38,7 +39,7 @@ use crate::studio::{self, Landing, Studio};
 use crate::suite::Suite;
 use crate::update::{self, Release};
 use crate::views::{self, Lane};
-use crate::{mixdown, text, theme, track};
+use crate::{incoming, mixdown, text, theme, track};
 
 pub const CONTEXT: &str = "Auriscope";
 /// How often the Studio looks around when nothing moves in it.
@@ -110,6 +111,8 @@ pub struct Shell {
     /// The line the list was last scrolled to.
     pub listed: usize,
     pub typing: Option<Typing>,
+    /// The text of a line, as it is written.
+    pub wording: Option<Wording>,
     /// The band that is chosen, from 1, with its equaliser.
     pub band: Option<(At, usize)>,
     /// Quiet, medium and loud of the person's palette, and the waveform.
@@ -235,6 +238,7 @@ impl Shell {
             list: Default::default(),
             listed: 0,
             typing: None,
+            wording: None,
             band: None,
             colours,
             newer: None,
@@ -1370,6 +1374,9 @@ impl Render for Shell {
                 Part::Studio => v.children(self.deck(cx)),
             })
             .when(studio, |v| v.children(mixdown::panel(self, cx)))
+            .when(studio, |v| {
+                v.children(incoming::panel(self.studio.read(cx), &self.suite))
+            })
             .children(settings::panel(self, cx))
             .child(follower(cx.entity()))
     }

@@ -89,7 +89,7 @@ impl Default for Export {
             together: false,
             range: Range::Markers,
             markers: None,
-            folder: "export".into(),
+            folder: crate::project::EXTRACTED.into(),
             name: String::new(),
             format: None,
             bits: Bits::B16,
@@ -117,7 +117,7 @@ together=on|off          the tracks in one file, not each in its own
 range=markers            a file for each marker, of each channel
 range=project            all of it; range=FROM-TO: only these seconds
 markers=A,B              only these; markers=all. TRACK/A when two tracks have an A
-folder=PATH              from the project's folder; left out, export
+folder=PATH              from the project's folder; left out, data/extracted/audio
 name=PATTERN             of each file, with {marker}, {track} and {project} in it;
                          left out, {marker}; with Master and tracks {track}/{marker}
 format=wav|mp3|flac|ogg  format=name: as each marker's name says
@@ -688,14 +688,23 @@ mod tests {
         assert_eq!(held.len(), 1);
         assert!((held[0].true_peak_dbtp + 6.0).abs() < 0.1 && held[0].note.is_some());
 
-        assert!(held[0].file.ends_with("export/a.wav") && (held[0].secs - 2.0).abs() < 0.001);
+        assert!(
+            held[0].file.ends_with("data/extracted/audio/a.wav")
+                && (held[0].secs - 2.0).abs() < 0.001
+        );
 
         let mix = export("range=project bits=24 name=All").unwrap();
-        assert!(mix[0].file.ends_with("export/All.wav") && (mix[0].secs - 3.0).abs() < 0.001);
+        assert!(
+            mix[0].file.ends_with("data/extracted/audio/All.wav")
+                && (mix[0].secs - 3.0).abs() < 0.001
+        );
         let part = export("range=1-2.5").unwrap();
-        assert!((part[0].secs - 1.5).abs() < 0.001 && part[0].file.ends_with("export/P.wav"));
+        assert!(
+            (part[0].secs - 1.5).abs() < 0.001
+                && part[0].file.ends_with("data/extracted/audio/P.wav")
+        );
         let tracks = export("range=project tracks=Two channels=mono").unwrap();
-        assert!(tracks[0].file.ends_with("export/P Two.wav"));
+        assert!(tracks[0].file.ends_with("data/extracted/audio/P Two.wav"));
 
         // At another rate it is as long, and so is what was made at the first.
         let mut other = s.project.clone();

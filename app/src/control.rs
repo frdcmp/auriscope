@@ -378,6 +378,11 @@ pub enum Command {
     MoveMarker {
         track: String,
     },
+    /// What the chosen marker says, or `line`: only what is given.
+    Line {
+        line: Option<String>,
+        what: Said,
+    },
     /// Only the marker: what is under it stays.
     RemoveMarker,
     /// A clip's name, its number from 1, `next` or `previous`.
@@ -457,6 +462,14 @@ pub enum Command {
         track: Option<String>,
         at: Option<f64>,
     },
+    /// Whether to take the lines that `Import` has read, when they change some.
+    TakeLines {
+        yes: bool,
+    },
+    /// The lines as a spreadsheet, into the project or to a file.
+    ExportScript {
+        to: Option<PathBuf>,
+    },
     /// The clip.
     Rename {
         name: String,
@@ -499,6 +512,35 @@ pub enum Whose {
     Master,
 }
 
+/// What is written of a line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Said {
+    Text(String),
+    Direction(String),
+    Seconds(Option<f64>, Option<f64>),
+}
+
+impl Said {
+    /// `0.5-2`, `2` and `-2` for no more than that, `0.5-` for no less.
+    pub fn seconds(s: &str) -> Result<Self, String> {
+        let s = s.replace(',', ".").replace(['s', ' '], "");
+        let (a, b) = s.split_once(['-', '–']).unwrap_or(("", &s));
+        let one = |s: &str| match s {
+            "" => Ok(None),
+            s => match s.parse::<f64>() {
+                Ok(n) if n > 0.0 && n.is_finite() => Ok(Some(n)),
+                _ => Err(format!("{s}: seconds are like 0.5-2, or 2 for no more")),
+            },
+        };
+        let (a, b) = (one(a)?, one(b)?);
+        if a.zip(b).is_some_and(|(a, b)| a > b) {
+            return Err(format!("{s}: the first is the least it should be"));
+        }
+        Ok(Self::Seconds(a, b))
+    }
+}
+
 /// An effect whose window is open.
 #[derive(Debug, Clone, Serialize)]
 pub struct Shown {
@@ -510,9 +552,12 @@ pub struct Shown {
 #[derive(Debug, Clone, Serialize)]
 pub struct StudioState {
     pub project: PathBuf,
-    /// The spreadsheet it follows.
-    /// Its spreadsheets.
+    /// The spreadsheets its lines came from, as they came.
     pub scripts: Vec<PathBuf>,
+    /// What lines that were read would change: `take_lines yes` takes them.
+    pub incoming: Option<auriscope::project::Outcome>,
+    /// The spreadsheet that was written last.
+    pub script_written: Option<PathBuf>,
     /// The file on disk is as it is here.
     pub saved: bool,
     pub marker: Option<String>,
@@ -627,7 +672,8 @@ Projects  new_project [NAME] [rate=HZ]                close | save
           sample_rate HZ       of the project, at any time: its recordings stay
                                as they are. With none open, of the next ones
           template FILE.xlsx   import FILE [TRACK [SECONDS]]
-                               (a sound; or another script: its lines come after)
+                               (a sound, or a script: see below)
+          export_script [FILE.xlsx|FILE.csv]          take_lines yes|no
 Tracks    track NAME|N         add_track [NAME] [mono|stereo]
           rename_track NAME    track_channels mono|stereo [TRACK]
           hear_references on|off [TRACK]             show_references on|off [TRACK]
@@ -641,6 +687,7 @@ Effects   rack track|clip|master, then the commands for effects above
 Markers   marker FILE|N|next|previous                add_marker [FILE]
                     rename_marker FILE   remove_marker         place_marker FROM TO [carry]
           move_marker TRACK    with what is under it
+          line text WORDS      line direction WORDS  line seconds MIN-MAX
 Clips     clip NAME|N|next|previous                  move_clip SECONDS [TRACK]
           rename NAME          duplicate             remove_clip
           mute_clip on|off     arrange               ripple on|off
@@ -657,6 +704,12 @@ Keys      key COMMAND KEY...|none|default            key all default
 Export    export [OPTIONS]     export_options OPTIONS                stop_export
 
 Markers of two tracks can have the same FILE: TRACK/FILE is one of them.
+
+`import` of a script copies it and its references into the project, and its lines
+are the project's from then on. Importing it again adds the new ones and brings
+what changed, by the name of the file; when it would change lines that are there it
+waits: `state` has what it would do in `incoming`, and `take_lines yes` does it.
+`export_script` writes the lines as they are now; it can be imported again.
 
 A track is an audio track, of one channel or two. A marker is a stretch of it with
 the name of a file: exporting makes that file of the tracks that are chosen. The lines of a script are markers, with
@@ -1027,6 +1080,28 @@ pub fn parse(words: &[String]) -> Result<Command> {
             path: path(1)?,
             track: more(2),
             at: words.get(3).map(|_| num(3)).transpose()?,
+        },
+        "take_lines" => Command::TakeLines {
+            yes: match word(1)? {
+                "yes" => true,
+                "no" => false,
+                other => bail!("{other}: yes or no"),
+            },
+        },
+        "export_script" => Command::ExportScript {
+            to: words.get(1).map(|_| path(1)).transpose()?,
+        },
+        "line" => Command::Line {
+            line: None,
+            what: {
+                let said = words[2.min(words.len())..].join(" ");
+                match word(1)? {
+                    "text" => Said::Text(said),
+                    "direction" => Said::Direction(said),
+                    "seconds" => Said::seconds(&said).map_err(anyhow::Error::msg)?,
+                    other => bail!("{other}: text, direction or seconds"),
+                }
+            },
         },
         "rename" => Command::Rename {
             name: word(1)?.into(),

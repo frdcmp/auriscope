@@ -21,14 +21,14 @@ use auriscope::edit::{Edit, MAX_GAIN, MIN_GAIN, SHORTEST, STRIP_STEP};
 use auriscope::export::{self, Made, Progress};
 use auriscope::mix::{Desk, Heard, Program, Ready, Recipe};
 use auriscope::project::{
-    self, Changed, Clip as Sheet, EXTENSION, GAP, HEIGHT, MASTER, Marker, Project, Rack, Session,
-    Start, Track, VOLUME, not_on_master,
+    self, Changed, Clip as Sheet, EXTENSION, GAP, HEIGHT, Incoming, MASTER, Marker, Project, Rack,
+    Session, Start, Track, VOLUME, not_on_master,
 };
 use auriscope::take::{Measure, voice_channel};
 use auriscope::{effects, sheet};
 use gpui_kit::{AppContext as _, Bounds, Context, Pixels};
 
-use crate::control::{Command, ExportState, Shown, StudioState, Tool, Whose, hex};
+use crate::control::{Command, ExportState, Said, Shown, StudioState, Tool, Whose, hex};
 use crate::model::View;
 use crate::prefs::Prefs;
 use crate::stage::LOW;
@@ -213,6 +213,10 @@ pub struct Studio {
     pub snap: bool,
     pub script_open: bool,
     pub export_open: bool,
+    /// Lines that were read and wait for a yes.
+    pub incoming: Option<Incoming>,
+    /// The spreadsheet that was written last.
+    pub written: Option<PathBuf>,
     /// How much room the timeline has, of its height: the window says it.
     pub space: Cell<f32>,
     copied: Option<auriscope::project::Clip>,
@@ -250,7 +254,7 @@ pub struct Studio {
     dirty: Option<Instant>,
     /// Counts what is opened, so that an answer that comes late is noticed.
     opened: u64,
-    stamp: Option<Stamp>,
+    stamp: Option<SystemTime>,
     watched: Instant,
     exporting: Option<Exporting>,
     pub busy: Option<&'static str>,
@@ -398,6 +402,8 @@ impl Studio {
             snap: true,
             script_open: false,
             export_open: false,
+            incoming: None,
+            written: None,
             space: Cell::new(0.0),
             copied: None,
             landing: None,
@@ -676,8 +682,6 @@ impl Studio {
                 self.changed_under(b.project);
             }
         }
-        // What the script has that the file does not know yet.
-        self.dirty = Some(Instant::now());
         cx.notify();
     }
 
@@ -696,6 +700,7 @@ impl Studio {
         (self.desk, self.engine) = (None, None);
         (self.track, self.rack) = (0, Rack::Track);
         self.windows.clear();
+        (self.incoming, self.written) = (None, None);
         // Its recordings are in the folder of the other project.
         self.copied = None;
         (self.selection, self.exporting, self.export_open) = (None, None, false);
@@ -779,6 +784,7 @@ impl Studio {
         self.made.clear();
         (self.desk, self.engine, self.exporting) = (None, None, None);
         self.export_open = false;
+        (self.incoming, self.written) = (None, None);
         self.trouble = None;
         self.error = None;
         // Nobody is being recorded: the microphone's light goes off.
@@ -878,7 +884,6 @@ impl Studio {
             }
         }
         to.push(was);
-        s.settle();
         self.last = None;
         self.need_sounds();
         self.changed();
@@ -2187,6 +2192,15 @@ impl Studio {
             }
             Close => self.close(),
             Save => self.save().map_err(said)?,
+            TakeLines { yes: true } => self.take_lines()?,
+            TakeLines { yes: false } => self.incoming = None,
+            ExportScript { to } => {
+                let session = self.session.as_ref().ok_or(text::NOTHING_OPEN)?;
+                let to = session.write_script(to.as_deref()).map_err(said)?;
+                let name = to.file_name().unwrap_or_default().to_string_lossy();
+                self.say(text::script_written(&name));
+                self.written = Some(to);
+            }
             Import { path, track, at } => self.import(&path, track.as_deref(), at)?,
 
             self::Command::Track { which } => match self.whose(Some(&which))? {
@@ -2325,6 +2339,7 @@ impl Studio {
             Toggle | Play => self.play_on(cx)?,
             PlayClip { which } => self.play_clip(which.as_deref(), false, cx)?,
             PlayDry => self.play_clip(None, true, cx)?,
+            Escape if self.incoming.is_some() => self.incoming = None,
             Escape if self.export_open => self.export_open = false,
             Escape => {
                 self.selection = None;
@@ -2385,11 +2400,24 @@ impl Studio {
                 let there = (m.start, m.end);
                 self.place_marker("", mark, there, true, Some(to))?;
             }
+            Line { line, what } => {
+                let named = line.map(|l| {
+                    let found = self.project().and_then(|p| p.marker(&l));
+                    found.ok_or_else(|| format!("no marker is called “{l}”"))
+                });
+                let of = named.transpose()?.or(self.mark).ok_or(text::NO_MARKER)?;
+                self.change("", |s| {
+                    let m = &mut s.project.markers[of];
+                    match what {
+                        Said::Text(t) => m.text = t,
+                        Said::Direction(d) => m.direction = d,
+                        Said::Seconds(a, b) => (m.min_secs, m.max_secs) = (a, b),
+                    }
+                    Ok(())
+                })?;
+            }
             RemoveMarker => {
                 let mark = self.mark.ok_or(text::NO_MARKER)?;
-                if self.marker().is_some_and(|m| m.is_line()) {
-                    return Err(text::LINE_STAYS.into());
-                }
                 self.mark = None;
                 self.change("", |s| {
                     s.project.markers.remove(mark);
@@ -2563,11 +2591,11 @@ impl Studio {
 
     fn import(&mut self, path: &Path, track: Option<&str>, at: Option<f64>) -> Result<(), String> {
         if sheet::is_sheet(path) {
-            let many = self.change("", |s| s.add_script(path))?;
-            self.need_sounds();
-            self.arrange();
-            self.say(text::lines_added(many));
-            return Ok(());
+            let session = self.session.as_ref().ok_or(text::NOTHING_OPEN)?;
+            self.incoming = Some(session.read_script(path).map_err(said)?);
+            // Lines that are there are not changed without a word.
+            let asks = self.incoming.iter().any(|i| !i.outcome.changed.is_empty());
+            return if asks { Ok(()) } else { self.take_lines() };
         }
         let lane = self.lane(track)?;
         let at = at.unwrap_or(self.head).max(0.0);
@@ -2588,6 +2616,15 @@ impl Studio {
         Ok(())
     }
 
+    fn take_lines(&mut self) -> Result<(), String> {
+        let of = self.incoming.take().ok_or(text::NOTHING_TO_TAKE)?;
+        let out = self.change("", |s| s.take_script(&of))?;
+        self.need_sounds();
+        self.arrange();
+        self.say(text::lines_taken(&out));
+        Ok(())
+    }
+
     pub fn select(&mut self, a: f64, b: f64) {
         let (a, b) = (a.min(b).max(0.0), a.max(b).min(self.total));
         self.selection = (b - a > SHORTEST).then_some((a, b));
@@ -2600,6 +2637,8 @@ impl Studio {
         Some(StudioState {
             project: s.file.clone(),
             scripts: s.sheets(),
+            incoming: self.incoming.as_ref().map(|i| i.outcome.clone()),
+            script_written: self.written.clone(),
             saved: self.dirty.is_none(),
             marker: self
                 .mark
@@ -2656,15 +2695,9 @@ fn edges(c: &[f32]) -> (f32, f32) {
         .fold((0.0f32, 0.0f32), |(a, b), s| (a.min(*s), b.max(*s)))
 }
 
-/// When the project and its spreadsheets were saved.
-type Stamp = (SystemTime, Vec<Option<SystemTime>>);
-
-fn stamp(session: &Session) -> Option<Stamp> {
-    let saved = |p: &Path| std::fs::metadata(p).ok()?.modified().ok();
-    Some((
-        saved(&session.file)?,
-        session.sheets().iter().map(|s| saved(s)).collect(),
-    ))
+/// When the project was saved.
+fn stamp(session: &Session) -> Option<SystemTime> {
+    std::fs::metadata(&session.file).ok()?.modified().ok()
 }
 
 #[cfg(test)]
