@@ -1124,7 +1124,7 @@ impl Shell {
             return Vec::new();
         }
         let mic = match &s.mic {
-            Ok(m) => m.device_name.clone(),
+            Ok(_) => mic_name(s),
             Err(_) => text::NO_MIC.into(),
         };
         let rate = s.project().map_or(0, |p| p.sample_rate);
@@ -2578,6 +2578,12 @@ pub fn devices(
         let on = wanted.is_some_and(|w| name.contains(w));
         menu.item(pick(suite, name.clone(), on, make(Some(name))))
     })
+}
+
+/// The microphone as it is chosen: said the same at the top and in the settings.
+pub fn mic_name(s: &Studio) -> String {
+    let chosen = s.prefs.mic.clone();
+    chosen.unwrap_or(text::SYSTEM_MIC.into())
 }
 
 pub fn mics(suite: &Suite, menu: Menu, cx: &App) -> Menu {

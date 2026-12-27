@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use crate::control::{Command, Page, Part};
 use crate::keys::{self, Group, Shortcut};
-use crate::stage::{act, devices, key_cap, lit, mic_inputs, mics, rate_menu};
+use crate::stage::{act, devices, key_cap, lit, mic_inputs, mic_name, mics, rate_menu};
 use crate::studio::Phase;
 use crate::suite::Suite;
 use crate::window::Shell;
@@ -307,8 +307,7 @@ fn audio(suite: &Suite, cx: &App) -> AnyElement {
         .tooltip(text::TEST_OUTPUT_HINT);
     let out = h_flex().gap_2().child(test).child(out);
     let to = suite.clone();
-    let mic = prefs.mic.clone().unwrap_or(text::SYSTEM_MIC.into());
-    let mic = press::select("settings-mic", mic, WIDE, move |menu, _, cx| {
+    let mic = press::select("settings-mic", mic_name(s), WIDE, move |menu, _, cx| {
         mics(&to, menu, cx)
     });
     let (about, open) = match &s.mic {
