@@ -77,6 +77,14 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.5.1" date="2026-12-27">
+      <description>
+        <p>The script is a track: its lines, with what they say, over the others. It has the name of the spreadsheet, or the one you give it.</p>
+        <p>Choose the sample rate of a project when it is made, or change it at any time: the recordings stay as they are. A clip at another rate says so.</p>
+        <p>Sounds dragged over the tracks show where they will go. Recent projects are in a menu at the top.</p>
+        <p>Projects with hundreds of markers are much quicker.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-27">
       <description>
         <p>The Studio is a multitrack editor: as many tracks as needed, each with its fader, mute, solo and its own effects, saved in the project. Effects can be reordered, and loudness normalisation is one of them.</p>
