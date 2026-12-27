@@ -564,7 +564,8 @@ impl Shell {
         }
         self.studio.update(cx, |s, cx| {
             let total = s.total * RATE;
-            if e.modifiers.secondary(cx) {
+            // Sideways, it goes along by itself.
+            if !e.modifiers.secondary(cx) && dy.abs() >= dx.abs() {
                 let t = time_at(s.view, b, e.position.x) * RATE;
                 let at = ((t - s.view.start) / s.view.len()).clamp(0.0, 1.0);
                 s.view = s.view.zoomed(f64::from(-dy * 0.005).exp(), at, total);

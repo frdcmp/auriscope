@@ -257,9 +257,9 @@ other tracks are heard meanwhile, and what is recorded lands where it was said.
 | **Ctrl+D**, **Shift+M** | duplicate, mute the clip |
 | **M**, **S**, **T** | mute, solo the track; add one |
 | **Insert**, **J** | a marker around the selection, or the clip; snap |
-| **G**, **H**, Ctrl and the wheel | zoom out, in. **F**: everything. **Alt+S**, **Shift+E**: the selection, the clip |
+| **G**, **H**, the wheel | zoom out, in. **F**: everything. **Alt+S**, **Shift+E**: the selection, the clip |
 | **Shift+H**, **Shift+G**, **Z** | taller, lower tracks; the chosen one tall and the others low, and back |
-| The wheel, Alt and the wheel | along; up and down the tracks |
+| Ctrl and the wheel, Alt and the wheel | along; up and down the tracks |
 | **Ctrl+Z**, **Ctrl+Shift+Z** | undo, redo |
 | **Ctrl+S**, **Ctrl+Alt+S** | save now, save a version |
 | **Ctrl+E**, **Ctrl+,** | export, settings |
