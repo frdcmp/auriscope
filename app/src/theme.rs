@@ -37,6 +37,15 @@ colours! {
     on_accent = 0x0b1220;
 }
 
+pub fn of([r, g, b]: [u8; 3]) -> Hsla {
+    rgb(u32::from_be_bytes([0, r, g, b])).into()
+}
+
+/// Halfway to white: the body of a waveform of that colour.
+pub fn lighter(c: [u8; 3]) -> Hsla {
+    of(c.map(|v| v / 2 + 128))
+}
+
 pub fn grid(strong: bool) -> Hsla {
     rgba(if strong { 0xffffff1c } else { 0xffffff0a }).into()
 }

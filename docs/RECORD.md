@@ -161,10 +161,10 @@ becomes a file; their names and effects are chosen above the track. A name that 
 
 ## Driving it from outside
 
-On Linux, `auriscope ctl` gives the open window any of these as a command, and answers with
+`auriscope ctl` gives the open window any of these as a command, and answers with
 its state as JSON: `ctl open LINES.xlsx`, `ctl line ORC/Die`, `ctl record`, `ctl keep`,
-`ctl pauses`, `ctl undo`, `ctl export`. `auriscope ctl --help` has all of them. Not on
-Windows yet.
+`ctl pauses`, `ctl undo`, `ctl export`. `auriscope ctl --help` has all of them. On
+Windows write `auriscope-cli ctl`, which can answer in a terminal.
 
 ## A TOML script
 

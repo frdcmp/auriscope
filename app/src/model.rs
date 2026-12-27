@@ -13,17 +13,21 @@ use auriscope::analysis::pyramid::WaveformPyramid;
 use auriscope::analysis::spectrum::LiveSpectrum;
 use auriscope::analysis::stats::{FileStats, compute_stats};
 use auriscope::analysis::stft::{DetailTile, Spectrogram, StftParams, ViewParams, render_view};
+use auriscope::analysis::window::WindowKind;
 use auriscope::audio::{DecodedAudio, Engine, decode_file, decoder::write_wav_i16, encode};
 use auriscope::effects::{Band, BandKind, Effect, Preset, TABLE};
 use gpui_kit::{App, AppContext as _, Context, RenderImage};
 
-use crate::control::{Command, Panel, Part, State};
+use crate::control::{Command, Marker, OVERLAPS, Panel, Part, State, hex};
+use crate::prefs::{CEILING, CONTRAST, Drawing, FLOOR, Look, OPACITY, SPAN};
 use crate::text;
 
 /// How long the view holds still before the visible part is worked out finely.
 const SETTLE: Duration = Duration::from_millis(80);
 /// The closest zoom: this many samples across the view.
 const CLOSEST: f64 = 32.0;
+/// How long before what changed is written to disk.
+const REMEMBER: Duration = Duration::from_millis(500);
 /// How long the knobs have to be still before the sound is made again.
 const KNOBS: Duration = Duration::from_millis(250);
 const SPECTRUM_SIZE: usize = 4096;
@@ -76,13 +80,6 @@ struct PictureKey {
     detail: u64,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub struct Look {
-    pub palette: ColorMap,
-    pub log: bool,
-    pub db: (f32, f32),
-}
-
 pub struct Picture {
     key: PictureKey,
     pub image: Arc<RenderImage>,
@@ -131,9 +128,9 @@ pub struct Player {
     pub selection: Option<(f64, f64)>,
     pub looping: bool,
     pub gain_db: f32,
-    pub stft: StftParams,
-    pub look: Look,
-    pub spectrum: bool,
+    pub drawing: Drawing,
+    /// Counts its changes, so that it is written once they are over.
+    redrawn: u64,
     pub busy: Option<&'static str>,
     pub error: Option<String>,
     pub said: Option<String>,
@@ -158,7 +155,7 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new() -> Self {
+    pub fn new(drawing: Drawing) -> Self {
         Self {
             part: Part::Player,
             panel: Panel::Overview,
@@ -176,13 +173,8 @@ impl Player {
             selection: None,
             looping: false,
             gain_db: 0.0,
-            stft: StftParams::default(),
-            look: Look {
-                palette: ColorMap::Inferno,
-                log: true,
-                db: (-95.0, -5.0),
-            },
-            spectrum: true,
+            drawing,
+            redrawn: 0,
             busy: None,
             error: None,
             said: None,
@@ -238,11 +230,20 @@ impl Player {
                 | LogScale { .. }
                 | Sharp { .. }
                 | Spectrum { .. }
+                | Overlap { .. }
+                | WindowFunction { .. }
+                | Contrast { .. }
+                | Range { .. }
+                | Colours { .. }
+                | WaveColour { .. }
+                | Merged { .. }
+                | Opacity { .. }
         );
         if needs_file && self.audio.is_none() {
             return Err("no file is open".into());
         }
         let (rate, total) = (self.rate(), self.total());
+        let drawn = self.drawing;
         match command {
             Open { path } => self.open(path, cx),
             Play => self.play()?,
@@ -289,7 +290,7 @@ impl Player {
                 self.set_gain();
             }
             Palette { name } => {
-                self.look.palette = ColorMap::ALL
+                self.drawing.look.palette = ColorMap::ALL
                     .into_iter()
                     .find(|m| m.name().eq_ignore_ascii_case(&name))
                     .ok_or_else(|| {
@@ -301,15 +302,57 @@ impl Player {
                 if !StftParams::SIZES.contains(&size) {
                     return Err(format!("{size}: one of {:?}", StftParams::SIZES));
                 }
-                self.stft.window_size = size;
+                self.drawing.stft.window_size = size;
                 self.analyse_again(cx);
             }
             Sharp { on } => {
-                self.stft.reassign = on;
+                self.drawing.stft.reassign = on;
                 self.analyse_again(cx);
             }
-            LogScale { on } => self.look.log = on,
-            Spectrum { on } => self.spectrum = on,
+            Overlap { percent } => {
+                let found = OVERLAPS.iter().find(|(p, _)| *p == percent);
+                let (_, of) = found.ok_or_else(|| {
+                    let all = OVERLAPS.map(|(p, _)| p.to_string());
+                    format!("{percent}: one of {}", all.join(", "))
+                })?;
+                (self.drawing.stft.overlap_num, self.drawing.stft.overlap_den) = *of;
+                self.analyse_again(cx);
+            }
+            WindowFunction { name } => {
+                let all = WindowKind::ALL.into_iter();
+                let mut found = all.filter(|w| w.name().eq_ignore_ascii_case(&name));
+                self.drawing.stft.window = found.next().ok_or_else(|| {
+                    let all = WindowKind::ALL.map(WindowKind::name);
+                    format!("{name}: one of {}", all.join(", "))
+                })?;
+                self.analyse_again(cx);
+            }
+            Contrast { by } => {
+                self.drawing.look.contrast = by.clamp(CONTRAST.0, CONTRAST.1);
+            }
+            Range { from, to } => {
+                let (from, to) = (from.clamp(FLOOR.0, FLOOR.1), to.clamp(CEILING.0, CEILING.1));
+                if to - from < SPAN {
+                    return Err(format!("the range is at least {SPAN} dB"));
+                }
+                self.drawing.look.db = (from, to);
+            }
+            Colours {
+                quiet,
+                medium,
+                loud,
+            } => {
+                self.drawing.look.custom = [quiet, medium, loud];
+                self.drawing.look.palette = ColorMap::Custom;
+            }
+            WaveColour { colour } => self.drawing.wave = colour,
+            Merged { on } => self.drawing.merged = on,
+            Opacity { wave, spectrogram } => {
+                self.drawing.wave_opacity = wave.clamp(OPACITY.0, OPACITY.1);
+                self.drawing.spec_opacity = spectrogram.clamp(OPACITY.0, OPACITY.1);
+            }
+            LogScale { on } => self.drawing.look.log = on,
+            Spectrum { on } => self.drawing.spectrum = on,
             Channel { number } => {
                 let of = self.channels.len();
                 self.channel = match number {
@@ -364,6 +407,24 @@ impl Player {
                 turn(effect, &key, value.clamp(knob.min, knob.max));
                 self.touch(cx);
             }
+            AddBand { number, kind } => {
+                self.equaliser(number)?.push(self::Band {
+                    kind,
+                    hz: 1000.0,
+                    db: 0.0,
+                    q: 0.7,
+                });
+                self.touch(cx);
+            }
+            RemoveBand { number, band } => {
+                self.band(number, band)?;
+                self.equaliser(number)?.remove(band - 1);
+                self.touch(cx);
+            }
+            Command::Band { number, band, kind } => {
+                self.band(number, band)?.kind = kind;
+                self.touch(cx);
+            }
             SavePreset { path } => {
                 let mut own = self.preset.clone();
                 own.name = path
@@ -382,8 +443,46 @@ impl Player {
             State => return Ok(()),
             _ => return Err(text::ONLY_STUDIO.into()),
         }
+        if self.drawing != drawn {
+            self.remember(cx);
+        }
         cx.notify();
         Ok(())
+    }
+
+    /// Writes how things are drawn, a moment after the last change.
+    fn remember(&mut self, cx: &mut Context<Self>) {
+        self.redrawn += 1;
+        let redrawn = self.redrawn;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REMEMBER).await;
+            this.update(cx, |p, _| {
+                if p.redrawn == redrawn {
+                    p.drawing.save();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The markers of the file, by frame. Effects may have made it longer or
+    /// shorter, and they move with it.
+    pub fn markers(&self) -> Vec<(f64, String)> {
+        let Some(original) = &self.original else {
+            return Vec::new();
+        };
+        let k = self.total() / original.frames().max(1) as f64;
+        let cues = original.info.wav.iter().flat_map(|w| &w.cues);
+        let mut all: Vec<_> = cues
+            .map(|c| {
+                let name = c.label.clone().filter(|l| !l.trim().is_empty());
+                let name = name.unwrap_or_else(|| text::marker(c.id));
+                (c.position as f64 * k, name)
+            })
+            .collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        all
     }
 
     // ---- effects -----------------------------------------------------------
@@ -393,6 +492,22 @@ impl Player {
         let i = number.checked_sub(1).filter(|i| *i < of);
         i.map(|i| &mut self.preset.effects[i])
             .ok_or_else(|| format!("there are {of} effects"))
+    }
+
+    fn equaliser(&mut self, number: usize) -> Result<&mut Vec<Band>, String> {
+        let effect = self.effect(number)?;
+        match effect.kind.key {
+            "eq" => Ok(&mut effect.bands),
+            other => Err(format!("effect {number} is {other}: only eq has bands")),
+        }
+    }
+
+    fn band(&mut self, number: usize, band: usize) -> Result<&mut Band, String> {
+        let bands = self.equaliser(number)?;
+        let of = bands.len();
+        let i = band.checked_sub(1).filter(|i| *i < of);
+        i.map(|i| &mut bands[i])
+            .ok_or_else(|| format!("there are {of} bands"))
     }
 
     /// Puts them on a moment after the last change: a knob that is being
@@ -423,7 +538,7 @@ impl Player {
         self.detail_for = None;
         self.wearing = true;
         let preset = self.effects_on.then(|| self.preset.clone());
-        let params = self.stft;
+        let params = self.drawing.stft;
         self.work("Effects", cx, move |tx, stop| {
             let audio = match preset {
                 Some(p) if !p.effects.is_empty() => match processed(&original, &p) {
@@ -466,8 +581,8 @@ impl Player {
         let mut cli = std::env::current_exe().map_err(|e| e.to_string())?;
         cli.set_file_name(format!("auriscope-cli{}", std::env::consts::EXE_SUFFIX));
         let (from, to) = (self.view.start / rate, self.view.end / rate);
-        let (effects, palette) = (self.effects_on, self.look.palette.name());
-        let (window, log) = (self.stft.window_size, self.look.log);
+        let effects = self.effects_on;
+        let looks = picture_args(&self.drawing);
         self.beside(cx, move || {
             // With effects on, the sound is in no file yet.
             let mut heard = audio.info.path.clone();
@@ -479,8 +594,7 @@ impl Player {
             let mut command = std::process::Command::new(&cli);
             command.arg("render").arg(&heard).arg("--quiet");
             command.args(["--start", &from.to_string(), "--end", &to.to_string()]);
-            command.args(["--colormap", palette, "--window", &window.to_string()]);
-            command.args(log.then_some("--log"));
+            command.args(&looks);
             command.arg("-o").arg(&path);
             #[cfg(windows)]
             std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
@@ -519,6 +633,7 @@ impl Player {
 
     pub fn state(&self) -> State {
         let rate = self.rate();
+        let (look, stft) = (&self.drawing.look, &self.drawing.stft);
         let finite = |v: f32| v.is_finite().then_some(v);
         State {
             part: self.part,
@@ -536,11 +651,30 @@ impl Player {
                 None => (0.0, 0.0),
             },
             gain_db: self.gain_db,
-            palette: self.look.palette.name(),
-            window: self.stft.window_size,
-            log_scale: self.look.log,
-            sharp: self.stft.reassign,
-            spectrum: self.spectrum,
+            palette: self.drawing.look.palette.name(),
+            window: self.drawing.stft.window_size,
+            log_scale: self.drawing.look.log,
+            sharp: self.drawing.stft.reassign,
+            overlap: OVERLAPS
+                .iter()
+                .find(|(_, o)| *o == (stft.overlap_num, stft.overlap_den))
+                .map_or(0, |(p, _)| *p),
+            window_function: stft.window.name(),
+            contrast: look.contrast,
+            range: look.db,
+            colours: look.custom.map(hex),
+            wave_colour: hex(self.drawing.wave),
+            merged: self.drawing.merged,
+            opacity: (self.drawing.wave_opacity, self.drawing.spec_opacity),
+            spectrum: self.drawing.spectrum,
+            markers: self
+                .markers()
+                .into_iter()
+                .map(|(at, label)| Marker {
+                    at: at / rate,
+                    label,
+                })
+                .collect(),
             busy: self.busy.map(Into::into),
             integrated_lufs: self.stats.as_ref().and_then(|s| finite(s.integrated_lufs)),
             true_peak_dbtp: self.stats.as_ref().and_then(|s| finite(true_peak(s))),
@@ -627,24 +761,14 @@ impl Player {
         self.cancel.store(true, Ordering::Relaxed);
         self.detail_cancel.store(true, Ordering::Relaxed);
         self.forget_pictures(cx);
-        let kept = (
-            self.panel,
-            self.gain_db,
-            self.stft,
-            self.look,
-            self.spectrum,
-        );
-        let pass = self.pass;
-        *self = Self::new();
-        (
-            self.panel,
-            self.gain_db,
-            self.stft,
-            self.look,
-            self.spectrum,
-        ) = kept;
-        self.pass = pass;
-        let params = self.stft;
+        *self = Self {
+            panel: self.panel,
+            gain_db: self.gain_db,
+            redrawn: self.redrawn,
+            pass: self.pass,
+            ..Self::new(self.drawing)
+        };
+        let params = self.drawing.stft;
         self.work("Decoding", cx, move |tx, stop| {
             let audio = match decode_file(&path, &|_| {}) {
                 Ok(a) if a.frames() > 0 => a,
@@ -667,7 +791,7 @@ impl Player {
         self.cancel.store(true, Ordering::Relaxed);
         self.detail_cancel.store(true, Ordering::Relaxed);
         self.detail_for = None;
-        let params = self.stft;
+        let params = self.drawing.stft;
         let (measured, drawn) = (self.stats.is_some(), self.pyramid.is_some());
         self.work("Spectrogram", cx, move |tx, stop| {
             // Whatever the pass this one replaces had not got to yet.
@@ -800,7 +924,7 @@ impl Player {
     /// what is missing; the last picture stays up meanwhile.
     pub fn want_picture(&mut self, ch: usize, size: (usize, usize), cx: &mut Context<Self>) {
         self.want_detail(size.0, cx);
-        let (view, look, pass) = (self.view, self.look, self.pass);
+        let (view, look, pass) = (self.view, self.drawing.look, self.pass);
         let Some(c) = self.channels.get_mut(ch) else {
             return;
         };
@@ -829,7 +953,7 @@ impl Player {
             db_max: look.db.1,
         };
         let draw = cx.background_executor().spawn(async move {
-            let lut = look.palette.lut(1.0);
+            let lut = look.palette.lut_with(look.contrast, &look.custom);
             let img = render_view(&spec, detail.as_deref(), &params, size.0, size.1, &lut);
             let mut bytes = Vec::with_capacity(img.pixels.len() * 4);
             for p in &img.pixels {
@@ -868,17 +992,17 @@ impl Player {
             return;
         };
         let per_px = self.view.len() / width.max(1) as f64;
-        if per_px >= self.stft.hop() as f64 {
+        if per_px >= self.drawing.stft.hop() as f64 {
             return;
         }
-        let wanted = (self.view, self.stft, width);
+        let wanted = (self.view, self.drawing.stft, width);
         if self.detail_for == Some(wanted) {
             return;
         }
         self.detail_for = Some(wanted);
         self.detail_cancel.store(true, Ordering::Relaxed);
         self.detail_cancel = Default::default();
-        let (cancel, pass, params) = (self.detail_cancel.clone(), self.pass, self.stft);
+        let (cancel, pass, params) = (self.detail_cancel.clone(), self.pass, self.drawing.stft);
         // A little more than the view, so that small moves stay covered.
         let pad = self.view.len() * 0.2;
         let start = (self.view.start - pad).max(0.0);
@@ -989,6 +1113,49 @@ fn starting_bands() -> Vec<Band> {
     ]
 }
 
+/// The command line's options for a picture that looks like the window.
+fn picture_args(d: &Drawing) -> Vec<String> {
+    let look = &d.look;
+    let palette = match look.palette {
+        ColorMap::Custom => look.custom.map(hex).join(","),
+        other => other.name().into(),
+    };
+    let mut args: Vec<String> = [
+        ("--colormap", palette),
+        ("--contrast", look.contrast.to_string()),
+        ("--db", format!("{}:{}", look.db.0, look.db.1)),
+        ("--window", d.stft.window_size.to_string()),
+        ("--window-fn", d.stft.window.name().into()),
+        (
+            "--overlap",
+            format!("{}/{}", d.stft.overlap_num, d.stft.overlap_den),
+        ),
+        ("--wave-color", hex(d.wave)),
+    ]
+    .into_iter()
+    .flat_map(|(name, value)| [name.into(), value])
+    .collect();
+    if d.merged {
+        args.extend(["--merge-opacity".into(), d.wave_opacity.to_string()]);
+        args.extend(["--merge-spec-opacity".into(), d.spec_opacity.to_string()]);
+    } else {
+        args.push("--no-merge".into());
+    }
+    args.extend(look.log.then(|| "--log".into()));
+    args.extend(d.stft.reassign.then(|| "--reassign".into()));
+    args
+}
+
+/// How far up and down an equaliser goes by hand.
+pub const EQ_DB: f64 = 18.0;
+pub const EQ_HZ: (f64, f64) = (20.0, 20_000.0);
+pub const Q: (f64, f64) = (0.1, 30.0);
+
+/// The cuts have no level.
+pub fn is_cut(kind: BandKind) -> bool {
+    matches!(kind, BandKind::LowCut | BandKind::HighCut)
+}
+
 /// One number of an effect, as it is turned.
 pub struct Knob {
     /// `time_ms`; of an equaliser's second band, `2.hz`.
@@ -1026,12 +1193,67 @@ impl Knob {
     pub fn shown(&self) -> String {
         let digits = match self.max - self.min {
             r if r > 500.0 => 0,
-            r if r > 20.0 => 1,
+            r if r > 30.0 => 1,
             _ => 2,
         };
         format!("{:.digits$} {}", self.value, self.unit)
             .trim_end()
             .replace('-', "−")
+    }
+}
+
+/// A number of the drawing, as it is slid.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Slide {
+    Contrast,
+    Floor,
+    Ceiling,
+    WaveOpacity,
+    SpecOpacity,
+}
+
+impl Slide {
+    pub fn knob(self, d: &Drawing) -> Knob {
+        let (label, (min, max), value, unit) = match self {
+            Self::Contrast => (text::CONTRAST, CONTRAST, d.look.contrast, ""),
+            Self::Floor => (text::QUIETEST, FLOOR, d.look.db.0, "dB"),
+            Self::Ceiling => (text::LOUDEST, CEILING, d.look.db.1, "dB"),
+            Self::WaveOpacity => (text::WAVEFORM, OPACITY, d.wave_opacity, ""),
+            Self::SpecOpacity => (text::SPECTROGRAM, OPACITY, d.spec_opacity, ""),
+        };
+        Knob {
+            key: label.into(),
+            label: label.into(),
+            min: min.into(),
+            max: max.into(),
+            value: value.into(),
+            unit,
+        }
+    }
+
+    pub fn command(self, value: f64, d: &Drawing) -> Command {
+        let value = value as f32;
+        let (from, to) = d.look.db;
+        match self {
+            Self::Contrast => Command::Contrast { by: value },
+            // One stops where the other is.
+            Self::Floor => Command::Range {
+                from: value.min(to - SPAN),
+                to,
+            },
+            Self::Ceiling => Command::Range {
+                from,
+                to: value.max(from + SPAN),
+            },
+            Self::WaveOpacity => Command::Opacity {
+                wave: value,
+                spectrogram: d.spec_opacity,
+            },
+            Self::SpecOpacity => Command::Opacity {
+                wave: d.wave_opacity,
+                spectrogram: value,
+            },
+        }
     }
 }
 
@@ -1069,10 +1291,11 @@ pub fn knobs(effect: &Effect) -> Vec<Knob> {
             });
         };
         let name = b.kind.label().to_lowercase();
-        add("hz", name, (20.0, 20_000.0), b.hz, "Hz");
-        if !matches!(b.kind, BandKind::LowCut | BandKind::HighCut) {
-            add("db", "up or down".into(), (-18.0, 18.0), b.db, "dB");
+        add("hz", name, EQ_HZ, b.hz, "Hz");
+        if !is_cut(b.kind) {
+            add("db", "up or down".into(), (-EQ_DB, EQ_DB), b.db, "dB");
         }
+        add("q", "narrowness".into(), Q, b.q, "");
     }
     all
 }
@@ -1084,7 +1307,11 @@ fn turn(effect: &mut Effect, key: &str, value: f64) {
             .ok()
             .and_then(|n| effect.bands.get_mut(n - 1));
         if let Some(b) = band {
-            *(if key == "hz" { &mut b.hz } else { &mut b.db }) = value;
+            *match key {
+                "hz" => &mut b.hz,
+                "db" => &mut b.db,
+                _ => &mut b.q,
+            } = value;
         }
     } else if let Some(i) = effect.kind.params.iter().position(|p| p.key == key) {
         effect.values[i] = value;

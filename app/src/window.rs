@@ -5,8 +5,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use auriscope::effects::BandKind;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
@@ -14,14 +16,14 @@ use gpui_kit::component::{Icon, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
+    FontWeight, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point, Render, ScrollEvent,
     ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
     WeakEntity, Window, actions, div, px,
 };
 
-use crate::control::{Command, Part, Tool};
-use crate::model::{Player, knobs};
+use crate::control::{Command, Part, Rgb, Tool};
+use crate::model::{Player, Slide, is_cut, knobs};
 use crate::prefs::Prefs;
 use crate::side::{self, TABS};
 use crate::stage::{Pull, Rename};
@@ -128,8 +130,18 @@ enum Drag {
     /// Along it, with the middle button.
     Pan(Pixels),
     Overview,
-    /// A knob of an effect, on its bar.
-    Knob(usize, String, Lane),
+    Knob(Held, Lane),
+    /// A band of an equaliser, by its point: the effect's number, the band's,
+    /// and how far from its middle it was taken.
+    Band(usize, usize, Lane, (f32, f32)),
+}
+
+/// What a bar turns.
+#[derive(Clone)]
+pub enum Held {
+    /// Of the effect with this number.
+    Effect(usize, String),
+    View(Slide),
 }
 
 pub struct Shell {
@@ -145,6 +157,10 @@ pub struct Shell {
     /// The line the list was last scrolled to.
     pub listed: usize,
     pub rename: Option<Rename>,
+    /// The band that is chosen, with its equaliser: both from 1.
+    pub band: (usize, usize),
+    /// Quiet, medium and loud of the person's palette, and the waveform.
+    pub colours: [Entity<ColorPickerState>; 4],
     newer: Option<Release>,
     drag: Option<Drag>,
     pub hover: Option<Point<Pixels>>,
@@ -170,7 +186,9 @@ impl Shell {
                 .step(0.5)
                 .default_value(0.0)
         });
-        let subscriptions = vec![
+        let colours = drawn_with(player.read(cx))
+            .map(|c| cx.new(|cx| ColorPickerState::new(window, cx).default_value(theme::of(c))));
+        let mut subscriptions = vec![
             cx.subscribe(&volume, |this, _, e: &SliderEvent, cx| {
                 if let SliderEvent::Change(v) = e {
                     this.run(Command::Gain { db: v.start() }, cx);
@@ -185,6 +203,12 @@ impl Shell {
                         v.set_value(db, window, cx);
                     }
                 });
+                let now = drawn_with(player.read(cx));
+                for (state, colour) in this.colours.clone().into_iter().zip(now) {
+                    if state.read(cx).value().map(rgb_of) != Some(colour) {
+                        state.update(cx, |s, cx| s.set_value(theme::of(colour), window, cx));
+                    }
+                }
                 this.retitle(window, cx);
                 cx.notify();
             }),
@@ -198,6 +222,16 @@ impl Shell {
                 cx.notify();
             }),
         ];
+        for (i, state) in colours.iter().enumerate() {
+            subscriptions.push(
+                cx.subscribe(state, move |this, _, e: &ColorPickerEvent, cx| {
+                    let ColorPickerEvent::Change(Some(colour)) = e else {
+                        return;
+                    };
+                    this.paint_with(i, rgb_of(*colour), cx);
+                }),
+            );
+        }
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         look_for_newer(cx);
@@ -213,6 +247,8 @@ impl Shell {
             list: Default::default(),
             listed: 0,
             rename: None,
+            band: (0, 1),
+            colours,
             newer: None,
             drag: None,
             hover: None,
@@ -305,36 +341,142 @@ impl Shell {
                 self.pan(by, cx);
             }
             Some(Drag::Overview) => self.centre(e.position.x, cx),
-            Some(Drag::Knob(number, key, lane)) => {
-                let (number, key, lane) = (*number, key.clone(), lane.clone());
-                self.turn(number, &key, &lane, e.position.x, cx);
+            Some(Drag::Knob(held, lane)) => {
+                let (held, lane) = (held.clone(), lane.clone());
+                self.turn(&held, &lane, e.position.x, cx);
+            }
+            Some(Drag::Band(number, band, lane, off)) => {
+                let at = (
+                    f32::from(e.position.x) - off.0,
+                    f32::from(e.position.y) - off.1,
+                );
+                let (number, band, to) = (*number, *band, views::eq_at(lane.get(), at));
+                self.put_band(number, band, to, cx);
             }
             None => self.pulling(e, cx),
         }
     }
 
-    pub fn hold_knob(
-        &mut self,
-        number: usize,
-        key: String,
-        lane: Lane,
-        at: Pixels,
-        cx: &mut Context<Self>,
-    ) {
-        self.turn(number, &key, &lane, at, cx);
-        self.drag = Some(Drag::Knob(number, key, lane));
+    pub fn hold_knob(&mut self, held: Held, lane: Lane, at: Pixels, cx: &mut Context<Self>) {
+        self.turn(&held, &lane, at, cx);
+        self.drag = Some(Drag::Knob(held, lane));
     }
 
-    fn turn(&self, number: usize, key: &str, lane: &Lane, at: Pixels, cx: &mut Context<Self>) {
+    fn turn(&self, held: &Held, lane: &Lane, at: Pixels, cx: &mut Context<Self>) {
         let b = lane.get();
-        let place = f32::from(at - b.origin.x) / f32::from(b.size.width).max(1.0);
-        let effects = &self.player.read(cx).preset.effects;
-        let knobs = effects.get(number - 1).map(knobs).unwrap_or_default();
-        if let Some(k) = knobs.iter().find(|k| k.key == key) {
-            let value = k.at(f64::from(place));
-            let key = key.to_owned();
-            self.run(Command::Knob { number, key, value }, cx);
+        let place = f64::from(f32::from(at - b.origin.x) / f32::from(b.size.width).max(1.0));
+        let p = self.player.read(cx);
+        let command = match held {
+            Held::View(slide) => {
+                let value = slide.knob(&p.drawing).at(place);
+                Some(slide.command(value, &p.drawing))
+            }
+            Held::Effect(number, key) => {
+                let effect = p.preset.effects.get(number - 1);
+                let all = effect.map(knobs).unwrap_or_default();
+                all.iter().find(|k| k.key == *key).map(|k| Command::Knob {
+                    number: *number,
+                    key: key.clone(),
+                    value: k.at(place),
+                })
+            }
+        };
+        if let Some(command) = command {
+            self.run(command, cx);
         }
+    }
+
+    // ---- the equaliser -----------------------------------------------------
+
+    /// On the curve: takes the point under the pointer; twice, where there is
+    /// none, makes one.
+    pub fn eq_down(
+        &mut self,
+        number: usize,
+        lane: Lane,
+        e: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let at = (f32::from(e.position.x), f32::from(e.position.y));
+        let bands = |cx: &App| {
+            let effect = self.player.read(cx).preset.effects.get(number - 1);
+            effect.map(|e| e.bands.clone()).unwrap_or_default()
+        };
+        let mut hit = views::eq_hit(&bands(cx), lane.get(), at);
+        if hit.is_none() && e.click_count == 2 {
+            let kind = BandKind::Bell;
+            self.run(Command::AddBand { number, kind }, cx);
+            let last = bands(cx).len();
+            self.put_band(number, last, views::eq_at(lane.get(), at), cx);
+            hit = last.checked_sub(1).map(|i| (i, (0.0, 0.0)));
+        }
+        if let Some((i, off)) = hit {
+            self.band = (number, i + 1);
+            self.drag = Some(Drag::Band(number, i + 1, lane, off));
+            cx.notify();
+        }
+    }
+
+    fn put_band(&self, number: usize, band: usize, (hz, db): (f64, f64), cx: &mut Context<Self>) {
+        let turn = |key: &str, value| Command::Knob {
+            number,
+            key: format!("{band}.{key}"),
+            value,
+        };
+        let effects = &self.player.read(cx).preset.effects;
+        let found = effects.get(number - 1).and_then(|e| e.bands.get(band - 1));
+        let Some(cut) = found.map(|b| is_cut(b.kind)) else {
+            return;
+        };
+        self.run(turn("hz", hz), cx);
+        if !cut {
+            self.run(turn("db", db), cx);
+        }
+    }
+
+    /// Over a point the wheel makes its band wider or narrower. False when
+    /// it is over none, and the wheel is for the panel.
+    pub fn eq_wheel(
+        &mut self,
+        number: usize,
+        lane: &Lane,
+        e: &ScrollEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let at = (f32::from(e.position.x), f32::from(e.position.y));
+        let effects = &self.player.read(cx).preset.effects;
+        let bands = effects.get(number - 1).map_or(&[][..], |e| &e.bands);
+        let Some((i, _)) = views::eq_hit(bands, lane.get(), at) else {
+            return false;
+        };
+        let by = f64::from(f32::from(e.delta.pixel_delta(px(40.0)).y));
+        let command = Command::Knob {
+            number,
+            key: format!("{}.q", i + 1),
+            value: bands[i].q * (by * 0.004).exp(),
+        };
+        self.band = (number, i + 1);
+        self.run(command, cx);
+        true
+    }
+
+    /// One of the four colours was picked.
+    fn paint_with(&self, i: usize, colour: Rgb, cx: &mut Context<Self>) {
+        let mut all = drawn_with(self.player.read(cx));
+        if all[i] == colour {
+            return;
+        }
+        all[i] = colour;
+        let [quiet, medium, loud, wave] = all;
+        let command = match i {
+            3 => Command::WaveColour { colour: wave },
+            _ => Command::Colours {
+                quiet,
+                medium,
+                loud,
+            },
+        };
+        self.run(command, cx);
     }
 
     fn up(&mut self, cx: &mut Context<Self>) {
@@ -401,7 +543,7 @@ impl Shell {
             b.contains(&at) && at.x < b.origin.x + b.size.width - px(views::GUTTER)
         };
         let time = views::clock(self.frame_at(at.x, cx) / p.rate());
-        if inside(self.wave.get()) {
+        if inside(self.wave.get()) && !p.drawing.merged {
             return Some(time);
         }
         let b = self.spec.get();
@@ -410,7 +552,7 @@ impl Shell {
         }
         let tall = f32::from(b.size.height) / p.channels.len().max(1) as f32;
         let up = 1.0 - (f32::from(at.y - b.origin.y) % tall) / tall;
-        let hz = views::place_hz(up, p.rate() as f32 / 2.0, p.look.log);
+        let hz = views::place_hz(up, p.rate() as f32 / 2.0, p.drawing.look.log);
         Some(format!("{time}   {hz:.0} Hz"))
     }
 
@@ -497,7 +639,8 @@ impl Shell {
     }
 
     fn sound(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let spectrum = self.player.read(cx).spectrum;
+        let spectrum = self.player.read(cx).drawing.spectrum;
+        let merged = self.player.read(cx).drawing.merged;
         let hover = self.hover.filter(|_| self.readout(cx).is_some());
         let readout = self.readout(cx);
         v_flex()
@@ -548,8 +691,12 @@ impl Shell {
                                     .child(r)
                             })),
                     )
-                    .child(
-                        div().flex_1().min_h_0().child(
+                    .child(div().flex_1().min_h_0().map(|d| {
+                        if merged {
+                            let lanes = (self.wave.clone(), self.spec.clone());
+                            return d.child(views::merged(&self.player, lanes, hover));
+                        }
+                        d.child(
                             v_resizable("views")
                                 .child(
                                     resizable_panel()
@@ -571,8 +718,8 @@ impl Shell {
                                             hover,
                                         )),
                                 ),
-                        ),
-                    ),
+                        )
+                    })),
             )
             .when(spectrum, |v| {
                 v.child(
@@ -617,7 +764,7 @@ impl Shell {
                     .overflow_y_scroll()
                     .px_2()
                     .pb_2()
-                    .child(side::content(panel, &self.suite, cx)),
+                    .child(side::content(panel, self, cx)),
             )
     }
 
@@ -666,7 +813,7 @@ impl Shell {
             IconName::Play
         };
         let total = p.audio.as_ref().map_or(0.0, |a| a.info.duration_secs());
-        let (looping, spectrum, meter) = (p.looping, p.spectrum, p.meter);
+        let (looping, spectrum, meter) = (p.looping, p.drawing.spectrum, p.meter);
         let head = p.head() / rate;
         let mono = || div().font_family(theme::MONO).flex_none();
         h_flex()
@@ -859,6 +1006,17 @@ fn look_for_newer(cx: &mut Context<Shell>) {
         .ok();
     })
     .detach();
+}
+
+/// The colours a person may choose: the palette's three, and the waveform's.
+fn drawn_with(p: &Player) -> [Rgb; 4] {
+    let [quiet, medium, loud] = p.drawing.look.custom;
+    [quiet, medium, loud, p.drawing.wave]
+}
+
+fn rgb_of(c: Hsla) -> Rgb {
+    let c = c.to_rgb();
+    [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8)
 }
 
 /// Something to press in the title bar. Windows moves the window by all of the

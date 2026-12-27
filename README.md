@@ -92,9 +92,9 @@ WAV resolves to more than one MIME type. If a file still opens elsewhere, run `g
 | | | |
 | :---: | :--- | :--- |
 | 🌊 | **Waveform** | Peak and RMS drawn from a multi-resolution pyramid, so a two-hour file zoomed out reads a few thousand cached values instead of millions of samples. A lane for each channel, a dBFS scale, clipped runs in red, zoom down to the single sample, and an overview of the whole file above. |
-| 🔥 | **Spectrogram** | An STFT of the whole file, computed again as you zoom. Window size, linear or log frequency, palettes, and reassignment for razor-thin lines. |
+| 🔥 | **Spectrogram** | An STFT of the whole file, computed again as you zoom. Window size, overlap and function, linear or log frequency, palettes and one of your own, contrast, and reassignment for razor-thin lines. By itself, or with the waveform drawn over it. |
 | 📈 | **Realtime spectrum** | A separate, cheap FFT over whatever just went to the output device, with averaging and a decaying peak-hold trace. |
-| 📊 | **Measurements** | Integrated, short-term and momentary LUFS, loudness range and true peak (EBU R128). Clipping, DC offset, noise floor, stereo correlation, levels of each channel, the format and its tags. |
+| 📊 | **Measurements** | Integrated, short-term and momentary LUFS, loudness range and true peak (EBU R128). Clipping, DC offset, noise floor, stereo correlation, levels of each channel, the format and its tags, what a Broadcast Wave says of itself, and the file's own markers, on the views too. |
 | 🎛️ | **A real player** | Sample-accurate seeking, select and loop, volume, one channel on its own. Double-click, drag and drop, `Ctrl+O`, the command line, and the files opened last. |
 | 🎙️ | **The Studio** | Record line by line from a spreadsheet, with references to imitate, a length to stay within, automatic cutting, effects, and an editor for every take. [More below](#-the-studio). |
 | 🪄 | **Effects** | Equaliser, pitch, drive, compressor, delay, reverb and more, with presets such as Orc, Guardian or Cave. Heard at once, saved to a new file. [More below](#-effects). |
@@ -229,10 +229,11 @@ All of the Studio's are in [docs/RECORD.md](docs/RECORD.md).
 
 ## 🤖 Command line
 
-On Linux, `auriscope ctl` drives the window that is open, Player and Studio alike, and
+`auriscope ctl` drives the window that is open, Player and Studio alike, and
 answers with its state as JSON: `auriscope ctl seek 12.5`, `auriscope ctl record`,
 `auriscope ctl --help` for all of it. It is for scripts, and for an assistant working beside
-a person: both see the same window.
+a person: both see the same window. On Windows write `auriscope-cli ctl` instead: a window's
+program can't write to a terminal there.
 
 `auriscope-cli` needs no window: the same decoding, the same STFT, the same loudness pass,
 with nothing on screen.
@@ -348,7 +349,8 @@ See [docs/RECORD.md](docs/RECORD.md).
 The **Effects** tab holds a chain of effects — equaliser, pitch, a second voice, drive,
 compressor, delay, reverb and more — with presets such as Orc, Guardian or Cave. The file
 is never changed: switch the effects off to hear the original, or save a new WAV.
-Presets are TOML files, and `auriscope-cli fx` uses the same ones on whole folders. See
+The equaliser is drawn as a curve: drag its points, turn the wheel over one to make it narrower,
+double-click to add one. Presets are TOML files, and `auriscope-cli fx` uses the same ones on whole folders. See
 [docs/EFFECTS.md](docs/EFFECTS.md).
 
 ## 🗺️ Roadmap
@@ -358,8 +360,7 @@ What is left to do.
 | | To do |
 | :---: | :--- |
 | 🧠 | **Large files.** The streaming fallback above the PCM cache cap is not implemented, so every file is decoded fully into RAM. |
-| 🪟 | **Windows.** It is cross-compiled and tried with Wine; it needs more hours on real computers. `auriscope ctl` does not work there yet, and it still wants file associations for audio files and a winget manifest. |
-| 🧳 | **Back from 0.3.** Rewriting the window left some things behind: dragging the equaliser's curve, colours of your own, the waveform over the spectrogram, overlap and contrast, the Broadcast Wave and cue-marker cards. `auriscope-cli` still has the measurements and most of the drawing options. |
+| 🪟 | **Windows.** It is cross-compiled and tried with Wine; it needs more hours on real computers. It still wants file associations for audio files and a winget manifest. |
 | 📦 | **Distribution.** The AUR package is written but not published. |
 | 🔖 | **A/B markers.** Drop two marks and jump between them. |
 

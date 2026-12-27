@@ -1,22 +1,27 @@
 //! The panel at the side: what you want to know first, first.
 
-use auriscope::analysis::colormap::ColorMap;
+use auriscope::analysis::colormap::{ColorMap, DEFAULT_CUSTOM};
 use auriscope::analysis::stats::FileStats;
 use auriscope::analysis::stft::StftParams;
-use auriscope::effects::{self, TABLE};
+use auriscope::analysis::window::WindowKind;
+use auriscope::audio::riff::WavHeader;
+use auriscope::effects::{self, BandKind, Effect, TABLE};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, SharedString, Styled, div, px,
+    MouseDownEvent, ParentElement, ScrollEvent, SharedString, StatefulInteractiveElement as _,
+    Styled, div, px,
 };
 
-use crate::control::{Command, Panel};
-use crate::model::{Player, knobs, true_peak};
+use crate::control::{Command, OVERLAPS, Panel};
+use crate::model::{Knob, Player, Slide, knobs, true_peak};
+use crate::prefs::WAVE;
 use crate::suite::Suite;
-use crate::window::Shell;
+use crate::window::{Held, Shell};
 use crate::{text, theme, views};
 
 pub const TABS: [(Panel, &str); 5] = [
@@ -27,14 +32,15 @@ pub const TABS: [(Panel, &str); 5] = [
     (Panel::View, text::VIEW),
 ];
 
-pub fn content(tab: Panel, suite: &Suite, cx: &mut Context<Shell>) -> AnyElement {
+pub fn content(tab: Panel, shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
+    let suite = &shell.suite;
     let p = suite.player.read(cx);
     match tab {
         Panel::Overview => overview(p).into_any_element(),
         Panel::Levels => levels(p).into_any_element(),
-        Panel::File => file(p).into_any_element(),
-        Panel::View => view(p, suite).into_any_element(),
-        Panel::Effects => effects(suite, cx).into_any_element(),
+        Panel::File => file(p, suite).into_any_element(),
+        Panel::View => view(shell, cx).into_any_element(),
+        Panel::Effects => effects(shell, cx).into_any_element(),
     }
 }
 
@@ -219,11 +225,13 @@ fn bytes(n: u64) -> String {
     }
 }
 
-fn file(p: &Player) -> impl IntoElement {
+fn file(p: &Player, suite: &Suite) -> impl IntoElement {
     let Some(audio) = &p.audio else {
         return v_flex();
     };
     let i = &audio.info;
+    let said = i.wav.iter().flat_map(|w| &w.info);
+    let tags: Vec<_> = said.chain(&i.tags).cloned().collect();
     v_flex()
         .gap_2()
         .child(
@@ -257,13 +265,108 @@ fn file(p: &Player) -> impl IntoElement {
                     c.child(row(text::BIT_RATE, format!("{b:.0} kbit/s")))
                 }),
         )
-        .when(!i.tags.is_empty(), |v| {
+        .children(markers(p, suite))
+        .children(i.wav.iter().filter_map(|w| broadcast(w, i.sample_rate)))
+        .when(!tags.is_empty(), |v| {
             v.child(
                 card()
                     .child(heading(text::TAGS))
-                    .children(i.tags.iter().map(|(k, t)| row(k.clone(), t.clone()))),
+                    .children(tags.iter().map(|(k, t)| row(k.clone(), t.clone()))),
             )
         })
+        .children(i.wav.as_ref().map(header))
+}
+
+/// The markers the file carries: pressing one goes there.
+fn markers(p: &Player, suite: &Suite) -> Option<impl IntoElement + use<>> {
+    let (all, rate) = (p.markers(), p.rate());
+    if all.is_empty() {
+        return None;
+    }
+    let rows = all.into_iter().enumerate().map(|(i, (frame, name))| {
+        let (suite, at) = (suite.clone(), frame / rate);
+        h_flex()
+            .id(("marker", i))
+            .gap_3()
+            .px_1()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::raised()))
+            .on_click(move |_, _, cx| suite.press(Command::Seek { at }, cx))
+            .child(mono(views::clock(at)).flex_none().text_color(theme::warn()))
+            .child(div().min_w_0().truncate().text_size(px(13.)).child(name))
+    });
+    Some(card().gap_1().child(heading(text::MARKERS)).children(rows))
+}
+
+/// What a Broadcast Wave says of itself.
+fn broadcast(w: &WavHeader, rate: u32) -> Option<impl IntoElement + use<>> {
+    let b = w.bext.as_ref()?;
+    let said = |name: &'static str, value: &str| {
+        let value = value.trim();
+        (!value.is_empty()).then(|| row(name, value.to_owned()))
+    };
+    let when = format!("{} {}", b.origination_date, b.origination_time);
+    let since = b.time_reference as f64 / f64::from(rate.max(1));
+    let small = |s: &str| {
+        div()
+            .text_size(px(12.))
+            .text_color(theme::soft())
+            .child(s.trim().to_owned())
+    };
+    let history: Vec<_> = b
+        .coding_history
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(small)
+        .collect();
+    Some(
+        card()
+            .child(heading(text::BROADCAST))
+            .when(!b.description.trim().is_empty(), |c| {
+                c.child(small(&b.description))
+            })
+            .children(said(text::ORIGINATOR, &b.originator))
+            .children(said(text::REFERENCE_NO, &b.originator_reference))
+            .children(said(text::ORIGINATED, &when))
+            .child(row(text::TIME_REFERENCE, day_clock(since)))
+            .children(b.umid.as_ref().map(|u| row(text::UMID, u.clone())))
+            .when_some(b.loudness, |c, l| {
+                c.child(row(text::STORED_LOUDNESS, level(l.integrated_lufs, "LUFS")))
+                    .child(row(text::STORED_RANGE, level(l.range_lu, "LU")))
+                    .child(row(text::STORED_PEAK, level(l.max_true_peak_dbtp, "dBTP")))
+            })
+            .when(!history.is_empty(), |c| {
+                c.child(heading(text::CODING_HISTORY)).children(history)
+            }),
+    )
+}
+
+/// Since midnight: `09:58:00.000`
+fn day_clock(secs: f64) -> String {
+    let ms = (secs * 1000.0).round() as u64;
+    let (h, m) = (ms / 3_600_000, ms / 60_000 % 60);
+    format!("{h:02}:{m:02}:{:02}.{:03}", ms / 1000 % 60, ms % 1000)
+}
+
+fn header(w: &WavHeader) -> impl IntoElement + use<> {
+    let kind = if w.rf64 { "RF64" } else { "RIFF" };
+    card()
+        .child(heading(text::WAVE_HEADER))
+        .child(row(text::CONTAINER, kind))
+        .when_some(w.fmt.as_ref(), |c, f| {
+            c.child(row(text::FORMAT, f.format_name()))
+                .child(row(text::BLOCK_ALIGN, format!("{} B", f.block_align)))
+                .when_some(f.valid_bits, |c, v| {
+                    let of = format!("{v} of {}", f.bits_per_sample);
+                    c.child(row(text::VALID_BITS, of))
+                })
+                .when_some(f.channel_mask, |c, m| {
+                    c.child(row(text::CHANNEL_MASK, format!("0x{m:X}")))
+                })
+        })
+        .child(heading(text::CHUNKS))
+        .children(w.chunks.iter().map(|c| row(c.id.clone(), bytes(c.size))))
 }
 
 /// One choice of several: pressing it sends its command.
@@ -294,26 +397,132 @@ fn choices(name: &'static str, of: impl IntoIterator<Item = Button>) -> gpui_kit
         .child(h_flex().flex_wrap().gap_1p5().children(of))
 }
 
-fn view(p: &Player, suite: &Suite) -> impl IntoElement {
+/// A number and its bar, to be slid.
+fn slid(k: &Knob, held: Held, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    let lane = views::Lane::default();
+    let to = lane.clone();
+    v_flex().child(row(k.label.clone(), k.shown())).child(
+        div()
+            .h(px(18.))
+            .cursor_pointer()
+            .child(views::knob(k.place(), lane))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.hold_knob(held.clone(), to.clone(), e.position.x, cx);
+                }),
+            ),
+    )
+}
+
+/// The three colours of one's own palette, and the way back.
+fn own_palette(shell: &Shell, suite: &Suite) -> impl IntoElement + use<> {
+    let names = [text::QUIET, text::MEDIUM, text::LOUD];
+    let each = names.into_iter().zip(&shell.colours).map(|(name, state)| {
+        h_flex()
+            .gap_1()
+            .child(ColorPicker::new(state).small().accessibility_label(name))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::dim())
+                    .child(name),
+            )
+    });
+    let [quiet, medium, loud] = DEFAULT_CUSTOM;
+    let back = Command::Colours {
+        quiet,
+        medium,
+        loud,
+    };
+    h_flex().flex_wrap().gap_2().children(each).child(choice(
+        suite,
+        "reset-palette",
+        text::RESET,
+        false,
+        back,
+    ))
+}
+
+fn view(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
+    let suite = &shell.suite;
+    let drawing = suite.player.read(cx).drawing;
+    let merged = drawing.merged;
+    let mut slide = |which: Slide| slid(&which.knob(&drawing), Held::View(which), cx);
+    let levels = [Slide::Contrast, Slide::Floor, Slide::Ceiling].map(&mut slide);
+    let solid = merged.then(|| [Slide::WaveOpacity, Slide::SpecOpacity].map(&mut slide));
+    let p = suite.player.read(cx);
+    let own = p.drawing.look.palette == ColorMap::Custom;
     v_flex()
         .gap_2()
-        .child(choices(
-            text::PALETTE,
-            ColorMap::ALL
-                .into_iter()
-                .filter(|m| *m != ColorMap::Custom)
-                .map(|m| {
+        .child(
+            choices(
+                text::LAYOUT,
+                [(false, text::SEPARATE), (true, text::MERGED)].map(|(on, name)| {
+                    choice(suite, name, name, merged == on, Command::Merged { on })
+                }),
+            )
+            .children(solid.into_iter().flatten()),
+        )
+        .child(
+            choices(
+                text::PALETTE,
+                ColorMap::ALL.into_iter().map(|m| {
                     let name = m.name().to_owned();
-                    let on = p.look.palette == m;
+                    let on = p.drawing.look.palette == m;
                     choice(suite, m.name(), m.name(), on, Command::Palette { name })
                 }),
-        ))
+            )
+            .when(own, |c| c.child(own_palette(shell, suite))),
+        )
+        .child(card().child(heading(text::LEVELS_SHOWN)).children(levels))
+        .child(
+            card().child(heading(text::WAVE_COLOUR)).child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        ColorPicker::new(&shell.colours[3])
+                            .small()
+                            .accessibility_label(text::WAVE_COLOUR),
+                    )
+                    .child(choice(
+                        suite,
+                        "reset-wave",
+                        text::RESET,
+                        false,
+                        Command::WaveColour { colour: WAVE },
+                    )),
+            ),
+        )
         .child(choices(
             text::WINDOW,
             StftParams::SIZES.into_iter().map(|size| {
-                let on = p.stft.window_size == size;
+                let on = p.drawing.stft.window_size == size;
                 let id = format!("window-{size}");
                 choice(suite, id, size.to_string(), on, Command::Window { size })
+            }),
+        ))
+        .child(choices(
+            text::OVERLAP,
+            OVERLAPS.into_iter().map(|(percent, of)| {
+                let on = of == (p.drawing.stft.overlap_num, p.drawing.stft.overlap_den);
+                let id = format!("overlap-{percent}");
+                let command = Command::Overlap { percent };
+                choice(suite, id, format!("{percent}%"), on, command)
+            }),
+        ))
+        .child(choices(
+            text::WINDOW_FUNCTION,
+            WindowKind::ALL.into_iter().map(|w| {
+                let name = w.name().to_owned();
+                let on = p.drawing.stft.window == w;
+                choice(
+                    suite,
+                    w.name(),
+                    w.name(),
+                    on,
+                    Command::WindowFunction { name },
+                )
             }),
         ))
         .child(choices(
@@ -323,7 +532,7 @@ fn view(p: &Player, suite: &Suite) -> impl IntoElement {
                     suite,
                     name,
                     name,
-                    p.look.log == on,
+                    p.drawing.look.log == on,
                     Command::LogScale { on },
                 )
             }),
@@ -337,7 +546,7 @@ fn view(p: &Player, suite: &Suite) -> impl IntoElement {
                         suite,
                         id,
                         name,
-                        p.stft.reassign == on,
+                        p.drawing.stft.reassign == on,
                         Command::Sharp { on },
                     )
                 }),
@@ -382,8 +591,122 @@ fn view(p: &Player, suite: &Suite) -> impl IntoElement {
         })
 }
 
+/// The curve, the bands to choose from, and the knobs of the chosen one.
+fn equaliser(
+    shell: &Shell,
+    number: usize,
+    effect: &Effect,
+    rate: f64,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement + use<> {
+    let suite = &shell.suite;
+    let bands = &effect.bands;
+    let chosen = match shell.band {
+        (n, band) if n == number => band.clamp(1, bands.len().max(1)),
+        _ => 1,
+    };
+    let lane = views::Lane::default();
+    let (down, wheel) = (lane.clone(), lane.clone());
+    let curve = div()
+        .id(("curve", number))
+        .h(px(130.))
+        .cursor_pointer()
+        .child(views::equaliser(bands.clone(), chosen - 1, rate, lane))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                this.eq_down(number, down.clone(), e, cx);
+            }),
+        )
+        .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+            if this.eq_wheel(number, &wheel, e, cx) {
+                cx.stop_propagation();
+            }
+        }));
+    let each = (1..=bands.len()).map(|n| {
+        let button = Button::new(SharedString::from(format!("band-{number}-{n}")))
+            .small()
+            .label(n.to_string())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.band = (number, n);
+                cx.notify();
+            }));
+        if n == chosen {
+            button.primary()
+        } else {
+            button
+        }
+    });
+    let each: Vec<_> = each.collect();
+    let add = Button::new(SharedString::from(format!("band-{number}-add")))
+        .small()
+        .label("+")
+        .tooltip(text::ADD_BAND)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let kind = BandKind::Bell;
+            this.run(Command::AddBand { number, kind }, cx);
+            let effects = &this.suite.player.read(cx).preset.effects;
+            let last = effects.get(number - 1).map_or(1, |e| e.bands.len());
+            this.band = (number, last);
+            cx.notify();
+        }));
+    let own = format!("{chosen}.");
+    let rows: Vec<_> = knobs(effect)
+        .into_iter()
+        .filter(|k| k.key.starts_with(&own))
+        .map(|mut k| {
+            if k.key.ends_with(".hz") {
+                k.label = text::FREQUENCY.into();
+            }
+            slid(&k, Held::Effect(number, k.key.clone()), cx)
+        })
+        .collect();
+    let kind = bands.get(chosen - 1).map(|b| {
+        let menu = {
+            let suite = suite.clone();
+            Button::new(SharedString::from(format!("kind-{number}")))
+                .small()
+                .label(b.kind.label())
+                .dropdown_caret(true)
+                .dropdown_menu(move |menu, _, _| {
+                    BandKind::ALL.into_iter().fold(menu, |menu, kind| {
+                        let suite = suite.clone();
+                        let item = PopupMenuItem::new(kind.label());
+                        menu.item(item.on_click(move |_, _, cx| {
+                            let band = chosen;
+                            suite.press(Command::Band { number, band, kind }, cx);
+                        }))
+                    })
+                })
+        };
+        let gone = Command::RemoveBand {
+            number,
+            band: chosen,
+        };
+        let id = format!("band-{number}-remove");
+        h_flex()
+            .justify_between()
+            .child(menu)
+            .child(choice(suite, id, "✕", false, gone).tooltip(text::REMOVE_BAND))
+    });
+    v_flex()
+        .gap_2()
+        .child(curve)
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(theme::dim())
+                .child(text::EQ_HINT),
+        )
+        .child(h_flex().flex_wrap().gap_1().children(each).child(add))
+        .children(kind)
+        .children(rows)
+}
+
 /// The preset, its effects one under the other, and the knobs of each.
-fn effects(suite: &Suite, cx: &mut Context<Shell>) -> impl IntoElement {
+fn effects(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
+    let suite = &shell.suite;
+    let rate = suite.player.read(cx).rate();
     let p = suite.player.read(cx);
     let (preset, on) = (p.preset.clone(), p.effects_on);
     let name = match preset.name.as_str() {
@@ -436,23 +759,14 @@ fn effects(suite: &Suite, cx: &mut Context<Shell>) -> impl IntoElement {
         .enumerate()
         .map(|(i, e)| {
             let number = i + 1;
-            let rows = knobs(e).into_iter().map(|k| {
-                let lane = views::Lane::default();
-                let (held, key) = (lane.clone(), k.key.clone());
-                v_flex().child(row(k.label.clone(), k.shown())).child(
-                    div()
-                        .h(px(18.))
-                        .cursor_pointer()
-                        .child(views::knob(k.place(), lane))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                                let (key, lane) = (key.clone(), held.clone());
-                                this.hold_knob(number, key, lane, e.position.x, cx);
-                            }),
-                        ),
-                )
-            });
+            let (curve, rows) = match e.kind.key {
+                "eq" => (Some(equaliser(shell, number, e, rate, cx)), Vec::new()),
+                _ => {
+                    let all = knobs(e).into_iter();
+                    let held = |k: &Knob| Held::Effect(number, k.key.clone());
+                    (None, all.map(|k| slid(&k, held(&k), cx)).collect())
+                }
+            };
             card()
                 .child(
                     h_flex()
@@ -480,6 +794,7 @@ fn effects(suite: &Suite, cx: &mut Context<Shell>) -> impl IntoElement {
                                 ),
                         ),
                 )
+                .children(curve)
                 .children(rows)
         })
         .collect();

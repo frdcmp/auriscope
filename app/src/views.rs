@@ -3,20 +3,24 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use auriscope::analysis::pyramid::Bin;
 use auriscope::analysis::{amp_to_db, db_to_amp};
+use auriscope::effects::{Band, eq_response_db};
 use gpui_kit::{
-    App, Bounds, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, SharedString, Styled,
-    TextAlign, TextRun, Window, canvas, fill, font, point, px, size,
+    App, Bounds, Context, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, RenderImage,
+    SharedString, Styled, TextAlign, TextRun, Window, canvas, fill, font, point, px, size,
 };
 
-use crate::model::{METER_DB, MIN_HZ, Player, View};
+use crate::model::{EQ_DB, EQ_HZ, METER_DB, MIN_HZ, Player, View, is_cut};
 use crate::{text, theme};
 
 /// Room for the scales, at the right of every view.
 pub const GUTTER: f32 = 48.0;
 const SMALL: f32 = 11.0;
+/// How wide one letter of that size is.
+const LETTER: f32 = 6.6;
 
 /// Where a view was last drawn, for the pointer.
 pub type Lane = Rc<Cell<Bounds<Pixels>>>;
@@ -167,6 +171,8 @@ struct Over {
     head: f64,
     selection: Option<(f64, f64)>,
     hover: Option<f32>,
+    /// The file's markers, by frame.
+    marks: Vec<(f64, String)>,
 }
 
 impl Over {
@@ -176,6 +182,7 @@ impl Over {
             head: p.head(),
             selection: p.selection,
             hover: hover.map(|h| h.x.into()),
+            marks: p.markers(),
         }
     }
 
@@ -183,6 +190,12 @@ impl Over {
         let (x, y, w, h) = flat(b);
         let w = w - GUTTER;
         let place = |f| frame_x(self.view, x, w, f);
+        for at in self.marks.iter().map(|(f, _)| place(*f)) {
+            if (x..=x + w).contains(&at) {
+                let line = rect(at.round(), y, 1.0, h);
+                window.paint_quad(fill(line, theme::warn().opacity(0.7)));
+            }
+        }
         if let Some((from, to)) = self.selection {
             let (l, r) = (place(from).max(x), place(to).min(x + w));
             if r > l {
@@ -200,6 +213,28 @@ impl Over {
         let at = place(self.head);
         if (x..=x + w).contains(&at) {
             window.paint_quad(fill(rect(at - 0.75, y, 1.5, h), theme::red()));
+        }
+    }
+
+    /// The markers' names, along the bottom; those with no room are left out.
+    fn names(&self, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let (x, y, w, h) = flat(b);
+        let w = w - GUTTER;
+        let mut free = x;
+        for (frame, name) in &self.marks {
+            let at = frame_x(self.view, x, w, *frame).round();
+            let short: String = match name.chars().count() {
+                n if n > 24 => name.chars().take(23).chain(['…']).collect(),
+                _ => name.clone(),
+            };
+            let wide = short.chars().count() as f32 * LETTER + 10.0;
+            if at < free || at + wide > x + w {
+                continue;
+            }
+            free = at + wide + 4.0;
+            let chip = rect(at, y + h - 18.0, wide, 16.0);
+            window.paint_quad(fill(chip, theme::back().opacity(0.8)));
+            label(short, (at + 5.0, y + h - 10.0), theme::warn(), window, cx);
         }
     }
 }
@@ -272,6 +307,83 @@ enum Wave {
     Samples(Vec<(f64, f32)>),
 }
 
+/// What the waveform is drawn with: its colour, its body's, and how solid.
+struct Ink {
+    edge: Hsla,
+    body: Hsla,
+}
+
+impl Ink {
+    fn of(p: &Player, opacity: f32) -> Self {
+        Self {
+            edge: theme::of(p.drawing.wave).opacity(opacity),
+            body: theme::lighter(p.drawing.wave).opacity(opacity),
+        }
+    }
+}
+
+/// Each channel's, as wide as it will be drawn.
+fn waves(p: &Player, b: Bounds<Pixels>, scale: f32) -> Vec<Wave> {
+    let (Some(pyramid), Some(audio)) = (&p.pyramid, &p.audio) else {
+        return Vec::new();
+    };
+    let wide = f32::from(b.size.width) - GUTTER;
+    let columns = (wide * scale).max(1.0) as usize;
+    let v = p.view;
+    let all = audio.channels.iter().enumerate();
+    all.map(|(ch, samples)| {
+        if v.len() / (columns as f64) < 2.0 {
+            let from = v.start.floor().max(0.0) as usize;
+            let to = (v.end.ceil() as usize + 1).min(samples.len());
+            let of = samples[from.min(to)..to].iter().enumerate();
+            Wave::Samples(of.map(|(i, s)| ((from + i) as f64, *s)).collect())
+        } else {
+            Wave::Bars(pyramid.query(ch, samples, v.start, v.end, columns))
+        }
+    })
+    .collect()
+}
+
+fn paint_waves(
+    waves: &[Wave],
+    view: View,
+    ink: &Ink,
+    b: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (x, y, w, h) = flat(b);
+    let w = w - GUTTER;
+    let tall = h / waves.len().max(1) as f32;
+    for (ch, wave) in waves.iter().enumerate() {
+        let top = y + tall * ch as f32;
+        let (mid, half) = (top + tall / 2.0, (tall / 2.0 - 6.0).max(1.0));
+        window.paint_quad(fill(rect(x, mid, w, 1.0), theme::grid(true)));
+        match wave {
+            Wave::Bars(bins) => bars(bins, ink, (x, w), (mid, half), window),
+            Wave::Samples(s) => line(s, view, ink, (x, w), (mid, half), window),
+        }
+        scale_db(x + w, mid, half, window, cx);
+    }
+}
+
+/// The line between one channel and the next, and their names from `x` on.
+fn channels(of: usize, x: f32, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    if of < 2 {
+        return;
+    }
+    let (left, y, w, h) = flat(b);
+    let tall = h / of as f32;
+    for ch in 0..of {
+        let top = y + tall * ch as f32;
+        if ch > 0 {
+            window.paint_quad(fill(rect(left, top, w - GUTTER, 1.0), theme::line()));
+        }
+        let name = text::channel(ch, of);
+        label(name, (x, top + 12.0), theme::soft(), window, cx);
+    }
+}
+
 pub fn waveform(
     player: &Entity<Player>,
     lane: Lane,
@@ -282,48 +394,15 @@ pub fn waveform(
         move |b, window, cx| {
             lane.set(b);
             let p = player.read(cx);
-            let wide = f32::from(b.size.width) - GUTTER;
-            let columns = (wide * window.scale_factor()).max(1.0) as usize;
-            let mut waves = Vec::new();
-            if let (Some(pyramid), Some(audio)) = (&p.pyramid, &p.audio) {
-                let v = p.view;
-                for (ch, samples) in audio.channels.iter().enumerate() {
-                    waves.push(if v.len() / (columns as f64) < 2.0 {
-                        let from = v.start.floor().max(0.0) as usize;
-                        let to = (v.end.ceil() as usize + 1).min(samples.len());
-                        let of = samples[from.min(to)..to].iter().enumerate();
-                        Wave::Samples(of.map(|(i, s)| ((from + i) as f64, *s)).collect())
-                    } else {
-                        Wave::Bars(pyramid.query(ch, samples, v.start, v.end, columns))
-                    });
-                }
-            }
-            (Over::of(p, hover), p.rate(), waves)
+            let waves = waves(p, b, window.scale_factor());
+            (Over::of(p, hover), p.rate(), waves, Ink::of(p, 1.0))
         },
-        |b, (over, rate, waves), window, cx| {
+        |b, (over, rate, waves, ink), window, cx| {
             times(over.view, rate, b, false, window, cx);
-            let (x, y, w, h) = flat(b);
-            let w = w - GUTTER;
-            let of = waves.len();
-            let tall = h / of.max(1) as f32;
-            for (ch, wave) in waves.iter().enumerate() {
-                let top = y + tall * ch as f32;
-                let (mid, half) = (top + tall / 2.0, (tall / 2.0 - 6.0).max(1.0));
-                if ch > 0 {
-                    window.paint_quad(fill(rect(x, top, w, 1.0), theme::line()));
-                }
-                window.paint_quad(fill(rect(x, mid, w, 1.0), theme::grid(true)));
-                match wave {
-                    Wave::Bars(bins) => bars(bins, (x, w), (mid, half), window),
-                    Wave::Samples(s) => line(s, over.view, (x, w), (mid, half), window),
-                }
-                if of > 1 {
-                    let at = (x + 8.0, top + 12.0);
-                    label(text::channel(ch, of), at, theme::soft(), window, cx);
-                }
-                scale_db(x + w, mid, half, window, cx);
-            }
+            paint_waves(&waves, over.view, &ink, b, window, cx);
+            channels(waves.len(), f32::from(b.origin.x) + 8.0, b, window, cx);
             over.paint(b, window);
+            over.names(b, window, cx);
         },
     )
     .size_full()
@@ -349,26 +428,23 @@ pub fn knob(place: f64, lane: Lane) -> impl IntoElement {
     .size_full()
 }
 
-fn bars(bins: &[Bin], (x, w): (f32, f32), (mid, half): (f32, f32), window: &mut Window) {
+fn bars(bins: &[Bin], ink: &Ink, (x, w): (f32, f32), (mid, half): (f32, f32), window: &mut Window) {
     let wide = w / bins.len().max(1) as f32;
     let hair = 1.0 / window.scale_factor();
     for (i, b) in bins.iter().enumerate() {
         let (up, down) = (b.max.min(1.0) * half, b.min.max(-1.0) * half);
         let bar = rect(x + i as f32 * wide, mid - up, wide, (up - down).max(hair));
         let clipped = b.max.max(-b.min) >= auriscope::analysis::stats::CLIP_THRESHOLD;
-        let colour = if clipped {
-            theme::red()
-        } else {
-            theme::accent()
-        };
+        let colour = if clipped { theme::red() } else { ink.edge };
         window.paint_quad(fill(bar, colour));
     }
     // The body of the sound, lighter, on top.
     for (i, b) in bins.iter().enumerate() {
-        let (up, down) = (b.rms.min(b.max) * half, (-b.rms).max(b.min) * half);
+        let up = b.rms.min(b.max).min(1.0) * half;
+        let down = (-b.rms).max(b.min).max(-1.0) * half;
         if up > down {
             let bar = rect(x + i as f32 * wide, mid - up, wide, up - down);
-            window.paint_quad(fill(bar, theme::accent_soft()));
+            window.paint_quad(fill(bar, ink.body));
         }
     }
 }
@@ -376,6 +452,7 @@ fn bars(bins: &[Bin], (x, w): (f32, f32), (mid, half): (f32, f32), window: &mut 
 fn line(
     samples: &[(f64, f32)],
     view: View,
+    ink: &Ink,
     (x, w): (f32, f32),
     (mid, half): (f32, f32),
     window: &mut Window,
@@ -392,7 +469,7 @@ fn line(
         }
     }
     if let Ok(path) = path.build() {
-        window.paint_path(path, theme::accent());
+        window.paint_path(path, ink.edge);
     }
     // Far enough apart to see each one.
     if view.len() < f64::from(w) / 8.0 {
@@ -400,7 +477,7 @@ fn line(
             let (sx, sy) = place(s);
             if (x..=x + w).contains(&sx) {
                 let dot = rect(sx - 2.0, sy - 2.0, 4.0, 4.0);
-                window.paint_quad(fill(dot, theme::accent_soft()).corner_radii(px(2.0)));
+                window.paint_quad(fill(dot, ink.body).corner_radii(px(2.0)));
             }
         }
     }
@@ -424,6 +501,54 @@ fn scale_db(x: f32, mid: f32, half: f32, window: &mut Window, cx: &mut App) {
 
 // ---- spectrogram ---------------------------------------------------------------
 
+/// A channel's picture, and the view it was made for.
+type Shot = Option<(View, Arc<RenderImage>)>;
+
+struct Shots {
+    shots: Vec<Shot>,
+    nyquist: f32,
+    log: bool,
+}
+
+/// The pictures there are; those that are missing are started.
+fn shots(p: &mut Player, b: Bounds<Pixels>, scale: f32, cx: &mut Context<Player>) -> Shots {
+    let (_, _, w, h) = flat(b);
+    let of = p.channels.len();
+    let size = (
+        ((w - GUTTER) * scale).max(1.0) as usize,
+        (h / of.max(1) as f32 * scale).max(1.0) as usize,
+    );
+    for ch in 0..of {
+        p.want_picture(ch, size, cx);
+    }
+    let made = p.channels.iter().map(|c| c.picture.as_ref());
+    Shots {
+        shots: made
+            .map(|p| p.map(|p| (p.view(), p.image.clone())))
+            .collect(),
+        nyquist: p.rate() as f32 / 2.0,
+        log: p.drawing.look.log,
+    }
+}
+
+fn paint_shots(shots: Vec<Shot>, view: View, b: Bounds<Pixels>, window: &mut Window) {
+    let (x, y, w, h) = flat(b);
+    let w = w - GUTTER;
+    let tall = h / shots.len().max(1) as f32;
+    for (ch, shot) in shots.into_iter().enumerate() {
+        let Some((made, image)) = shot else { continue };
+        let top = y + tall * ch as f32;
+        // Made for another view, it is stretched to this one until the right
+        // one is there.
+        let l = frame_x(view, x, w, made.start);
+        let r = frame_x(view, x, w, made.end);
+        let all = rect(l, top, r - l, tall);
+        window
+            .paint_image(rect(x, top, w, tall), all, px(0.0).into(), image, 0, false)
+            .ok();
+    }
+}
+
 pub fn spectrogram(
     player: &Entity<Player>,
     lane: Lane,
@@ -433,54 +558,62 @@ pub fn spectrogram(
     canvas(
         move |b, window, cx| {
             lane.set(b);
-            let (_, _, w, h) = flat(b);
             let scale = window.scale_factor();
-            player.update(cx, |p, cx| {
-                let of = p.channels.len();
-                let size = (
-                    ((w - GUTTER) * scale).max(1.0) as usize,
-                    (h / of.max(1) as f32 * scale).max(1.0) as usize,
-                );
-                for ch in 0..of {
-                    p.want_picture(ch, size, cx);
-                }
-                let pictures: Vec<_> = p
-                    .channels
-                    .iter()
-                    .map(|c| c.picture.as_ref().map(|p| (p.view(), p.image.clone())))
-                    .collect();
-                let nyquist = p.rate() as f32 / 2.0;
-                (Over::of(p, hover), pictures, nyquist, p.look.log)
-            })
+            player.update(cx, |p, cx| (shots(p, b, scale, cx), Over::of(p, hover)))
         },
-        |b, (over, pictures, nyquist, log), window, cx| {
+        |b, (s, over), window, cx| {
             let (x, y, w, h) = flat(b);
-            let w = w - GUTTER;
-            let of = pictures.len();
+            let of = s.shots.len();
+            paint_shots(s.shots, over.view, b, window);
+            channels(of, x + 8.0, b, window, cx);
             let tall = h / of.max(1) as f32;
-            for (ch, picture) in pictures.into_iter().enumerate() {
-                let top = y + tall * ch as f32;
-                let lane = rect(x, top, w, tall);
-                if let Some((view, image)) = picture {
-                    // Made for another view, it is stretched to this one until
-                    // the right one is there.
-                    let l = frame_x(over.view, x, w, view.start);
-                    let r = frame_x(over.view, x, w, view.end);
-                    let all = rect(l, top, r - l, tall);
-                    window
-                        .paint_image(lane, all, px(0.0).into(), image, 0, false)
-                        .ok();
-                }
-                if ch > 0 {
-                    window.paint_quad(fill(rect(x, top, w, 1.0), theme::line()));
-                }
-                if of > 1 {
-                    let at = (x + 8.0, top + 12.0);
-                    label(text::channel(ch, of), at, theme::soft(), window, cx);
-                }
-                scale_hz((x + w, top, tall), nyquist, log, window, cx);
+            for ch in 0..of {
+                let lane = (x + w - GUTTER, y + tall * ch as f32, tall);
+                scale_hz(lane, (s.nyquist, s.log), theme::dim(), window, cx);
             }
             over.paint(b, window);
+        },
+    )
+    .size_full()
+}
+
+/// The waveform over the spectrogram: frequencies at the left, levels at the
+/// right.
+pub fn merged(
+    player: &Entity<Player>,
+    (wave, spec): (Lane, Lane),
+    hover: Option<Point<Pixels>>,
+) -> impl IntoElement + use<> {
+    let player = player.clone();
+    canvas(
+        move |b, window, cx| {
+            wave.set(b);
+            spec.set(b);
+            let scale = window.scale_factor();
+            player.update(cx, |p, cx| {
+                let ink = Ink::of(p, p.drawing.wave_opacity);
+                let veil = 1.0 - p.drawing.spec_opacity;
+                let shots = shots(p, b, scale, cx);
+                (shots, waves(p, b, scale), ink, veil, Over::of(p, hover))
+            })
+        },
+        |b, (s, waves, ink, veil, over), window, cx| {
+            let (x, y, w, h) = flat(b);
+            let of = s.shots.len();
+            paint_shots(s.shots, over.view, b, window);
+            if veil > 0.0 {
+                let all = rect(x, y, w - GUTTER, h);
+                window.paint_quad(fill(all, theme::back().opacity(veil)));
+            }
+            paint_waves(&waves, over.view, &ink, b, window, cx);
+            channels(of, x + GUTTER, b, window, cx);
+            let tall = h / of.max(1) as f32;
+            for ch in 0..of {
+                let lane = (x, y + tall * ch as f32, tall);
+                scale_hz(lane, (s.nyquist, s.log), theme::ink(), window, cx);
+            }
+            over.paint(b, window);
+            over.names(b, window, cx);
         },
     )
     .size_full()
@@ -493,8 +626,8 @@ const TICKS: [f32; 12] = [
 
 fn scale_hz(
     (x, top, tall): (f32, f32, f32),
-    nyquist: f32,
-    log: bool,
+    (nyquist, log): (f32, bool),
+    colour: Hsla,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -505,8 +638,8 @@ fn scale_hz(
             continue;
         }
         last = y;
-        window.paint_quad(fill(rect(x, y, 4.0, 1.0), theme::dim()));
-        label(hertz(hz), (x + 9.0, y), theme::dim(), window, cx);
+        window.paint_quad(fill(rect(x, y, 4.0, 1.0), colour));
+        label(hertz(hz), (x + 9.0, y), colour, window, cx);
     }
 }
 
@@ -520,9 +653,10 @@ pub fn spectrum(player: &Entity<Player>) -> impl IntoElement + use<> {
     canvas(
         move |b, _, cx| {
             let p = player.read(cx);
+            let colour = theme::of(p.drawing.wave);
             let w = (f32::from(b.size.width) - GUTTER).max(1.0);
             let Some(live) = &p.live else {
-                return (Vec::new(), 24_000.0);
+                return (Vec::new(), 24_000.0, colour);
             };
             let nyquist = live.sample_rate() as f32 / 2.0;
             let bin = live.bin_hz(1).max(1e-3);
@@ -550,9 +684,9 @@ pub fn spectrum(player: &Entity<Player>) -> impl IntoElement + use<> {
                     (now, at(&live.peak, a, b).max(now))
                 })
                 .collect();
-            (points, nyquist)
+            (points, nyquist, colour)
         },
-        |b, (points, nyquist), window, cx| {
+        |b, (points, nyquist, colour), window, cx| {
             let (x, y, w, h) = flat(b);
             let w = w - GUTTER;
             let level = |db: f32| {
@@ -595,13 +729,128 @@ pub fn spectrum(player: &Entity<Player>) -> impl IntoElement + use<> {
             body.line_to(point(px(x + w), px(y + h)));
             body.close();
             for (path, colour) in [
-                (body, theme::accent().opacity(0.25)),
+                (body, colour.opacity(0.25)),
                 (peak, theme::dim()),
-                (edge, theme::accent()),
+                (edge, colour),
             ] {
                 if let Ok(path) = path.build() {
                     window.paint_path(path, colour);
                 }
+            }
+        },
+    )
+    .size_full()
+}
+
+// ---- equaliser -----------------------------------------------------------------
+
+/// How far from a point it is still taken.
+const REACH: f32 = 14.0;
+
+/// Across, 0 to 1.
+fn eq_x(hz: f64) -> f32 {
+    ((hz / EQ_HZ.0).ln() / (EQ_HZ.1 / EQ_HZ.0).ln()) as f32
+}
+
+/// Down, 0 to 1.
+fn eq_y(db: f64) -> f32 {
+    0.5 - (db.clamp(-EQ_DB, EQ_DB) / EQ_DB) as f32 / 2.0
+}
+
+/// Where a band's point is. The cuts stay on the line.
+fn point_of(band: &Band, b: Bounds<Pixels>) -> (f32, f32) {
+    let (x, y, w, h) = flat(b);
+    let db = if is_cut(band.kind) { 0.0 } else { band.db };
+    (x + w * eq_x(band.hz), y + h * eq_y(db))
+}
+
+/// Frequency and level under the pointer.
+pub fn eq_at(b: Bounds<Pixels>, (px, py): (f32, f32)) -> (f64, f64) {
+    let (x, y, w, h) = flat(b);
+    let across = f64::from(((px - x) / w.max(1.0)).clamp(0.0, 1.0));
+    let down = f64::from(((py - y) / h.max(1.0)).clamp(0.0, 1.0));
+    let hz = EQ_HZ.0 * (EQ_HZ.1 / EQ_HZ.0).powf(across);
+    (hz, (1.0 - down * 2.0) * EQ_DB)
+}
+
+/// The band whose point is under the pointer, from 0, and how far from its
+/// middle it was taken.
+pub fn eq_hit(
+    bands: &[Band],
+    b: Bounds<Pixels>,
+    (px, py): (f32, f32),
+) -> Option<(usize, (f32, f32))> {
+    let far = |(dx, dy): (f32, f32)| dx.hypot(dy);
+    let all = bands.iter().enumerate().map(|(i, band)| {
+        let (x, y) = point_of(band, b);
+        (i, (px - x, py - y))
+    });
+    all.filter(|(_, d)| far(*d) <= REACH)
+        .min_by(|a, b| far(a.1).total_cmp(&far(b.1)))
+}
+
+/// What the equaliser does to each frequency, with a point for each band.
+pub fn equaliser(bands: Vec<Band>, chosen: usize, rate: f64, lane: Lane) -> impl IntoElement {
+    canvas(
+        move |b, _, _| lane.set(b),
+        move |b, (), window, cx| {
+            let (x, y, w, h) = flat(b);
+            window.paint_quad(fill(b, theme::back()).corner_radii(px(6.0)));
+            for hz in [100.0, 1000.0, 10_000.0] {
+                let at = x + w * eq_x(hz);
+                window.paint_quad(fill(rect(at, y, 1.0, h), theme::grid(false)));
+                let name = hertz(hz as f32);
+                label(name, (at + 3.0, y + h - 9.0), theme::dim(), window, cx);
+            }
+            for db in [12.0, 0.0, -12.0] {
+                let at = y + h * eq_y(db);
+                window.paint_quad(fill(rect(x, at, w, 1.0), theme::grid(db == 0.0)));
+                if db != 0.0 {
+                    let name = format!("{db:+.0}").replace('-', "−");
+                    label(name, (x + 4.0, at), theme::dim(), window, cx);
+                }
+            }
+            // Over half the sample rate there is no sound to draw a curve for.
+            let end = w * eq_x((rate * 0.48).min(EQ_HZ.1));
+            let mid = y + h / 2.0;
+            let mut curve = PathBuilder::stroke(px(2.0));
+            let mut body = PathBuilder::fill();
+            body.move_to(point(px(x), px(mid)));
+            for i in 0..=(end / 2.0) as usize {
+                let right = i as f32 * 2.0;
+                let hz = EQ_HZ.0 * (EQ_HZ.1 / EQ_HZ.0).powf(f64::from(right / w));
+                let at = point(
+                    px(x + right),
+                    px(y + h * eq_y(eq_response_db(&bands, rate, hz))),
+                );
+                if i == 0 {
+                    curve.move_to(at);
+                } else {
+                    curve.line_to(at);
+                }
+                body.line_to(at);
+            }
+            body.line_to(point(px(x + end), px(mid)));
+            body.close();
+            for (path, colour) in [
+                (body, theme::accent().opacity(0.15)),
+                (curve, theme::accent()),
+            ] {
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, colour);
+                }
+            }
+            for (i, band) in bands.iter().enumerate() {
+                let (at, up) = point_of(band, b);
+                let (r, colour) = match i == chosen {
+                    true => (9.0, theme::ink()),
+                    false => (7.5, theme::accent()),
+                };
+                let dot = rect(at - r, up - r, r * 2.0, r * 2.0);
+                window.paint_quad(fill(dot, colour).corner_radii(px(r)));
+                let name = (i + 1).to_string();
+                let from = at - name.len() as f32 * LETTER / 2.0;
+                label(name, (from, up), theme::on_accent(), window, cx);
             }
         },
     )
@@ -666,6 +915,24 @@ mod tests {
         assert_eq!(clock(59.9999), "1:00.000");
         assert_eq!(step_label(62.5, 0.5), "1:02.5");
         assert_eq!(step_label(5.0, 1.0), "0:05");
+    }
+
+    #[test]
+    fn a_point_of_the_equaliser_is_where_it_was_put() {
+        let b = rect(10.0, 20.0, 260.0, 130.0);
+        let (hz, db) = eq_at(b, (100.0, 40.0));
+        let band = Band {
+            kind: auriscope::effects::BandKind::Bell,
+            hz,
+            db,
+            q: 1.0,
+        };
+        let (x, y) = point_of(&band, b);
+        assert!((x - 100.0).abs() < 0.01 && (y - 40.0).abs() < 0.01);
+        let bands = [band];
+        let hit = eq_hit(&bands, b, (103.0, 40.0)).unwrap();
+        assert!(hit.0 == 0 && (hit.1.0 - 3.0).abs() < 0.01);
+        assert!(eq_hit(&bands, b, (130.0, 40.0)).is_none());
     }
 
     #[test]

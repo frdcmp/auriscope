@@ -518,7 +518,7 @@ A folder, for either of them:
 | `--reassign` | off | time–frequency reassignment: thin lines, single-column clicks. Slower |
 | `--db MIN:MAX` | `-115:-9` | decibels mapped across the colour map |
 | `--contrast F` | 0.92 | gamma on the level before colouring, 0.25 to 4 |
-| `--colormap NAME` | `inferno` | `amber` `ember` `magma` `inferno` `viridis` `plasma` `turbo` `grey` |
+| `--colormap NAME` | `inferno` | `amber` `ember` `magma` `inferno` `viridis` `plasma` `turbo` `grey`, or three colours of your own, quiet to loud: `'#3c145a,#e66e28,#fff5dc'` |
 | `--min-hz HZ` | 0 linear, 20 log | bottom of the frequency axis |
 | `--max-hz HZ` | Nyquist | top of it |
 | `--log` | off | logarithmic frequency axis instead of linear |

@@ -8,6 +8,7 @@ use gpui_kit::{App, AppContext as _, Entity};
 
 use crate::control::{Command, Part, State};
 use crate::model::Player;
+use crate::prefs::Drawing;
 use crate::studio::{self, Studio};
 use crate::text;
 
@@ -20,7 +21,7 @@ pub struct Suite {
 impl Suite {
     pub fn new(cx: &mut App) -> Self {
         Self {
-            player: cx.new(|_| Player::new()),
+            player: cx.new(|_| Player::new(Drawing::load())),
             studio: cx.new(|_| Studio::new()),
         }
     }
@@ -123,6 +124,7 @@ impl Suite {
 
     /// Before the window goes.
     pub fn leave(&self, cx: &mut App) {
+        self.player.read(cx).drawing.save();
         self.studio.update(cx, |s, _| s.leave());
     }
 }

@@ -178,6 +178,48 @@ pub const SIZE: &str = "Size";
 pub const BIT_RATE: &str = "Bit rate";
 pub const TAGS: &str = "Tags";
 
+pub const LAYOUT: &str = "Views";
+pub const SEPARATE: &str = "Separate";
+pub const MERGED: &str = "One over the other";
+pub const WAVEFORM: &str = "Waveform";
+pub const SPECTROGRAM: &str = "Spectrogram";
+pub const LEVELS_SHOWN: &str = "Levels and contrast";
+pub const CONTRAST: &str = "Contrast";
+pub const QUIETEST: &str = "Quietest shown";
+pub const LOUDEST: &str = "Loudest shown";
+pub const OVERLAP: &str = "Overlap";
+pub const WINDOW_FUNCTION: &str = "Window function";
+pub const QUIET: &str = "Quiet";
+pub const MEDIUM: &str = "Medium";
+pub const LOUD: &str = "Loud";
+pub const WAVE_COLOUR: &str = "Waveform colour";
+pub const RESET: &str = "Reset";
+pub const FREQUENCY: &str = "frequency";
+pub const ADD_BAND: &str = "Add a band";
+pub const REMOVE_BAND: &str = "Remove the band";
+pub const EQ_HINT: &str = "Drag a point; the wheel makes it narrower; double-click adds one";
+
+pub const MARKERS: &str = "Markers";
+pub const BROADCAST: &str = "Broadcast Wave";
+pub const ORIGINATOR: &str = "Originator";
+pub const REFERENCE_NO: &str = "Reference";
+pub const ORIGINATED: &str = "Recorded";
+pub const TIME_REFERENCE: &str = "Time reference";
+pub const UMID: &str = "UMID";
+pub const STORED_LOUDNESS: &str = "Loudness it says";
+pub const STORED_RANGE: &str = "Range it says";
+pub const STORED_PEAK: &str = "True peak it says";
+pub const CODING_HISTORY: &str = "Coding history";
+pub const WAVE_HEADER: &str = "WAVE header";
+pub const BLOCK_ALIGN: &str = "Block align";
+pub const VALID_BITS: &str = "Valid bits";
+pub const CHANNEL_MASK: &str = "Channel mask";
+pub const CHUNKS: &str = "Chunks";
+
+pub fn marker(id: u32) -> String {
+    format!("Marker {id}")
+}
+
 pub const PALETTE: &str = "Palette";
 pub const WINDOW: &str = "Window";
 pub const SCALE: &str = "Frequency scale";

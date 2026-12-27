@@ -19,9 +19,9 @@ use serde_json::{Value, json};
 
 use args::Args;
 use auriscope::analysis::{
-    ColorMap, DEFAULT_CUSTOM, DetailTile, Envelope, SPEECH_BAND, Spectrogram, StftParams,
-    ViewParams, WaveformPyramid, WindowKind, band_limit, clicks, compute_stats, floor_steps,
-    high_pass, render_view, truncation, zero_runs,
+    ColorMap, CustomStops, DEFAULT_CUSTOM, DetailTile, Envelope, SPEECH_BAND, Spectrogram,
+    StftParams, ViewParams, WaveformPyramid, WindowKind, band_limit, clicks, compute_stats,
+    floor_steps, high_pass, render_view, truncation, zero_runs,
 };
 use auriscope::audio::{DecodedAudio, decode_file};
 use auriscope::audio::{Format, encode};
@@ -40,6 +40,7 @@ Usage:
   auriscope-cli fx      PATH --preset NAME -o OUT.wav
   auriscope-cli script  template LINES.xlsx
   auriscope-cli script  check    LINES.xlsx
+  auriscope-cli ctl     COMMAND ...
 
 PATH is a file, or a folder: a folder is walked to any depth and every audio
 file under it is measured, one JSON object per line.
@@ -52,6 +53,8 @@ Commands:
   script    the spreadsheet of a recording session: `template` writes one to
             fill in (.xlsx or .csv), `check` says what is wrong, row by row,
             as JSON; exit 1 if it can't be recorded yet
+  ctl       control the open Auriscope window: the same as `auriscope ctl`, for
+            Windows, where a window's program can't write to a terminal
 
 fx options:
       --preset P       a preset's name, or a .toml file
@@ -119,7 +122,8 @@ render options:
       --min-hz HZ      bottom of the frequency axis (default 0 linear, 20 log)
       --max-hz HZ      top of it (default Nyquist)
       --log            logarithmic frequency axis instead of linear
-      --colormap NAME  amber ember magma inferno viridis plasma turbo grey
+      --colormap NAME  amber ember magma inferno viridis plasma turbo grey,
+                       or three colours: #rrggbb,#rrggbb,#rrggbb, quiet to loud
       --contrast F     gamma on the level before it is coloured (default 0.92)
       --no-axes        the bare spectrogram, with no margins or labels
       --json PATH      also write the analyze report, with how this was framed
@@ -155,13 +159,35 @@ const DEFAULT_WAVE_SCALE: &str = "linear";
 
 fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
+    let mut words = std::env::args_os().skip(1);
+    let done = match words.next() {
+        Some(w) if w == "ctl" => ctl(words),
+        _ => run().map(|()| ExitCode::SUCCESS),
+    };
+    match done {
+        Ok(code) => code,
         Err(e) => {
             eprintln!("auriscope-cli: {e:#}");
             ExitCode::from(2)
         }
     }
+}
+
+/// Passes the words on to the window's program, beside this one, and its
+/// answer back.
+fn ctl(words: impl Iterator<Item = std::ffi::OsString>) -> Result<ExitCode> {
+    use std::io::Write as _;
+    let mut window = std::env::current_exe()?;
+    window.set_file_name(format!("auriscope{}", std::env::consts::EXE_SUFFIX));
+    let out = std::process::Command::new(&window)
+        .arg("ctl")
+        .args(words)
+        .output()
+        .with_context(|| format!("run {}", window.display()))?;
+    std::io::stdout().write_all(&out.stdout)?;
+    std::io::stderr().write_all(&out.stderr)?;
+    let code = out.status.code().and_then(|c| u8::try_from(c).ok());
+    Ok(ExitCode::from(code.unwrap_or(2)))
 }
 
 fn run() -> Result<()> {
@@ -962,7 +988,7 @@ fn render(args: &Args) -> Result<()> {
         .get::<f32>("contrast")?
         .unwrap_or(DEFAULT_CONTRAST)
         .clamp(0.25, 4.0);
-    let colormap = colormap(args)?;
+    let (colormap, stops) = colormap(args)?;
     let scale = wave_scale(args)?;
     let wave_color = wave_color(args)?;
     let show_spectrogram = !args.has("no-spectrogram");
@@ -1044,7 +1070,7 @@ fn render(args: &Args) -> Result<()> {
 
     let start_frame = start * sr as f64;
     let end_frame = end * sr as f64;
-    let lut = colormap.lut_with(contrast, &DEFAULT_CUSTOM);
+    let lut = colormap.lut_with(contrast, &stops);
     let pyramid = (wave_height > 0).then(|| {
         note("waveform");
         WaveformPyramid::build(&audio.channels)
@@ -1507,17 +1533,27 @@ fn db_range(args: &Args) -> Result<(f32, f32)> {
     Ok((lo, hi))
 }
 
-fn colormap(args: &Args) -> Result<ColorMap> {
+/// A palette by its name, or three colours of one's own: `quiet,medium,loud`.
+fn colormap(args: &Args) -> Result<(ColorMap, CustomStops)> {
     let Some(name) = args.str("colormap") else {
-        return Ok(DEFAULT_COLORMAP);
+        return Ok((DEFAULT_COLORMAP, DEFAULT_CUSTOM));
     };
+    if name.contains(',') {
+        let stops: Option<Vec<_>> = name.split(',').map(|c| hex_color(c.trim())).collect();
+        let stops: Option<CustomStops> = stops.and_then(|s| s.try_into().ok());
+        let stops = stops.ok_or_else(|| {
+            anyhow!("--colormap {name:?}: three colours, #rrggbb,#rrggbb,#rrggbb")
+        })?;
+        return Ok((ColorMap::Custom, stops));
+    }
     ColorMap::ALL
         .into_iter()
         .filter(|c| *c != ColorMap::Custom)
         .find(|c| matches(c.name(), name))
+        .map(|c| (c, DEFAULT_CUSTOM))
         .ok_or_else(|| {
             anyhow!(
-                "--colormap {name:?}: one of {}",
+                "--colormap {name:?}: three colours, or one of {}",
                 ColorMap::ALL
                     .iter()
                     .filter(|c| **c != ColorMap::Custom)
@@ -1559,17 +1595,24 @@ fn wave_scale(args: &Args) -> Result<WaveScale> {
 }
 
 /// The waveform's colour, as `#rrggbb` or `r,g,b`.
+/// `#rrggbb`, with or without the `#`.
+fn hex_color(s: &str) -> Option<[u8; 3]> {
+    let s = s.strip_prefix('#').unwrap_or(s);
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
 fn wave_color(args: &Args) -> Result<egui::Color32> {
     let Some(spec) = args.str("wave-color") else {
         return Ok(Theme::default().wave);
     };
     let bad = || anyhow!("--wave-color {spec:?}: #rrggbb or r,g,b");
-    if let Some(hex) = spec.strip_prefix('#') {
-        if hex.len() != 6 {
-            return Err(bad());
-        }
-        let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| bad());
-        return Ok(egui::Color32::from_rgb(byte(0)?, byte(2)?, byte(4)?));
+    if spec.starts_with('#') {
+        let [r, g, b] = hex_color(spec).ok_or_else(bad)?;
+        return Ok(egui::Color32::from_rgb(r, g, b));
     }
     let parts: Vec<&str> = spec.split(',').collect();
     if parts.len() != 3 {
@@ -1812,10 +1855,16 @@ mod tests {
         );
         assert_eq!(
             colormap(&args(&["--colormap", "Turbo"])).unwrap(),
-            ColorMap::Turbo
+            (ColorMap::Turbo, DEFAULT_CUSTOM)
         );
-        // Custom has no stops to give on a command line, so it is not offered.
-        assert!(colormap(&args(&["--colormap", "custom"])).is_err());
+        assert_eq!(
+            colormap(&args(&["--colormap", "#000102,0a0b0c,#ffffff"])).unwrap(),
+            (ColorMap::Custom, [[0, 1, 2], [10, 11, 12], [255; 3]])
+        );
+        // The name alone says no colours.
+        for bad in ["custom", "#000000,#ffffff", "#00000g,#ffffff,#ffffff"] {
+            assert!(colormap(&args(&["--colormap", bad])).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -77,6 +77,13 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.4.1" date="2026-12-27">
+      <description>
+        <p>Back in the new window: the equaliser as a curve with points to drag, a palette and a waveform colour of your own, contrast, range, overlap and window function of the spectrogram, and the waveform drawn over it. What you choose is kept for the next time.</p>
+        <p>The File panel shows what a Broadcast Wave says of itself, the WAVE header and the file's markers, which are drawn on the views too.</p>
+        <p>The open window can be driven from outside on Windows as well: auriscope-cli ctl.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-27">
       <description>
         <p>A new window, drawn from nothing, with two rooms: the Player and the Studio.</p>

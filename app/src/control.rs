@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
+use auriscope::effects::BandKind;
 use auriscope::session::{Problem, Status};
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +36,32 @@ pub enum Tool {
     Move,
     Select,
     Split,
+}
+
+pub type Rgb = [u8; 3];
+
+/// How much of its window each spectrum shares with the next: per cent, and
+/// the fraction it stands for.
+pub const OVERLAPS: [(usize, (u8, u8)); 4] =
+    [(0, (0, 1)), (50, (1, 2)), (75, (3, 4)), (87, (7, 8))];
+
+/// `6eaafa`, with or without a `#`.
+pub fn rgb(s: &str) -> Option<Rgb> {
+    let s = s.strip_prefix('#').unwrap_or(s);
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let part = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok();
+    Some([part(0)?, part(2)?, part(4)?])
+}
+
+pub fn hex([r, g, b]: Rgb) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// `low_shelf`
+pub fn band_key(kind: BandKind) -> String {
+    kind.label().to_lowercase().replace(' ', "_")
 }
 
 /// Times are in seconds, from the start of the file.
@@ -85,6 +112,40 @@ pub enum Command {
     Sharp {
         on: bool,
     },
+    /// Per cent of the window: one of [`OVERLAPS`].
+    Overlap {
+        percent: usize,
+    },
+    WindowFunction {
+        name: String,
+    },
+    /// Over 1 leaves only what is loud, under 1 brings out what is quiet.
+    Contrast {
+        by: f32,
+    },
+    /// The levels, in dB, the palette begins and ends at.
+    Range {
+        from: f32,
+        to: f32,
+    },
+    /// A palette of one's own.
+    Colours {
+        quiet: Rgb,
+        medium: Rgb,
+        loud: Rgb,
+    },
+    WaveColour {
+        colour: Rgb,
+    },
+    /// The waveform over the spectrogram, in one view.
+    Merged {
+        on: bool,
+    },
+    /// Of the two, one over the other: 0.05 to 1.
+    Opacity {
+        wave: f32,
+        spectrogram: f32,
+    },
     Spectrum {
         on: bool,
     },
@@ -121,6 +182,20 @@ pub enum Command {
         number: usize,
         key: String,
         value: f64,
+    },
+    /// A band of an equaliser; both counted from 1.
+    AddBand {
+        number: usize,
+        kind: BandKind,
+    },
+    RemoveBand {
+        number: usize,
+        band: usize,
+    },
+    Band {
+        number: usize,
+        band: usize,
+        kind: BandKind,
     },
     /// The effects as they are, as a preset of one's own.
     SavePreset {
@@ -263,6 +338,13 @@ pub struct StudioState {
     pub lines: Vec<LineState>,
 }
 
+/// A marker the file carries.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Marker {
+    pub at: f64,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct State {
     pub part: Part,
@@ -281,7 +363,18 @@ pub struct State {
     pub window: usize,
     pub log_scale: bool,
     pub sharp: bool,
+    pub overlap: usize,
+    pub window_function: &'static str,
+    pub contrast: f32,
+    pub range: (f32, f32),
+    /// Quiet, medium and loud, of the palette `Custom`.
+    pub colours: [String; 3],
+    pub wave_colour: String,
+    pub merged: bool,
+    /// Of the waveform and of the spectrogram, when merged.
+    pub opacity: (f32, f32),
     pub spectrum: bool,
+    pub markers: Vec<Marker>,
     /// What is being worked out, if anything.
     pub busy: Option<String>,
     pub integrated_lufs: Option<f32>,
@@ -303,11 +396,18 @@ Control the open Auriscope window; it answers with its state, as JSON
   loop on|off          view FROM TO               zoom FACTOR
   fit                  gain DB                    palette NAME
   window SIZE          log_scale on|off           sharp on|off
+  overlap 0|50|75|87   window_function NAME       contrast FACTOR
+  range FLOOR CEILING  merged on|off              opacity WAVE SPECTROGRAM
+  wave_colour RRGGBB   colours QUIET MEDIUM LOUD  (three times RRGGBB)
   spectrum on|off      show player|studio         channel N|all
   panel overview|levels|file|effects|view         state
   preset NAME|none     effects_on on|off          add_effect KIND
   remove_effect N      switch_effect N on|off     knob N KEY VALUE
+  add_band N KIND      remove_band N BAND         band N BAND KIND
   save_preset FILE     save_sound FILE            picture FILE.png
+
+A knob of an equaliser is a band's: `knob 1 3.hz 2500`, `3.db`, `3.q`. The kinds
+of band: low_cut, low_shelf, bell, high_shelf, high_cut.
 
 In the Studio (open a .xlsx, .csv or .auri; or `show studio`, then a sound)
 
@@ -359,6 +459,15 @@ pub fn parse(words: &[String]) -> Result<Command> {
             count(1).map(Some)
         }
     };
+    let colour = |i: usize| -> Result<Rgb> {
+        let w = word(i)?;
+        rgb(w).with_context(|| format!("{w}: a colour is six digits, like 6eaafa"))
+    };
+    let kind = |i: usize| -> Result<BandKind> {
+        let w = word(i)?;
+        let found = BandKind::ALL.into_iter().find(|k| band_key(*k) == w);
+        found.with_context(|| format!("{w}: one of {}", BandKind::ALL.map(band_key).join(", ")))
+    };
     let named = || -> Result<String> {
         Ok(match word(1)? {
             "none" => String::new(),
@@ -398,6 +507,26 @@ pub fn parse(words: &[String]) -> Result<Command> {
         },
         "log_scale" => Command::LogScale { on: on(1)? },
         "sharp" => Command::Sharp { on: on(1)? },
+        "overlap" => Command::Overlap { percent: count(1)? },
+        "window_function" => Command::WindowFunction {
+            name: word(1)?.into(),
+        },
+        "contrast" => Command::Contrast { by: num(1)? as f32 },
+        "range" => Command::Range {
+            from: num(1)? as f32,
+            to: num(2)? as f32,
+        },
+        "colours" => Command::Colours {
+            quiet: colour(1)?,
+            medium: colour(2)?,
+            loud: colour(3)?,
+        },
+        "wave_colour" => Command::WaveColour { colour: colour(1)? },
+        "merged" => Command::Merged { on: on(1)? },
+        "opacity" => Command::Opacity {
+            wave: num(1)? as f32,
+            spectrogram: num(2)? as f32,
+        },
         "spectrum" => Command::Spectrum { on: on(1)? },
         "show" => Command::Show {
             part: match word(1)? {
@@ -433,6 +562,19 @@ pub fn parse(words: &[String]) -> Result<Command> {
             number: count(1)?,
             key: word(2)?.into(),
             value: num(3)?,
+        },
+        "add_band" => Command::AddBand {
+            number: count(1)?,
+            kind: kind(2)?,
+        },
+        "remove_band" => Command::RemoveBand {
+            number: count(1)?,
+            band: count(2)?,
+        },
+        "band" => Command::Band {
+            number: count(1)?,
+            band: count(2)?,
+            kind: kind(3)?,
         },
         "save_preset" => Command::SavePreset { path: path(1)? },
         "save_sound" => Command::SaveSound { path: path(1)? },
@@ -504,17 +646,25 @@ pub struct Request {
     pub answer: std::sync::mpsc::Sender<Result<State, String>>,
 }
 
-#[cfg(unix)]
 mod socket {
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     use std::os::unix::net::{UnixListener, UnixStream};
+    // Windows has had the same sockets since 2018.
     use std::time::Duration;
+    #[cfg(windows)]
+    use uds_windows::{UnixListener, UnixStream};
 
     use super::*;
 
-    /// In the user's own runtime folder, which nobody else can enter.
+    /// In a folder of the user's own, which other users cannot enter.
     fn path() -> Result<PathBuf> {
+        if cfg!(windows) {
+            let dir = std::env::var_os("LOCALAPPDATA").context("no LOCALAPPDATA")?;
+            let dir = PathBuf::from(dir).join("Auriscope");
+            std::fs::create_dir_all(&dir)?;
+            return Ok(dir.join("control.sock"));
+        }
         let dir = std::env::var_os("XDG_RUNTIME_DIR").context("no XDG_RUNTIME_DIR")?;
         Ok(PathBuf::from(dir).join("auriscope.sock"))
     }
@@ -527,7 +677,11 @@ mod socket {
         }
         std::fs::remove_file(&path).ok();
         let listener = UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
         std::thread::Builder::new()
             .name("auriscope-control".into())
             .spawn(move || {
@@ -573,18 +727,7 @@ mod socket {
     }
 }
 
-#[cfg(unix)]
 pub use socket::{ask, serve};
-
-#[cfg(not(unix))]
-pub fn serve(_: async_channel::Sender<Request>) -> Result<()> {
-    bail!("not on this system yet")
-}
-
-#[cfg(not(unix))]
-pub fn ask(_: &Command) -> Result<String> {
-    bail!("not on this system yet")
-}
 
 #[cfg(test)]
 mod tests {
@@ -608,7 +751,26 @@ mod tests {
             Command::Channel { number: None }
         );
         assert_eq!(cmd("mic default").unwrap(), Command::Mic { name: None });
+        assert_eq!(
+            cmd("colours 000102 #0a0B0c ffffff").unwrap(),
+            Command::Colours {
+                quiet: [0, 1, 2],
+                medium: [10, 11, 12],
+                loud: [255; 3]
+            }
+        );
+        assert_eq!(
+            cmd("band 1 2 low_shelf").unwrap(),
+            Command::Band {
+                number: 1,
+                band: 2,
+                kind: BandKind::LowShelf
+            }
+        );
         for bad in [
+            "wave_colour blue",
+            "wave_colour ééé",
+            "add_band 1 middle",
             "record x",
             "take",
             "tool saw",
