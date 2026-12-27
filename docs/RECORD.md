@@ -205,7 +205,8 @@ asked: too short to have a loudness, or held lower by its peaks.
 ## The window
 
 On the left the effects of the track, of the clip, or of the master when it is chosen, each with its switch;
-drag one to another place, press it to open its window. Each is a window of its own: put it
+drag one to another place, press it to open its window. *Add an effect* opens the list of them: write
+part of a name or of what it does, or press a group; the arrows and Enter take one, Esc closes it. Each is a window of its own: put it
 anywhere, on another screen too, and open as many as you want. It stays for its track, clip or
 master, whatever is chosen in the Studio.
 

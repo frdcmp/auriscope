@@ -266,6 +266,9 @@ pub const REMOVE_TRACK: &str = "Remove the track, with its clips and markers";
 pub const PAN: &str = "Pan";
 pub const PEAK: &str = "Peak";
 pub const INSERTS: &str = "Inserts";
+pub const FIND_EFFECT: &str = "Find an effect";
+pub const NO_SUCH_EFFECT: &str = "No effect like that";
+pub const NOT_ON_MASTER: &str = "Only on a track or a clip: it needs the whole sound";
 pub const ADD_INSERT: &str = "+ Add an effect";
 pub const PEAK_HINT: &str = "The loudest since it plays; click to start again";
 

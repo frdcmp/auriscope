@@ -1,6 +1,7 @@
 //! Auriscope: the window, drawn with GPUI. The Player and the Studio.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod adding;
 mod control;
 mod floating;
 mod history;

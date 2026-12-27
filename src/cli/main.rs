@@ -930,6 +930,9 @@ fn fx(args: &Args) -> Result<()> {
     if args.has("effects") {
         for kind in effects::TABLE {
             println!("{:<12} {}", kind.key, kind.about);
+            if kind.key == "eq" {
+                println!("  each band is a [[effect.band]] with kind, hz, db, q");
+            }
             for p in kind.params {
                 println!(
                     "  {:<12} {} to {} {}  (default {})",

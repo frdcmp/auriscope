@@ -7,7 +7,7 @@ use auriscope::analysis::stats::FileStats;
 use auriscope::analysis::stft::StftParams;
 use auriscope::analysis::window::WindowKind;
 use auriscope::audio::riff::WavHeader;
-use auriscope::effects::{self, BandKind, Effect, Known, TABLE};
+use auriscope::effects::{self, BandKind, Effect, Known};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::input::Input;
@@ -20,7 +20,7 @@ use gpui_kit::{
     Styled, Window, div, px,
 };
 
-use crate::control::{Command, OVERLAPS, Panel, Part};
+use crate::control::{Command, OVERLAPS, Panel};
 use crate::model::{Player, Slide, true_peak};
 use crate::prefs::WAVE;
 use crate::rack::{Knob, knobs};
@@ -891,31 +891,13 @@ pub fn chain_name(shell: &Shell) -> Option<AnyElement> {
     Some(Input::new(&typing.input).small().into_any_element())
 }
 
-/// The effects there are, under a button.
-pub fn add_menu(suite: &Suite, under: Button, master: bool) -> AnyElement {
-    let suite = suite.clone();
-    under
-        .dropdown_menu(move |menu, _, _| {
-            let menu = menu.scrollable(true).max_h(px(420.));
-            // Some need the whole sound, and the master never has it.
-            let fits = |k: &&'static effects::Kind| !master || !Effect::new(k).whole();
-            TABLE.iter().filter(fits).fold(menu, |menu, kind| {
-                let suite = suite.clone();
-                menu.item(press::item(kind.label, true).on_click(move |_, _, cx| {
-                    let kind = kind.key.to_owned();
-                    match suite.run(Command::AddEffect { kind }, cx) {
-                        Err(e) => suite.complain(&e, cx),
-                        // By hand it is to be turned at once.
-                        Ok(()) if suite.part(cx) == Part::Studio => {
-                            let last = suite.studio.read(cx).racked().map(|r| r.1.len());
-                            suite.press(Command::ShowEffect { number: last }, cx);
-                        }
-                        Ok(()) => {}
-                    }
-                }))
-            })
-        })
-        .into_any_element()
+/// A button that asks which effect to add.
+pub fn adds(button: Button, master: bool, cx: &mut Context<Shell>) -> Button {
+    button.on_click(
+        cx.listener(move |this, e: &gpui_kit::ClickEvent, window, cx| {
+            this.ask_effect(e.position(), master, window, cx);
+        }),
+    )
 }
 
 /// The effects, one under the other, and the knobs of each.
@@ -930,7 +912,7 @@ fn effects(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         .small()
         .label(text::ADD_EFFECT)
         .dropdown_caret(true);
-    let add = add_menu(suite, add, false);
+    let add = adds(add, false, cx);
     let cards: Vec<_> = all
         .iter()
         .enumerate()

@@ -26,6 +26,7 @@ use gpui_kit::{
     Styled, Subscription, UniformListScrollHandle, WeakEntity, Window, canvas, div, px,
 };
 
+use crate::adding::{self, Adding};
 use crate::control::{Command, Part, Rgb, Whose};
 use crate::floating::{self, Floats};
 use crate::keys::{self, Does, Press};
@@ -112,6 +113,8 @@ pub struct Shell {
     /// The line the list was last scrolled to.
     pub listed: usize,
     pub typing: Option<Typing>,
+    /// An effect is being chosen.
+    pub adding: Option<Adding>,
     /// The text of a line, as it is written.
     pub wording: Option<Wording>,
     /// Of the version that is about to be kept.
@@ -254,6 +257,7 @@ impl Shell {
             list: Default::default(),
             listed: 0,
             typing: None,
+            adding: None,
             wording: None,
             note,
             band: None,
@@ -1458,6 +1462,7 @@ impl Render for Shell {
                 v.children(incoming::panel(self.studio.read(cx), &self.suite))
             })
             .children(settings::panel(self, cx))
+            .children(adding::panel(self, cx))
             .child(follower(cx.entity()))
     }
 }

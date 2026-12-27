@@ -21,7 +21,7 @@ use gpui_kit::{
 use crate::control::{Command, Said, Tool};
 use crate::floating::power;
 use crate::rack::Knob;
-use crate::side::{add_menu, chain_menu, chain_name, choice, heading};
+use crate::side::{adds, chain_menu, chain_name, choice, heading};
 use crate::studio::{Clip, Grip, Phase, RATE, Studio, pulled};
 use crate::suite::Suite;
 use crate::track::{
@@ -950,7 +950,7 @@ impl Shell {
             .map(|(i, e)| insert(suite, i + 1, e, open[i], on))
             .collect();
         let free = (effects.len() + 1..=SLOTS.max(effects.len() + 1))
-            .map(|n| slot(suite, n, n == effects.len() + 1, master));
+            .map(|n| slot(n, n == effects.len() + 1, master, cx));
         let free: Vec<_> = free.collect();
         let strip = channel.map(|t| self.channel(&t, master, colour, cx));
         let chains = chain_menu(suite, "rack-chains", any, master, cx);
@@ -1939,7 +1939,7 @@ impl Shell {
 }
 
 /// A place for an effect, still free: pressed, it asks which. The first says so.
-fn slot(suite: &Suite, number: usize, first: bool, master: bool) -> AnyElement {
+fn slot(number: usize, first: bool, master: bool, cx: &mut Context<Shell>) -> Button {
     let free = press::button(("slot", number))
         .ghost()
         .small()
@@ -1955,7 +1955,7 @@ fn slot(suite: &Suite, number: usize, first: bool, master: bool) -> AnyElement {
                 .text_color(theme::dim())
                 .when(first, |d| d.child(text::ADD_INSERT)),
         );
-    add_menu(suite, free, master)
+    adds(free, master, cx)
 }
 
 /// One effect of the list: whether it is heard, its name, and the way out.

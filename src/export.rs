@@ -111,8 +111,8 @@ pub const RATES: [u32; 6] = [16_000, 22_050, 24_000, 44_100, 48_000, 96_000];
 const CEILING: f32 = -1.0;
 
 pub const WORDS: &str = "\
-tracks=Master,A,B        the channels, each with its own files: Master is what is
-                         heard, a track is alone; tracks=all: those not muted
+tracks=Master,A,B        the channels, each with its own files: Master is the full
+                         mix, a track is alone; tracks=all: those not muted
 together=on|off          the tracks in one file, not each in its own
 range=markers            a file for each marker, of each channel
 range=project            all of it; range=FROM-TO: only these seconds

@@ -97,11 +97,45 @@ pub struct Param {
     pub unit: &'static str,
 }
 
+/// What an effect is for, in the order they are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    Level,
+    Tone,
+    Pitch,
+    Distortion,
+    Modulation,
+    Space,
+}
+
+impl Group {
+    pub const ALL: [Self; 6] = [
+        Self::Level,
+        Self::Tone,
+        Self::Pitch,
+        Self::Distortion,
+        Self::Modulation,
+        Self::Space,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Level => "Dynamics",
+            Self::Tone => "EQ",
+            Self::Pitch => "Pitch and time",
+            Self::Distortion => "Distortion",
+            Self::Modulation => "Modulation",
+            Self::Space => "Delay and reverb",
+        }
+    }
+}
+
 /// A kind of effect. The first word is its `type` in a file.
 #[derive(Debug)]
 pub struct Kind {
     pub key: &'static str,
     pub label: &'static str,
+    pub group: Group,
     pub about: &'static str,
     pub params: &'static [Param],
 }
@@ -123,31 +157,36 @@ pub static TABLE: &[Kind] = &[
     Kind {
         key: "eq",
         label: "Equaliser",
-        about: "as many bands as wanted: [[effect.band]] with kind, hz, db, q",
+        group: Group::Tone,
+        about: "Boosts or cuts frequencies, with any number of bands",
         params: &[],
     },
     Kind {
         key: "gain",
         label: "Gain",
-        about: "louder or quieter",
+        group: Group::Level,
+        about: "Turns the level up or down",
         params: &[p("db", 0.0, -60.0, 40.0, "dB")],
     },
     Kind {
         key: "normalize",
         label: "Normalise",
-        about: "as loud as it can be, up to this peak",
+        group: Group::Level,
+        about: "Brings the loudest peak to a set level",
         params: &[p("peak_db", -1.0, -40.0, 0.0, "dB")],
     },
     Kind {
         key: "gate",
         label: "Gate",
-        about: "what is quieter than this goes",
+        group: Group::Level,
+        about: "Silences what is quieter than a threshold",
         params: &[p("under_db", -45.0, -90.0, 0.0, "dB")],
     },
     Kind {
         key: "compressor",
         label: "Compressor",
-        about: "brings loud and quiet closer",
+        group: Group::Level,
+        about: "Evens out loud and quiet parts",
         params: &[
             p("over_db", -20.0, -60.0, 0.0, "dB"),
             p("ratio", 4.0, 1.0, 20.0, ""),
@@ -157,25 +196,29 @@ pub static TABLE: &[Kind] = &[
     Kind {
         key: "pitch",
         label: "Pitch",
-        about: "higher or lower, as long as before",
+        group: Group::Pitch,
+        about: "Higher or lower, same length",
         params: &[p("semitones", -4.0, -24.0, 24.0, "st")],
     },
     Kind {
         key: "speed",
         label: "Speed",
-        about: "like a tape: slower is also lower",
+        group: Group::Pitch,
+        about: "Faster or slower like a tape, pitch included",
         params: &[p("times", 0.8, 0.25, 4.0, "x")],
     },
     Kind {
         key: "stretch",
         label: "Stretch",
-        about: "longer at the same pitch",
+        group: Group::Pitch,
+        about: "Longer or shorter, same pitch",
         params: &[p("times", 1.3, 0.25, 4.0, "x")],
     },
     Kind {
         key: "double",
         label: "Double",
-        about: "a second voice under the first, at another pitch",
+        group: Group::Pitch,
+        about: "Adds a second voice at another pitch",
         params: &[
             p("semitones", -12.0, -24.0, 24.0, "st"),
             p("delay_ms", 12.0, 0.0, 200.0, "ms"),
@@ -185,13 +228,15 @@ pub static TABLE: &[Kind] = &[
     Kind {
         key: "drive",
         label: "Drive",
-        about: "warm distortion, a rough throat",
+        group: Group::Distortion,
+        about: "Warm distortion, for a rough voice",
         params: &[p("amount", 3.0, 0.1, 30.0, ""), p("wet", 1.0, 0.0, 1.0, "")],
     },
     Kind {
         key: "crush",
         label: "Bit crusher",
-        about: "an old console",
+        group: Group::Distortion,
+        about: "Low bit depth and sample rate, like an old console",
         params: &[
             p("bits", 8.0, 1.0, 16.0, "bit"),
             p("rate_hz", 11025.0, 500.0, 48000.0, "Hz"),
@@ -200,7 +245,8 @@ pub static TABLE: &[Kind] = &[
     Kind {
         key: "ring",
         label: "Ring modulator",
-        about: "a robot",
+        group: Group::Distortion,
+        about: "Metallic, robot voices",
         params: &[
             p("hz", 60.0, 1.0, 4000.0, "Hz"),
             p("wet", 1.0, 0.0, 1.0, ""),
@@ -209,13 +255,15 @@ pub static TABLE: &[Kind] = &[
     Kind {
         key: "tremolo",
         label: "Tremolo",
-        about: "the loudness shakes",
+        group: Group::Modulation,
+        about: "The volume wobbles",
         params: &[p("hz", 5.0, 0.1, 60.0, "Hz"), p("depth", 0.6, 0.0, 1.0, "")],
     },
     Kind {
         key: "vibrato",
         label: "Vibrato",
-        about: "the pitch shakes",
+        group: Group::Modulation,
+        about: "The pitch wobbles",
         params: &[
             p("hz", 5.0, 0.1, 20.0, "Hz"),
             p("depth_ms", 2.0, 0.0, 10.0, "ms"),
@@ -224,7 +272,8 @@ pub static TABLE: &[Kind] = &[
     Kind {
         key: "chorus",
         label: "Chorus",
-        about: "many at once",
+        group: Group::Modulation,
+        about: "Sounds like several voices together",
         params: &[
             p("depth_ms", 3.0, 0.0, 20.0, "ms"),
             p("hz", 0.6, 0.05, 10.0, "Hz"),
@@ -234,7 +283,8 @@ pub static TABLE: &[Kind] = &[
     Kind {
         key: "flanger",
         label: "Flanger",
-        about: "metal, turning",
+        group: Group::Modulation,
+        about: "A sweeping, metallic whoosh",
         params: &[
             p("depth_ms", 2.0, 0.0, 10.0, "ms"),
             p("hz", 0.25, 0.05, 10.0, "Hz"),
@@ -245,7 +295,8 @@ pub static TABLE: &[Kind] = &[
     Kind {
         key: "delay",
         label: "Delay / echo",
-        about: "it comes back, each time weaker",
+        group: Group::Space,
+        about: "Repeats that fade away",
         params: &[
             p("time_ms", 300.0, 1.0, 3000.0, "ms"),
             p("feedback", 0.4, 0.0, 0.95, ""),
@@ -256,7 +307,8 @@ pub static TABLE: &[Kind] = &[
     Kind {
         key: "reverb",
         label: "Reverb",
-        about: "a room, a hall, a cave",
+        group: Group::Space,
+        about: "The sound of a space: room, hall, cave",
         params: &[
             p("size", 0.5, 0.0, 1.0, ""),
             p("tail_secs", 1.2, 0.1, 15.0, "s"),
@@ -268,7 +320,8 @@ pub static TABLE: &[Kind] = &[
     Kind {
         key: "reverse",
         label: "Reverse",
-        about: "from the end to the beginning",
+        group: Group::Pitch,
+        about: "Plays it backwards",
         params: &[],
     },
 ];
