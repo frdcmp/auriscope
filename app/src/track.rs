@@ -26,13 +26,13 @@ const REFERS: (f32, f32, f32) = (0.28, 40.0, 72.0);
 /// How low a track with its references may be, and one with its markers.
 const REFERRED: f32 = 128.0;
 const FLAGGED: f32 = 60.0;
-/// Of a clip, over its sound.
+/// Of a clip, over its sound: it is taken by it.
 const NAME: f32 = 20.0;
 /// Between a lane's edge and its clips.
 const AIR: f32 = 3.0;
 /// How tall a lane may be.
 const LANE: (f32, f32) = (92.0, 240.0);
-/// From the top of the sound to the dots of the fades.
+/// From under the name to the dots of the fades.
 const DOTS: f32 = 8.0;
 /// Of a file that does not say how long it is.
 const UNSAID: f32 = 140.0;
@@ -460,7 +460,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
             from,
             to,
             name: sheet.shown(),
-            rate: (own != project.sample_rate).then(|| text::brought(own, project.sample_rate)),
+            rate: (own != project.sample_rate).then(|| text::own_rate(own)),
             colour: colour(Some(track)),
             current,
             quiet: sheet.mute || if alone { !track.solo } else { track.mute },
@@ -767,36 +767,14 @@ fn waiting(
 fn clip(m: &Mark, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
     let faint = if m.quiet { 0.35 } else { 1.0 };
     let colour = m.colour.opacity(faint);
-    let (top, tall) = (y + NAME, h - NAME);
-    let (mid, half) = (top + tall / 2.0, (tall / 2.0 - 4.0).max(tall / 3.0));
+    let (mid, half) = (y + h / 2.0, (h / 2.0 - 4.0).max(h / 3.0));
     let all = bar(m.from, m.to, lane, y, h);
     window.paint_quad(fill(all, theme::card()).corner_radii(px(5.0)));
-    let head = bar(m.from, m.to, lane, y, NAME);
-    let back = match m.current {
-        true => colour,
-        false => colour.opacity(0.32 * faint),
-    };
-    window.paint_quad(fill(head, back).corner_radii(px(5.0)));
-    let ink = match m.current {
-        true => theme::on_accent(),
-        false => theme::ink().opacity(faint),
-    };
-    // At the right end, when there is room for both.
-    let mut names = head;
-    if let Some(rate) = &m.rate {
-        let (l, _, wide, _) = flat(head);
-        let long = rate.chars().count() as f32 * LETTER + 14.0;
-        if wide > long + 30.0 {
-            let at = rect(l + wide - long, y, long, NAME);
-            name_tag(rate, ink.opacity(0.75), at, window, cx);
-            names = rect(l, y, wide - long, NAME);
-        }
-    }
-    name_tag(&m.name, ink, names, window, cx);
     for p in &m.pieces {
         let shade = if p.chosen { 0.16 } else { 0.09 };
-        let area = bar(p.from, p.to, lane, top, tall);
-        window.paint_quad(fill(area, m.colour.opacity(shade * faint)));
+        let area = bar(p.from, p.to, lane, y, h);
+        let back = fill(area, m.colour.opacity(shade * faint));
+        window.paint_quad(back.corner_radii(px(5.0)));
         for (i, (min, max, rms)) in p.bins.iter().enumerate() {
             let at = p.at + i as f32;
             let (up, down) = (max.min(1.0) * half, min.max(-1.0) * half);
@@ -809,10 +787,24 @@ fn clip(m: &Mark, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx:
             }
         }
     }
+    // Over the sound: its name and, at the right when there is room, its own rate.
+    let ink = theme::ink().opacity(faint);
+    let head = bar(m.from, m.to, lane, y, NAME);
+    let mut names = head;
+    if let Some(rate) = &m.rate {
+        let (l, _, wide, _) = flat(head);
+        let long = rate.chars().count() as f32 * LETTER + 14.0;
+        if wide > long + 30.0 {
+            let at = rect(l + wide - long, y, long, NAME);
+            name_tag(rate, ink.opacity(0.6 * faint), at, window, cx);
+            names = rect(l, y, wide - long, NAME);
+        }
+    }
+    name_tag(&m.name, ink, names, window, cx);
     if m.current {
         let edge = gpui_kit::outline(all, theme::ink(), gpui_kit::BorderStyle::Solid);
         window.paint_quad(edge.corner_radii(px(5.0)));
-        handles(m, lane, (top, tall), window);
+        handles(m, lane, (y, h), window);
     }
 }
 
@@ -840,11 +832,11 @@ fn handles(m: &Mark, (x, w): (f32, f32), (top, tall): (f32, f32), window: &mut W
             }
             let mut path = PathBuilder::stroke(px(1.5));
             path.move_to(point(px(low.clamp(x, x + w)), px(top + tall)));
-            path.line_to(point(px(high), px(top + DOTS)));
+            path.line_to(point(px(high), px(top + NAME + DOTS)));
             if let Ok(path) = path.build() {
                 window.paint_path(path, theme::warn());
             }
-            let dot = rect(high - 5.0, top + DOTS - 5.0, 10.0, 10.0);
+            let dot = rect(high - 5.0, top + NAME + DOTS - 5.0, 10.0, 10.0);
             window.paint_quad(fill(dot, theme::warn()).corner_radii(px(5.0)));
         }
     }
@@ -868,14 +860,11 @@ fn landed(l: &Landed, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window,
 /// What has no recording on the track yet: room for it, or it growing.
 fn live(l: &Live, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
     let (x, _) = lane;
-    let (top, tall) = (y + NAME, h - NAME);
-    let (mid, half) = (top + tall / 2.0, (tall / 2.0 - 4.0).max(tall / 3.0));
+    let (mid, half) = (y + h / 2.0, (h / 2.0 - 4.0).max(h / 3.0));
     let head = bar(l.from, l.to, lane, y, NAME);
     if l.recording {
-        window.paint_quad(fill(head, theme::red()).corner_radii(px(5.0)));
-        let area = bar(l.from, l.to, lane, top, tall);
-        window.paint_quad(fill(area, theme::red().opacity(0.10)));
-        name_tag(&l.name, theme::ink(), head, window, cx);
+        let area = bar(l.from, l.to, lane, y, h);
+        window.paint_quad(fill(area, theme::red().opacity(0.14)).corner_radii(px(5.0)));
         for (i, (min, max)) in l.bins.iter().enumerate() {
             let at = l.from + i as f32;
             if at < x {
@@ -887,6 +876,7 @@ fn live(l: &Live, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx:
             let body = rect(at, mid - up * 0.4, 1.0, (up - down) * 0.4);
             window.paint_quad(fill(body, theme::red_soft()));
         }
+        name_tag(&l.name, theme::ink(), head, window, cx);
     } else {
         let all = bar(l.from, l.to, lane, y, h);
         let edge = gpui_kit::outline(all, theme::dim(), gpui_kit::BorderStyle::Dashed);

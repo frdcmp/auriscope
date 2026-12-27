@@ -320,8 +320,8 @@ pub fn khz(hz: u32) -> String {
 }
 
 /// Of a clip that is not at the project's rate.
-pub fn brought(from: u32, to: u32) -> String {
-    format!("{} → {}", f64::from(from) / 1000.0, khz(to))
+pub fn own_rate(hz: u32) -> String {
+    format!("{}k", f64::from(hz) / 1000.0)
 }
 
 pub fn project_rate(hz: u32) -> String {

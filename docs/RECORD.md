@@ -113,7 +113,7 @@ goes back to it.
 made from a sound has the sound's. Change it at any time, at the top of the window or with `ctl
 sample_rate 44100`. Nothing in `data/raw/` is converted: every file stays at the rate it was made
 at (a recording, at the microphone's) and is brought to the project's in memory, always from
-the original. A clip whose own rate is another says so: `44.1 → 48 kHz`.
+the original. A clip whose own rate is another says which: `44.1k`.
 
 Paths in the `.auri` file start from the folder. It is TOML, and **you can write it**: with
 the window open too, which follows at once, and Undo goes back to how it was. A mistake is
