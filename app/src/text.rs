@@ -244,9 +244,6 @@ pub const TRACK: &str = "Track";
 pub const TRACKS: &str = "Tracks";
 pub const CLIP: &str = "Clip";
 pub const REMOVE_TRACK: &str = "Remove the track and its clips";
-pub const MUTE_TRACK: &str = "Mute";
-pub const SOLO: &str = "Solo: only this one is heard";
-pub const TRACK_EFFECTS: &str = "Its effects, on or off";
 pub const CHANNEL: &str = "Channel";
 pub const PAN: &str = "Pan";
 pub const ON: &str = "On";
@@ -379,7 +376,6 @@ pub fn refers(secs: f64) -> String {
     format!("reference {secs:.1} s")
 }
 pub const REFERENCE: &str = "Reference";
-pub const HEAR_REFERENCES: &str = "Hear the references of this track with the rest";
 pub const SHOW_REFERENCES: &str = "Show what its lines are to sound like, or fold it away";
 pub const MONO: &str = "Mono: it records one channel. Press for stereo";
 pub const STEREO: &str = "Stereo: it records two channels. Press for mono";

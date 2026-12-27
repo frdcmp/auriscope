@@ -8,7 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, CursorStyle, Entity, Focusable as _, FontWeight,
@@ -201,9 +201,51 @@ pub fn start_or_stop(recording: bool) -> Command {
     }
 }
 
+/// M, S, FX: on, it has its colour, and the pointer over it only makes that a
+/// little brighter or fainter.
+fn switch(
+    suite: &Suite,
+    id: (&'static str, usize),
+    label: &'static str,
+    on: bool,
+    colour: gpui_kit::Hsla,
+    command: Command,
+) -> impl IntoElement + use<> {
+    let suite = suite.clone();
+    div()
+        .id(id)
+        .h(px(18.))
+        .min_w(px(18.))
+        .px_1()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .text_size(px(12.))
+        .cursor_pointer()
+        .map(|d| match on {
+            true => d
+                .bg(colour)
+                .text_color(theme::on_accent())
+                .hover(|d| d.bg(colour.opacity(0.85))),
+            false => d
+                .bg(theme::ink().opacity(0.07))
+                .text_color(theme::ink())
+                .hover(|d| d.bg(theme::ink().opacity(0.16))),
+        })
+        .child(label)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            suite.press(command.clone(), cx);
+        })
+}
+
 pub fn lit(b: Button, on: bool) -> Button {
     if on {
-        b.bg(theme::accent().opacity(0.16))
+        // Selected, the pointer over it does not take its colour away.
+        b.selected(true)
+            .bg(theme::accent().opacity(0.16))
             .text_color(theme::accent())
     } else {
         b
@@ -1004,21 +1046,14 @@ impl Shell {
     /// Mute, solo and effects of a track, and its volume.
     fn switches(&self, of: usize, t: &Track) -> impl IntoElement + use<> {
         let track = || Some(t.name.clone());
-        let small = |id: &str, label: &'static str, tip, on: bool, colour, command: Command| {
-            let suite = self.suite.clone();
-            Button::new(SharedString::from(format!("{id}-{of}")))
-                .xsmall()
-                .label(label)
-                .tooltip(tip)
-                .when(on, |b| b.bg(colour).text_color(theme::on_accent()))
-                .on_click(move |_, _, cx| suite.press(command.clone(), cx))
+        let small = |id, label, on, colour, command| {
+            switch(&self.suite, (id, of), label, on, colour, command)
         };
         h_flex()
             .gap_1()
             .child(small(
                 "mute",
                 "M",
-                keys::tip(text::MUTE_TRACK, "mute_track"),
                 t.mute,
                 theme::warn(),
                 Command::MuteTrack {
@@ -1029,7 +1064,6 @@ impl Shell {
             .child(small(
                 "solo",
                 "S",
-                keys::tip(text::SOLO, "solo_track"),
                 t.solo,
                 theme::good(),
                 Command::Solo {
@@ -1040,7 +1074,6 @@ impl Shell {
             .child(small(
                 "fx",
                 "FX",
-                keys::tip(text::TRACK_EFFECTS, "track_effects"),
                 t.effects_on && !t.effects.is_empty(),
                 theme::accent(),
                 Command::TrackEffects {
@@ -1155,8 +1188,6 @@ impl Shell {
                     on: !on,
                     track: track.clone(),
                 };
-                let suite = self.suite.clone();
-                let tip = keys::tip(text::HEAR_REFERENCES, "hear_references");
                 v.child(
                     h_flex()
                         .absolute()
@@ -1165,14 +1196,14 @@ impl Shell {
                         .top(px(from))
                         .h(px(tall))
                         .gap_1()
-                        .child(
-                            Button::new(("hear-references", i))
-                                .xsmall()
-                                .label("M")
-                                .tooltip(tip)
-                                .when(!on, |b| b.bg(theme::warn()).text_color(theme::on_accent()))
-                                .on_click(move |_, _, cx| suite.press(hear.clone(), cx)),
-                        )
+                        .child(switch(
+                            &self.suite,
+                            ("hear-references", i),
+                            "M",
+                            !on,
+                            theme::warn(),
+                            hear,
+                        ))
                         .child(
                             div()
                                 .text_size(px(12.))
