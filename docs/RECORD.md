@@ -197,7 +197,8 @@ test. Everything is saved as it is done.
 
 `auriscope ctl` gives the open window any of these as a command, and answers with its state
 as JSON. `auriscope ctl --help` has all of them. On Windows write `auriscope-cli ctl`, which can
-answer in a terminal.
+answer in a terminal; in PowerShell put quotes around what has commas in it:
+`"tracks=Master,ORC"`.
 
 ```bash
 auriscope ctl open LINES.xlsx
