@@ -669,9 +669,13 @@ impl Project {
         most.map(|m| m.0)
     }
 
-    /// The marker at a time; of two, the one that begins later.
-    pub fn marker_at(&self, t: f64) -> Option<usize> {
-        let on = |i: &usize| (self.markers[*i].start..=self.markers[*i].end).contains(&t);
+    /// The marker at a time, of those that are `wanted`; of two, the one that
+    /// begins later.
+    pub fn marker_at(&self, t: f64, wanted: impl Fn(&Marker) -> bool) -> Option<usize> {
+        let on = |i: &usize| {
+            let m = &self.markers[*i];
+            (m.start..=m.end).contains(&t) && wanted(m)
+        };
         let there = (0..self.markers.len()).filter(on);
         there.max_by(|a, b| self.markers[*a].start.total_cmp(&self.markers[*b].start))
     }

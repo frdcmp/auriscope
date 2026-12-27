@@ -1018,14 +1018,22 @@ impl Studio {
         self.arrange();
     }
 
-    /// The playhead; what is playing goes on from there.
+    /// The marker at a time, when it is of the chosen track: one goes to a time
+    /// and not to another track.
+    fn marker_here(&self, t: f64) -> Option<usize> {
+        let p = self.project()?;
+        let track = |m: &Marker| p.track(&m.track).unwrap_or(0) == self.track;
+        p.marker_at(t, track)
+    }
+
+    /// The playhead; what is playing goes on from there. The track stays.
     pub fn seek(&mut self, t: f64) {
         let t = t.clamp(0.0, self.total);
         self.head = t;
         let under = self.under(t, self.track);
         if let Some((of, piece)) = under.map(|c| (c.of, c.edit.piece_at(c.within(t)))) {
             self.choose(of, piece.unwrap_or(0));
-        } else if let Some(m) = self.project().and_then(|p| p.marker_at(t)) {
+        } else if let Some(m) = self.marker_here(t) {
             self.choose_marker(m);
         } else {
             (self.mark, self.cur) = (None, None);
@@ -2663,6 +2671,20 @@ mod tests {
         let half = (b - a) / 2.0;
         assert!((at[0] - 10.0).abs() < 1e-6 && (at[1] - 10.0 - half).abs() < 1e-3);
         assert!((s.head - 10.0 - 2.0 * half).abs() < 1e-3);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_playhead_does_not_change_track() {
+        let (dir, mut s) = studio("lanes", "File,Text\nORC/a,One\nELF/b,Two\n");
+        let of = |s: &Studio, m: usize| s.project().unwrap().markers[m].start + 0.1;
+        let (orc, elf) = (of(&s, 0), of(&s, 1));
+        assert_eq!((s.track, s.mark), (0, Some(0)));
+        s.track = 1;
+        s.seek(orc);
+        assert_eq!((s.track, s.mark), (1, None));
+        s.seek(elf);
+        assert_eq!((s.track, s.mark), (1, Some(1)));
         std::fs::remove_dir_all(&dir).ok();
     }
 
