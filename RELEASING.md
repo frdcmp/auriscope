@@ -14,33 +14,31 @@ in-app "new version available" notice — keys off one thing: an annotated
   match the version being tagged.
 - `packaging/arch/auriscope/PKGBUILD`: `pkgver=X.Y.Z`, `pkgrel=1`.
 
-Check it all still builds the way each package builds it:
-
-```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-cargo check --no-default-features --features portal   # portal file dialog
-cargo check --no-default-features --features gtk      # AUR
-```
-
 Commit: `git commit -am "Release vX.Y.Z"`.
 
-## 2. Tag and push
+## 2. Build, try, publish
 
 ```bash
-git tag -a vX.Y.Z -m "Auriscope X.Y.Z"
-git push origin main vX.Y.Z
+./release.sh            # build and try, publish nothing
+./release.sh publish    # the same, then tag, push and make the GitHub release
 ```
 
-The tag push triggers `.github/workflows/release.yml`, which builds the Linux
-tarball and the Windows zip, writes their `.sha256` files, and attaches all
-four to a GitHub release with generated notes. Watch it:
+Nothing is compiled on GitHub, which only hosts the files. `release.sh` does it on
+this computer, from a clean copy of the last commit, in a container
+(`packaging/release/Dockerfile`):
 
-```bash
-gh run watch
-gh release view vX.Y.Z
-```
+- **checks:** format, clippy for Linux and Windows, the tests, and the two builds
+  without default features that distributions use;
+- **Linux:** built on Ubuntu 22.04, so that it runs on glibc 2.35 and newer;
+- **Windows:** cross-compiled with MinGW, and refused if it needs a library that
+  Windows does not have;
+- **tried:** both archives are unpacked and run, the Windows one with Wine: the
+  version, making a project, opening it. The window itself is not tried.
+
+`publish` tags only what was built and tried, and the release appears with all four
+files at once. If it stops halfway, the same command goes on from there. It needs
+Docker, Wine and `gh`, signed in. The logs and what it keeps between builds are in
+`target/release-build`.
 
 Edit the release notes on GitHub if the generated list needs a human summary.
 Leave the release published, not a draft or pre-release: the in-app update
@@ -73,9 +71,8 @@ handles it too, is the planned next step — see the roadmap in the README.
 [ ] Cargo.toml version, Cargo.lock rebuilt
 [ ] metainfo <release> entry
 [ ] PKGBUILD pkgver / pkgrel
-[ ] fmt, clippy, test, both --no-default-features checks
-[ ] commit, annotated tag, push main + tag
-[ ] release.yml green, four assets on the release, not draft
+[ ] commit
+[ ] ./release.sh publish
 [ ] AUR: updpkgsums, .SRCINFO, push
 ```
 

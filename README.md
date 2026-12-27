@@ -344,7 +344,7 @@ What is left to do.
 | 🧠 | **Large files.** The streaming fallback above the PCM cache cap is not implemented, so every file is decoded fully into RAM. |
 | 🎮 | **Spectrogram on the GPU.** It uploads as a texture, but the log-frequency mapping and resampling still happen on the CPU into a viewport-sized image. A shader is the intended end state. |
 | 🧵 | **Live spectrum thread.** The realtime FFT runs on the UI thread. One 4096-point real FFT per frame has not been a problem, and it moves off if it ever becomes one. |
-| 🪟 | **Windows.** It compiles there in CI, but nobody has heard it. It also still wants an icon resource on the `.exe`, file associations for audio files, and a winget manifest. |
+| 🪟 | **Windows.** It is cross-compiled and tried with Wine; it needs more hours on real computers. It also still wants an icon resource on the `.exe`, file associations for audio files, and a winget manifest. |
 | 📦 | **Distribution.** The AUR package is written but not published. |
 | 🔖 | **A/B markers.** Drop two marks and jump between them. |
 
@@ -434,7 +434,7 @@ AURISCOPE_THREADS=1 cargo run --release --example bench_spec -- file.wav
 
 ## 📦 Packaging
 
-Everything a distribution needs is in the repo: the desktop entry and AppStream metainfo in `assets/`, the recipes under `packaging/`. They all build from a version tag, so **tag first** (`git tag v0.1.0 && git push --tags`), and the release workflow then attaches the Linux and Windows archives. The full step-by-step is in [RELEASING.md](RELEASING.md).
+Everything a distribution needs is in the repo: the desktop entry and AppStream metainfo in `assets/`, the recipes under `packaging/`. They all build from a version tag. `./release.sh publish` makes it, together with the Linux and Windows archives, on your own computer. The full step-by-step is in [RELEASING.md](RELEASING.md).
 
 <details>
 <summary><b>Update check, Arch and Windows specifics</b></summary>
@@ -443,7 +443,7 @@ Everything a distribution needs is in the repo: the desktop entry and AppStream 
 
 **Arch.** `packaging/arch/auriscope/PKGBUILD` builds the tagged release. `packaging/arch/auriscope-git/PKGBUILD` builds `main` and needs no release and no AUR account. To publish: `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, then push to `ssh://aur@aur.archlinux.org/auriscope.git`.
 
-**Windows.** `#![windows_subsystem = "windows"]` hides the console, and the workflow ships a zip. The window and taskbar icon are set at runtime. Still missing: an icon resource on the `.exe`, file associations for audio files, and a winget manifest.
+**Windows.** `#![windows_subsystem = "windows"]` hides the console, and `release.sh` makes a zip. The window and taskbar icon are set at runtime. Still missing: an icon resource on the `.exe`, file associations for audio files, and a winget manifest.
 
 </details>
 
