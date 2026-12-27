@@ -45,7 +45,7 @@ const COLUMNS: [(&str, bool, &str); 6] = [
     (
         "Reference",
         false,
-        "An audio file to imitate: it is seen and heard with its line. Its path starts from the folder of this spreadsheet: references/halt.wav",
+        "An audio file to imitate: it is seen and heard with its line. Its path starts from the folder of this spreadsheet, or is a whole one: voices/halt.wav. It is copied into the project",
     ),
     (
         "Min seconds",
@@ -85,7 +85,8 @@ pub struct Line {
     pub text: String,
     /// How: the mood, the situation.
     pub direction: String,
-    /// A sound to hear before recording, from the spreadsheet's folder.
+    /// A sound to hear before recording: a whole path, or one from the
+    /// spreadsheet's folder.
     pub reference: Option<PathBuf>,
     /// How long it should last, silence around it not counted.
     pub min_secs: Option<f64>,

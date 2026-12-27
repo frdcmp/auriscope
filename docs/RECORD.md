@@ -37,7 +37,7 @@ are left alone, so notes for yourself can stay in it.
 | `File` | the file's name; a `/` makes a folder: `ORC/Fight_1.wav`. Letters, digits, `_ - .`. Its ending chooses the format: `.wav` (also without an ending), `.mp3`, `.flac`, `.ogg` |
 | `Text` | what is said. A sound goes between stars: `*a long, tired growl*` |
 | `Direction` | how it is acted: the mood and the situation, one short sentence |
-| `Reference` | an audio file to imitate; its path starts from the spreadsheet's folder |
+| `Reference` | an audio file to imitate: a whole path, or one from the spreadsheet's folder. It is copied into the project, and many lines can have the same |
 | `Min seconds`, `Max seconds` | how long it should be: a note for whoever records |
 
 `script check` answers with every line, its row and `about_secs`, how long the text takes to
@@ -50,7 +50,9 @@ with the same name beside it, made the first time:
 - each line is a marker, on the track named as its folder: `ORC/Fight_1.wav` is recorded on
   the track *ORC*. Move it to another track and it stays there. Each track starts from the
   left by itself, so the lines of two characters are at the same time: solo one to hear it alone;
-- a reference goes with its line. It is seen under the clips of the track, where the line is,
+- a reference goes with its line. It is copied into the project's `references` folder, once
+  however many lines have it, and the project no longer needs the first one. When that is
+  changed, the new one is taken the next time the script is read. It is seen under the clips of the track, where the line is,
   and **Shift+R** plays it (`ctl play_clip Reference/ORC/Fight_1`). It is muted at first: the
   **M** beside it (`ctl hear_references on [TRACK]`) lets it be heard with the rest, and then
   it is in the mix that is exported too. The track's effects and volume don't touch it. The
@@ -70,6 +72,7 @@ recorded for it. A save with a mistake in it is said in the window, and nothing 
 Orc voices/
   Orc voices.auri     tracks, effects, clips and how they are cut, markers
   audio/              the recordings as they came from the microphone, 24 bit; never changed
+  references/         what the lines are to sound like, copied from where the script says
   export/             what was exported, unless another folder was asked for
 ```
 

@@ -5,6 +5,8 @@
 //! Orc voices/
 //!   Orc voices.auri     tracks, effects, clips and how they are cut, markers
 //!   audio/              the recordings, as they came, never changed
+//!   references/         what the lines are to sound like, copied from where the
+//!                       spreadsheet says
 //!   export/             what was exported, unless another folder was asked for
 //! ```
 //!
@@ -17,6 +19,7 @@
 //! to sound like goes with it. The spreadsheet says nothing of how anything
 //! sounds.
 
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -33,6 +36,7 @@ use crate::take::check_id;
 
 pub const EXTENSION: &str = "auri";
 pub const AUDIO: &str = "audio";
+const REFERENCES: &str = "references";
 /// Of the file. A project with another number is not opened.
 const FORMAT: u32 = 3;
 /// Between one clip and the next, when they are put one after the other.
@@ -1103,15 +1107,10 @@ impl Project {
                 let there = old.iter().filter(|o| same(&o.track, &m.track));
                 let ends = there.map(|m| m.end + GAP);
                 m.start = ends.fold(self.next_place(&m.track), f64::max);
-                m.end = m.start + w.secs.unwrap_or_else(|| m.expected());
+                let long = w.reference.as_ref().map(|r| r.secs);
+                m.end = m.start + long.unwrap_or_else(|| m.expected());
             }
-            m.reference = match (&line.reference, w.secs) {
-                (Some(file), Some(secs)) => Some(Reference {
-                    file: file.clone(),
-                    secs,
-                }),
-                _ => None,
-            };
+            m.reference.clone_from(&w.reference);
             self.markers.push(m);
         }
         for mut m in old {
@@ -1299,26 +1298,88 @@ struct Script {
     lines: Vec<Wanted>,
 }
 
-/// A line of the script, and how long its reference is.
+/// A line of the script, and its reference as the project has it.
 struct Wanted {
     line: Line,
-    secs: Option<f64>,
+    reference: Option<Reference>,
 }
 
-/// Its lines, with how long each may be. `script` is where the spreadsheet is,
-/// from the project's folder, and so are the references then.
-fn lines_of(folder: &Path, script: &Path) -> Result<Vec<Wanted>> {
+/// The lines of a spreadsheet, that `script` says where it is from the project's
+/// folder. Their references are copied into the project, once each.
+fn lines_of(folder: &Path, script: &Path, project: &Project) -> Result<Vec<Wanted>> {
     let read = sheet::read(&folder.join(script))?;
     read.sound()?;
-    let beside = script.parent().unwrap_or(Path::new(""));
-    let one = |mut line: Line| {
-        line.reference = line.reference.map(|r| beside.join(r));
-        let there = line.reference.as_ref().map(|r| folder.join(r));
-        let audio = there.as_ref().and_then(|r| decode_file(r, &|_| {}).ok());
-        let secs = audio.map(|a| a.info.duration_secs());
-        Wanted { line, secs }
+    let beside = folder.join(script.parent().unwrap_or(Path::new("")));
+    let mut brought = HashMap::new();
+    let mut all = Vec::new();
+    for line in read.lines {
+        let reference = match line.reference.as_ref().map(|r| beside.join(r)) {
+            None => None,
+            // Not there any more: the project has its own.
+            Some(from) if !from.is_file() => {
+                let had = project
+                    .markers
+                    .iter()
+                    .find(|m| m.script == script && same(id(&m.line), id(&line.file)));
+                let had = had.and_then(|m| m.reference.clone());
+                had.filter(|r| copy_of(&r.file, &from) && folder.join(&r.file).is_file())
+            }
+            Some(from) => match brought.get(&from) {
+                Some(known) => Option::clone(known),
+                None => {
+                    let new = bring(folder, &from)?;
+                    brought.insert(from, new.clone());
+                    new
+                }
+            },
+        };
+        all.push(Wanted { line, reference });
+    }
+    Ok(all)
+}
+
+/// Copies a reference into the project, unless the same sound is there. Another
+/// by that name stays as it is: an earlier project may want it back. None: it
+/// is no sound.
+fn bring(folder: &Path, from: &Path) -> Result<Option<Reference>> {
+    let Ok(audio) = decode_file(from, &|_| {}) else {
+        return Ok(None);
     };
-    Ok(read.lines.into_iter().map(one).collect())
+    let sound = std::fs::read(from).with_context(|| format!("read {}", from.display()))?;
+    let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+    let (stem, ending) = (part(from.file_stem()), part(from.extension()));
+    let names = std::iter::once(stem.clone()).chain((2..).map(|n| format!("{stem}_{n}")));
+    let mut files = names.map(|n| PathBuf::from(format!("{REFERENCES}/{n}.{ending}")));
+    let long = sound.len() as u64;
+    let is_it = |to: &Path| {
+        std::fs::metadata(to).is_ok_and(|m| m.len() == long)
+            && std::fs::read(to).is_ok_and(|there| there == sound)
+    };
+    let fits = |f: &PathBuf| !folder.join(f).exists() || is_it(&folder.join(f));
+    let file = files.find(fits).context("no free name for the reference")?;
+    let to = folder.join(&file);
+    if !to.exists() {
+        std::fs::create_dir_all(folder.join(REFERENCES))
+            .and_then(|()| std::fs::write(&to, &sound))
+            .with_context(|| format!("write {}", to.display()))?;
+    }
+    let secs = audio.info.duration_secs();
+    Ok(Some(Reference { file, secs }))
+}
+
+/// Whether a file of the project's was copied from there, by its name.
+fn copy_of(file: &Path, from: &Path) -> bool {
+    let stem = |p: &Path| {
+        p.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    let (own, first) = (stem(file), stem(from));
+    let more = own
+        .strip_prefix(&first)
+        .map(|n| n.strip_prefix('_').unwrap_or(n));
+    file.starts_with(REFERENCES) && more.is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
 }
 
 impl Session {
@@ -1343,7 +1404,7 @@ impl Session {
             if !sheet.is_file() {
                 bail!("the script is not there any more: {}", sheet.display());
             }
-            let lines = lines_of(new.folder(), &path)?;
+            let lines = lines_of(new.folder(), &path, &new.project)?;
             new.scripts.push(Script { path, lines });
         }
         new.settle();
@@ -1398,7 +1459,7 @@ impl Session {
         if self.project.scripts.contains(&path) {
             bail!("the project has that script already");
         }
-        let lines = lines_of(self.folder(), &path)?;
+        let lines = lines_of(self.folder(), &path, &self.project)?;
         let many = lines.len();
         self.scripts.retain(|s| s.path != path);
         self.project.scripts.push(path.clone());
@@ -1800,6 +1861,44 @@ track = 'Orc'
         let text = std::fs::read_to_string(&s.file).unwrap();
         std::fs::write(&s.file, text + "\n# mine\n").unwrap();
         assert!(s.save().unwrap_err().is::<Changed>());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_references_are_copied_into_the_project() {
+        let dir = dir("references");
+        let wav = |name: &str, secs: usize| {
+            let to = dir.join(name);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            write_wav_i16(&to, RATE, &[voice().repeat(secs)]).unwrap();
+            to
+        };
+        let (one, _) = (wav("en/halt.wav", 1), wav("it/halt.wav", 2));
+        let csv = dir.join("lines.csv");
+        let text = format!(
+            "File,Text,Reference\nIT/a,Uno,en/halt.wav\nFR/a,Un,{}\nDE/a,Eins,it/halt.wav\n",
+            one.display()
+        );
+        std::fs::write(&csv, text).unwrap();
+        let open = || {
+            let mut s = Session::open(&csv).unwrap();
+            s.save().unwrap();
+            let all = s.project.markers.iter().map(|m| m.reference.clone());
+            let all = all.map(|r| r.map(|r| r.file.to_string_lossy().into_owned()));
+            all.map(Option::unwrap_or_default).collect::<Vec<_>>()
+        };
+        let own = ["halt.wav", "halt.wav", "halt_2.wav"].map(|n| format!("{REFERENCES}/{n}"));
+        assert_eq!(open(), own, "once each, wherever the path starts from");
+        assert_eq!(open(), own);
+        let there = || std::fs::read_dir(dir.join("lines/references")).unwrap();
+        assert_eq!(there().count(), 2);
+        // Another sound in its place is another file; gone, the project has it.
+        wav("en/halt.wav", 3);
+        let new = open();
+        assert_eq!(new[0], format!("{REFERENCES}/halt_3.wav"));
+        std::fs::remove_dir_all(dir.join("en")).unwrap();
+        std::fs::remove_dir_all(dir.join("it")).unwrap();
+        assert_eq!(open(), new);
         std::fs::remove_dir_all(&dir).ok();
     }
 
