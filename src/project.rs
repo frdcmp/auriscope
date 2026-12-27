@@ -1459,7 +1459,7 @@ impl Session {
 
     /// `Guard_0032`: the name of the track, and a number never used, whatever the
     /// project remembers.
-    fn recording_name(&self, track: &str) -> String {
+    pub fn recording_name(&self, track: &str) -> String {
         let (p, base) = (&self.project, plain(track));
         let free = |n: &String| {
             let file = format!("{AUDIO}/{n}.wav");

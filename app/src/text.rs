@@ -223,7 +223,6 @@ pub const NEW_PROJECT: &str = "New project";
 pub const NEW_PROJECT_NAME: &str = "Project";
 pub const PROJECT_CHANGED: &str =
     "The project was changed outside: this is what it says now. Undo goes back";
-pub const NEW_CLIP: &str = "New recording";
 pub const NO_CLIP: &str = "No clip is chosen";
 pub const NOT_MASTER: &str = "the master can't do this: name a track";
 pub const NO_UNDO: &str = "nothing to undo";

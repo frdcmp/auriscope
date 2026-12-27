@@ -440,10 +440,9 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     let (top, under): (Vec<_>, Vec<_>) = there.partition(|c| Some(c.of) == s.cur);
     let marks = under.into_iter().chain(top).filter_map(mark).collect();
     let live = s.room.map(|r| {
-        let sheet = r.marker.and_then(|i| project.markers.get(i));
-        let long = match s.phase {
-            Phase::Recording { .. } => s.live_secs(),
-            _ => r.long,
+        let (name, long) = match &s.phase {
+            Phase::Recording { name, .. } => (name.clone(), s.live_secs()),
+            _ => (String::new(), r.long),
         };
         let (from, to) = (place(r.at), place(r.at + long));
         let columns = (to.min(x + w) - from).max(0.0) as usize;
@@ -462,10 +461,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
             to,
             bins: bins.collect(),
             recording,
-            name: match sheet {
-                Some(m) => short(m).to_owned(),
-                None => text::NEW_CLIP.into(),
-            },
+            name,
         }
     });
     let landing = s.landing.as_ref().map_or(Vec::new(), |l| {

@@ -121,6 +121,8 @@ pub enum Phase {
     Idle,
     Recording {
         since: Instant,
+        /// What the recording will be called.
+        name: String,
         /// The other tracks are playing: where the first sample would be on
         /// the timeline, as it was reckoned each time.
         along: Option<Vec<f64>>,
@@ -1493,8 +1495,12 @@ impl Studio {
         self.buffer.clear();
         self.live.clear();
         self.rest.clear();
+        let track = self.room.and_then(|r| self.project()?.tracks.get(r.lane));
+        let session = self.session.as_ref();
+        let name = track.and_then(|t| Some(session?.recording_name(&t.name)));
         self.phase = Phase::Recording {
             since: Instant::now(),
+            name: name.unwrap_or_default(),
             along: along.then(Vec::new),
         };
         self.arrange();
