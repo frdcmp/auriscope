@@ -6,8 +6,8 @@ in-app "new version available" notice — keys off one thing: an annotated
 
 ## 1. Bump the version
 
-- `Cargo.toml`: `version = "X.Y.Z"`. Then `cargo build` so `Cargo.lock`
-  picks up the new version of the `auriscope` package itself.
+- `Cargo.toml` and `app/Cargo.toml`: `version = "X.Y.Z"`, the same in both. Then
+  `cargo build` so `Cargo.lock` picks it up.
 - `assets/io.github.frdcmp.Auriscope.metainfo.xml`: add a `<release>` at the
   top of `<releases>` with today's date and a short `<description>`. Software
   centres show this text, and AppStream linters expect the newest entry to
@@ -27,7 +27,7 @@ Nothing is compiled on GitHub, which only hosts the files. `release.sh` does it 
 this computer, from a clean copy of the last commit, in a container
 (`packaging/release/Dockerfile`):
 
-- **checks:** format, clippy for Linux and Windows, the tests, and the two builds
+- **checks:** format, clippy for Linux and Windows, the tests, and the build
   without default features that distributions use;
 - **Linux:** built on Ubuntu 22.04, so that it runs on glibc 2.35 and newer;
 - **Windows:** cross-compiled with MinGW, and refused if it needs a library that
@@ -68,13 +68,20 @@ handles it too, is the planned next step — see the roadmap in the README.
 ## Checklist
 
 ```
-[ ] Cargo.toml version, Cargo.lock rebuilt
+[ ] Cargo.toml and app/Cargo.toml version, Cargo.lock rebuilt
 [ ] metainfo <release> entry
 [ ] PKGBUILD pkgver / pkgrel
 [ ] commit
 [ ] ./release.sh publish
 [ ] AUR: updpkgsums, .SRCINFO, push
 ```
+
+## A new version of the toolkit
+
+Windows shaders are compiled by Microsoft's compiler, which MinGW does not have: they are
+kept in `packaging/windows-shaders/VERSION`. A new `gpui` needs a new folder, made on
+Windows by building once and taking the `.cso` files out of `OUT_DIR` of
+`gpui_renderer_d3d11`; then change the path in `packaging/release/inside.sh`.
 
 ## Conventions
 

@@ -3,13 +3,13 @@
 
   # Auriscope
 
-  ### An audio player and analyser for Linux and Windows
+  ### An audio player, analyser and recording studio for Linux and Windows
 
   *Play a file, and **see** it: waveform, spectrogram and realtime spectrum.*
 
   [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-b6377a.svg?style=flat-square)](LICENSE)
-  [![Rust](https://img.shields.io/badge/Rust-1.98+-3a4150.svg?logo=rust&logoColor=white&style=flat-square)](https://www.rust-lang.org/)
-  [![GUI](https://img.shields.io/badge/GUI-egui_0.36_%2F_wgpu-5b1878.svg?style=flat-square)](https://github.com/emilk/egui)
+  [![Rust](https://img.shields.io/badge/Rust-1.101+-3a4150.svg?logo=rust&logoColor=white&style=flat-square)](https://www.rust-lang.org/)
+  [![GUI](https://img.shields.io/badge/GUI-GPUI-5b1878.svg?style=flat-square)](https://www.gpui.rs/)
   [![Decoding](https://img.shields.io/badge/Decode-Symphonia_0.6-9c2a6f.svg?style=flat-square)](https://github.com/pdeljanov/Symphonia)
   [![Platform](https://img.shields.io/badge/Platform-Linux_%7C_Windows-2b2b35.svg?style=flat-square)](#-install)
   ![Status](https://img.shields.io/badge/Status-Beta-3fa46a.svg?style=flat-square)
@@ -19,8 +19,8 @@
 </div>
 
 <div align="center">
-  <img src="assets/screenshot.png" width="100%" alt="Auriscope showing a log sweep and a 1 kHz tone, with a clipped region flagged in red" />
-  <sub><i>A synthetic test file: log sweep on the left channel, 1 kHz tone plus impulses on the right, clipped burst at 0:05 flagged in red.</i></sub>
+  <img src="assets/screenshot.png" width="100%" alt="The Player showing a log sweep and two tones, with a clipped region flagged in red" />
+  <sub><i>A synthetic test file: a log sweep on the left, two tones and impulses on the right, a clipped burst at 0:05 flagged in red.</i></sub>
 </div>
 
 ---
@@ -28,7 +28,12 @@
 > An auriscope is the instrument a doctor uses to look inside the ear.
 > This one is for looking inside the audio.
 
-Auriscope shows three synchronised views of a file: the waveform, a spectrogram of the whole file, and a live spectrum. Underneath sits a playback engine whose audio callback never blocks, never allocates and never takes a lock. It is a player and an analyser, not an editor, so it never writes to your files.
+Two rooms in one window:
+
+- the **Player** opens any audio file and shows it: the waveform, a spectrogram of the whole file, a live spectrum, and its loudness, levels and problems;
+- the **Studio** records and edits: one track, a marker for every file, and a script in Excel or CSV that leads whoever is speaking line by line.
+
+Both can be driven from outside: whatever a button does, a command does too, and answers in JSON. Underneath sits a playback engine whose audio callback never blocks, never allocates and never takes a lock. Your files are never changed: effects and edits go into new ones.
 
 ---
 
@@ -86,16 +91,15 @@ WAV resolves to more than one MIME type. If a file still opens elsewhere, run `g
 
 | | | |
 | :---: | :--- | :--- |
-| 🌊 | **Waveform** | Peak and RMS drawn from a multi-resolution pyramid, so a two-hour file zoomed out reads a few thousand cached values instead of millions of samples. Per-channel display, dBFS scale, clipped runs in red, zoom down to the single sample. |
-| 🔥 | **Spectrogram** | An STFT of the whole file, ready as soon as analysis finishes. Window size, overlap and function; linear or log frequency; nine palettes; a contrast curve; adjustable dB floor and ceiling. Hovering reads out time, frequency, level and channel. |
-| 📈 | **Realtime spectrum** | A separate, cheap FFT over whatever just went to the output device, with averaging and a decaying peak-hold trace. Log axis, matching the spectrogram above it. |
-| 📊 | **Delivery checks** | Integrated, short-term and momentary LUFS, loudness range and true peak (EBU R128). Clipped sample counts and run counts. Per channel: sample peak, true peak, RMS, DC offset. Stereo phase correlation. |
-| 🎛️ | **A real player** | Sample-accurate click-to-seek, drag-to-select with loop regions, gain and pan, per-channel mute and solo, keyboard navigation. Clicking a channel's name in **Levels** picks it out: drawn full height and played out of both speakers, the way that channel would look and sound imported as a mono file. Whatever you are not hearing is dimmed wherever it appears — waveform, spectrogram and its own strip of meters. Opens by double-click, drag-and-drop, `Ctrl+O` or a command-line argument, and a **Recent** menu beside the Open button reopens the last dozen files. A file starts playing as soon as it has loaded; **Settings → Playback** turns that off, or limits it to files you open by hand. |
-| 📸 | **Capture what you see** | The camera beside the settings button saves the waveform, spectrogram and spectrum as a PNG — just the views, without the bars and the sidebar around them — and writes a `.json` of the same name beside it holding everything the side panel says: the file, the WAVE header, Broadcast Wave, tags, markers, loudness, per-channel levels, and the analysis and time range the picture was taken through. `Ctrl+Shift+S`. |
-| 🤖 | **A command line** | `auriscope-cli` is the same analysis with no window: `analyze` writes that JSON for any file — or any folder, walked to any depth and measured in parallel — `qc` checks a delivery against a spec you can read and edit, and `render` writes an annotated PNG of the waveform and spectrogram over any time range, with time, frequency and decibel axes drawn around it. For scripts, for a box with no display, and for handing a picture of a file to something that reads pictures. [More below](#-command-line). |
-| ⚙️ | **One settings dialog** | `Ctrl+,` holds every view control. Show or hide each pane on its own, and a hidden pane gives its space to the others. Or merge the waveform over the spectrogram in one strip, each with its own opacity. |
-| 🗂️ | **A side panel worth reading** | Cards for the file, the WAVE header, Broadcast Wave metadata, tags, cue markers, loudness, per-channel levels, the live analysis parameters and the cursor. The button at the right end of the transport bar closes it when you want the width for the views, and a window too narrow for both closes it for you until there is room again. |
-| 🔒 | **Read-only by design** | Auriscope never writes to your audio. Your settings persist between runs; your files do not change. The list of files you have opened stays on your machine, and Settings → Files switches it off or clears it. |
+| 🌊 | **Waveform** | Peak and RMS drawn from a multi-resolution pyramid, so a two-hour file zoomed out reads a few thousand cached values instead of millions of samples. A lane for each channel, a dBFS scale, clipped runs in red, zoom down to the single sample, and an overview of the whole file above. |
+| 🔥 | **Spectrogram** | An STFT of the whole file, computed again as you zoom. Window size, linear or log frequency, palettes, and reassignment for razor-thin lines. |
+| 📈 | **Realtime spectrum** | A separate, cheap FFT over whatever just went to the output device, with averaging and a decaying peak-hold trace. |
+| 📊 | **Measurements** | Integrated, short-term and momentary LUFS, loudness range and true peak (EBU R128). Clipping, DC offset, noise floor, stereo correlation, levels of each channel, the format and its tags. |
+| 🎛️ | **A real player** | Sample-accurate seeking, select and loop, volume, one channel on its own. Double-click, drag and drop, `Ctrl+O`, the command line, and the files opened last. |
+| 🎙️ | **The Studio** | Record line by line from a spreadsheet, with references to imitate, a length to stay within, automatic cutting, effects, and an editor for every take. [More below](#-the-studio). |
+| 🪄 | **Effects** | Equaliser, pitch, drive, compressor, delay, reverb and more, with presets such as Orc, Guardian or Cave. Heard at once, saved to a new file. [More below](#-effects). |
+| 📸 | **Pictures** | The camera saves the view as a PNG with time, frequency and decibel axes. |
+| 🤖 | **Made for programs too** | `auriscope ctl` drives the open window; `auriscope-cli` does the analysis with no window at all, for one file or thousands. [More below](#-command-line). |
 
 <details>
 <summary><b>How the spectrogram stays sharp when you zoom</b></summary>
@@ -113,11 +117,11 @@ The last high-resolution tile keeps being drawn while its replacement is compute
 
 An ordinary spectrogram paints each bin's energy at the bin's nominal frequency and the frame's nominal time. A steady tone therefore smears across the window's main lobe, and a click smears across every frame that overlaps it.
 
-**Reassignment** computes two extra transforms per frame, against the time-weighted window and the derivative window. Those give, for each bin, where the energy actually sits in time and what frequency it actually has, and the cell is painted there instead. Tones collapse to hairlines and clicks to single columns. Switch it on in Settings. It costs three FFTs per frame instead of one.
+**Reassignment** computes two extra transforms per frame, against the time-weighted window and the derivative window. Those give, for each bin, where the energy actually sits in time and what frequency it actually has, and the cell is painted there instead. Tones collapse to hairlines and clicks to single columns. **Sharp lines**, in the View tab. It costs three FFTs per frame instead of one.
 
 Cells more than 70 dB below the frame's peak stay where a plain STFT would put them, because down there the estimates are dominated by leakage and point nowhere useful. Everything else is stored with its *sub-bin position*, one extra byte per cell. Rounding to whole bins would turn a gliding harmonic into a staircase, and smearing it across neighbouring bins would triple the line's width. Keeping the fraction holds lines one bin thin and lets them glide.
 
-**Palettes.** *Amber* is blue in the quiet half and orange above. *Ember* keeps the warmth without the blue, for use over a blue waveform. *Custom* takes three colours of your own over black, with a live preview strip. Magma, Inferno, Viridis, Plasma, Turbo and Grey are there too. The waveform and the live spectrum have their own colour pickers as well, so no two views have to share a hue; the spectrum's fill and peak-hold line follow the colour you pick for its curve.
+**Palettes.** *Amber* is blue in the quiet half and orange above. *Ember* keeps the warmth without the blue. Magma, Inferno, Viridis, Plasma, Turbo and Grey are there too.
 
 </details>
 
@@ -144,7 +148,7 @@ flowchart TD
     STFT --> UI
     LOUD --> UI
     LIVE --> UI
-    RT -.->|playhead atomic| UI[UI thread<br/>egui, ~60 fps]
+    RT -.->|playhead atomic| UI[UI thread<br/>GPUI, ~60 fps]
 
     UI ==>|play / pause / seek| DEC
     UI ==>|gain, pan, mute| RT
@@ -183,8 +187,8 @@ Three rules shape everything:
 
 | Concern | Crate | Why |
 | :--- | :--- | :--- |
-| **GUI** | `eframe` / `egui` 0.36 | Immediate-mode, which suits a UI that redraws continuously anyway. One static binary per platform, with no GTK, Qt or webview chain behind it. |
-| **Rendering** | `wgpu` via `eframe` | The spectrogram is a GPU texture. Vulkan on Linux, DX12 on Windows, same code. |
+| **GUI** | `gpui` 0.3 with `gpui-kit` | The GPU-drawn toolkit of the Zed editor: a retained layout with real typography, and full control of every pixel where the waveforms are. One program for each platform, with no GTK, Qt or webview behind it. |
+| **Rendering** | the toolkit's | Vulkan or OpenGL on Linux through `wgpu`, Direct3D 11 on Windows. The pictures of `auriscope-cli` are drawn on the CPU. |
 | **Decoding** | `symphonia` 0.6 | Pure Rust. WAV, AIFF, CAF, FLAC, ALAC, APE, MP3, AAC, OGG/Vorbis and Matroska, with no FFmpeg to link, audit or ship. |
 | **Output** | `cpal` 0.18 | PipeWire and ALSA on Linux, WASAPI on Windows, one API. |
 | **FFT** | `realfft` 3.5 | Exploits real-valued input for roughly twice the throughput, which matters when the whole file is transformed on open. |
@@ -192,11 +196,13 @@ Three rules shape everything:
 | **Loudness** | `ebur128` | The reference R128 implementation, run in the same pass as the pyramid. |
 | **Thread plumbing** | `rtrb` 0.4 | Lock-free SPSC rings, for both the playback ring and the analysis tap. |
 | **Colour maps** | `colorous` plus our own | Amber and Ember are ours. Magma, inferno, viridis, plasma and turbo come from `colorous`. |
-| **File dialogs** | `rfd` | Native open dialogs on both platforms. |
+| **Spreadsheets** | `calamine`, `csv`, `rust_xlsxwriter` | Scripts from Excel, LibreOffice or CSV, and the template to fill in. |
 
-**Why egui and not Tauri.** Tauri would mean drawing a spectrogram into a canvas from JavaScript and moving audio frames across the webview boundary sixty times a second. For a tool whose whole job is high-rate custom drawing, that boundary is the wrong place to be.
+**Why not Tauri.** It would mean drawing a spectrogram into a canvas from JavaScript and moving audio frames across the webview boundary sixty times a second. For a tool whose whole job is high-rate custom drawing, that boundary is the wrong place to be.
 
-Text is set in [JetBrains Mono Nerd Font](https://www.nerdfonts.com/), bundled: the proportional cut for labels, the mono cut so numeric columns line up, and its icon glyphs for the card headers. Every size in the app comes from one type scale.
+The engine is a library (`src/`) that knows nothing of windows; `auriscope-cli` and the window (`app/`) are both built on it.
+
+Text is set in [Inter](https://rsms.me/inter/) and [JetBrains Mono](https://www.nerdfonts.com/), both bundled; numbers are always in the second, so that they line up.
 
 </details>
 
@@ -204,29 +210,34 @@ Text is set in [JetBrains Mono Nerd Font](https://www.nerdfonts.com/), bundled: 
 
 ## ⌨️ Keyboard and mouse
 
-| Key | Action | | Gesture | Action |
-| :--- | :--- | :-- | :--- | :--- |
-| `Space` | Play / pause | | Click | Seek |
-| `←` `→` | Seek 5 s (`Shift` for 1 s) | | Drag | Select |
-| `Home` `End` | Jump to start / end | | Scroll | Zoom at the pointer |
-| `L` | Loop the ruler range | | `Shift`+scroll | Pan |
-| `F` / `Shift+F` | Zoom to selection / fit file | | `Alt+Shift`+scroll | Vertical waveform zoom |
-| `+` `-` | Zoom in / out | | Middle-drag | Scroll sideways |
-| `Esc` | Clear highlight, then range | | Right-click | Clear highlight and range |
-| `Ctrl+O` `Ctrl+,` | Open file / settings | | Drag divider | Rebalance panes (double-click resets) |
-| `Ctrl+Shift+S` | Save the views as PNG + JSON | | | |
+| Player | | Studio | |
+| :--- | :--- | :--- | :--- |
+| `Space` | Play, pause | `R` | Record, stop |
+| `←` `→` | One second | `Enter` / `N` | Keep and next / skip |
+| `Home` `End` | The start, the end | `Space` | Play the marker, stop |
+| `L` | Loop | `O` / `P` | Without effects / the reference |
+| `F` `+` `-` | Everything, closer, further | `1` `2` `3` | Move, select, split |
+| `Esc` | Drop the selection | `Del` | Take out the selection |
+| wheel | Zoom at the pointer | `M` | Add a marker, without a script |
+| `Shift`+wheel | Along the file | `Ctrl+Z` | Undo (`Ctrl+Shift+Z`: redo) |
+| drag | Select | `↑` `↓` | The line before, after |
 
-Selection works the way a DAW's does. Dragging highlights a region and also sets a range on the time ruler, shown as a band with a handle at each end. The next click clears the highlight but leaves the range, so you can seek around inside it. The band turns green while looping. Vertical zoom runs from 1x to 4096x, about 72 dB, which is enough to lift a noise floor to full height. At 1x the strip is exactly full scale: 0 dBFS sits on the top edge, with no dead air above it.
+All of the Studio's are in [docs/RECORD.md](docs/RECORD.md).
 
 ---
 
 ## 🤖 Command line
 
-The window is one way in. `auriscope-cli` is the other: the same decoding, the same
-STFT, the same loudness pass, with nothing on screen.
+On Linux, `auriscope ctl` drives the window that is open, Player and Studio alike, and
+answers with its state as JSON: `auriscope ctl seek 12.5`, `auriscope ctl record`,
+`auriscope ctl --help` for all of it. It is for scripts, and for an assistant working beside
+a person: both see the same window.
+
+`auriscope-cli` needs no window: the same decoding, the same STFT, the same loudness pass,
+with nothing on screen.
 
 ```bash
-# Everything the side panel knows, as JSON on stdout
+# Everything there is to measure, as JSON on stdout
 auriscope-cli analyze take.wav | jq .loudness
 
 # A whole tree of takes, measured in parallel, as a table
@@ -242,9 +253,8 @@ auriscope-cli render take.wav -o take.png
 auriscope-cli render take.wav --start 3.44 --end 3.62 --window 1024 -o click.png
 ```
 
-`analyze` writes the same blocks as the capture sidecar — file, WAVE header, Broadcast
-Wave, tags, markers, loudness, per-channel levels — so one reader handles both. Four
-further passes are there for the asking: `--structure` (lead, tail, pauses, breaths),
+`analyze` writes the file, WAVE header, Broadcast Wave, tags, markers, loudness and
+per-channel levels. Four further passes are there for the asking: `--structure` (lead, tail, pauses, breaths),
 `--segments`, `--defects` (digital silence, clicks, edit seams, truncation) and
 `--spectral` (centroid, rolloff, flatness, codec ceiling, hum). A folder is walked to any
 depth and measured in parallel, one JSON object per line or one CSV row per file.
@@ -261,8 +271,7 @@ else has. `install.sh` puts it in `~/.claude/skills/` when that directory alread
 `/usr/share/doc/auriscope/skills/` to copy across by hand.
 
 `render` draws a waveform lane and a spectrogram lane per channel — by default the waveform
-drawn *over* the spectrogram as one pane, amplitude with a decibel ruler beside it, exactly
-as the window is usually left sitting. `--no-merge` splits them apart and `--wave-scale db`
+drawn *over* the spectrogram as one pane, amplitude with a decibel ruler beside it. `--no-merge` splits them apart and `--wave-scale db`
 reshapes the envelope into decibels, which is what makes a noise floor and the gap between
 two takes visible at all. `--json out.json` writes the report beside the picture with the
 framing added: the time range, the frequency range, and what one pixel is worth, so
@@ -284,10 +293,10 @@ what an edit seam, a codec ceiling or a digital-silence gap actually look like.
 | `--start` `--end` | Seconds. Only the visible span is analysed, so a zoomed render of a long file is quick. |
 | `--width` `--height` `--wave-height` | Pixels. Height is per lane; `--wave-height 0` or `--no-waveform` drops the waveform. |
 | `--channel N` | One channel, counting from 0. The default draws them all, stacked. |
-| `--window` `--overlap` `--window-fn` `--reassign` | The STFT, as in the settings dialog. Overlap takes `75`, `75%` or `3/4`. |
-| `--db MIN:MAX` `--contrast` `--colormap` | Colour mapping, as in the settings dialog. |
+| `--window` `--overlap` `--window-fn` `--reassign` | The STFT. Overlap takes `75`, `75%` or `3/4`. |
+| `--db MIN:MAX` `--contrast` `--colormap` | Colour mapping. |
 | `--min-hz` `--max-hz` `--log` | The frequency axis. Linear by default; `--log` runs from 20 Hz. |
-| `--no-merge` `--merge-opacity` `--wave-scale` `--wave-zoom` | The waveform: its own lane or over the spectrogram, linear or dB, and the window's vertical zoom. |
+| `--no-merge` `--merge-opacity` `--wave-scale` `--wave-zoom` | The waveform: its own lane or over the spectrogram, linear or dB, and its vertical zoom. |
 | `--spectrum` | A level-against-frequency pane for the whole span, below the time lanes. |
 | `--no-axes` | The bare spectrogram, no margins and no labels, for feeding somewhere else. |
 | `--quiet` | No progress on stderr. Errors still go there; JSON only ever goes to stdout. |
@@ -308,30 +317,36 @@ same way the window does, so a short span is as sharp as the window length allow
 
 ---
 
-## 🎙️ Recording and editing
+## 🎙️ The Studio
 
-`auriscope record` (or **Record…** in the window) opens a second window that works in
-projects: the lines to say, the microphone, and an editor for every take.
+![The Studio: the script on the left, the line to say on top, the takes on one track](docs/record.png)
 
-![The recording window](docs/record.png)
+One track, and a marker for every file. It works by itself for any recording, and it leads a
+person through a script when there is one:
 
-- **Record:** choose the microphone and see its level; each take is measured at once and cut
-  around the voice.
-- **Edit as in a DAW:** drag the edges, the fades and the volume; select, cut, silence,
-  split, move and join; shorten every pause in one go; zoom to the single sample; undo.
+1. **Write the script** in Excel or CSV: the file's name, the text, how it is acted, a
+   reference to hear first, the shortest and longest it may be, the effect.
+   `auriscope-cli script template LINES.xlsx` makes one to fill in, and so does the Studio.
+2. **Open it.** Each line is shown big, the reference plays, the recording starts. What was
+   said is found and cut by itself, and its marker takes that length. **Enter**: next.
+3. **Change the script whenever you like.** Save it and the open window follows.
+
+- **Edit on the track:** drag the edges, the fades and the pieces; select, cut, split;
+  shorten every pause in one go; undo.
+- **Every take is measured:** distorted, too quiet, noisy, cut at an end, too short or too
+  long is said at once.
 - **Nothing is lost:** a project is one folder with the recordings as they were made in
-  `audio/`, the finished files in `export/`, and the edits in a text file, `NAME.auri`. Copy
-  the folder anywhere and it opens.
-- **Made for programs too:** a `.auri` file is TOML, so a script or a language model can
-  write the lines, and read what was recorded.
+  `audio/`, the finished files in `export/`, and the edits in a text file, `NAME.auri`.
+- **For programs:** `auriscope record LINES.xlsx` opens the window for a person and prints
+  what was recorded, as JSON, when it closes.
 
-**Edit…** with a file open does the same to any sound. See [docs/RECORD.md](docs/RECORD.md).
+See [docs/RECORD.md](docs/RECORD.md).
 
 ## 🎛️ Effects
 
-The **FX** button opens a chain of effects — equaliser, pitch, a second voice, drive,
+The **Effects** tab holds a chain of effects — equaliser, pitch, a second voice, drive,
 compressor, delay, reverb and more — with presets such as Orc, Guardian or Cave. The file
-is never changed: switch the effects off to hear the original, or export a new WAV.
+is never changed: switch the effects off to hear the original, or save a new WAV.
 Presets are TOML files, and `auriscope-cli fx` uses the same ones on whole folders. See
 [docs/EFFECTS.md](docs/EFFECTS.md).
 
@@ -342,9 +357,8 @@ What is left to do.
 | | To do |
 | :---: | :--- |
 | 🧠 | **Large files.** The streaming fallback above the PCM cache cap is not implemented, so every file is decoded fully into RAM. |
-| 🎮 | **Spectrogram on the GPU.** It uploads as a texture, but the log-frequency mapping and resampling still happen on the CPU into a viewport-sized image. A shader is the intended end state. |
-| 🧵 | **Live spectrum thread.** The realtime FFT runs on the UI thread. One 4096-point real FFT per frame has not been a problem, and it moves off if it ever becomes one. |
-| 🪟 | **Windows.** It is cross-compiled and tried with Wine; it needs more hours on real computers. It also still wants an icon resource on the `.exe`, file associations for audio files, and a winget manifest. |
+| 🪟 | **Windows.** It is cross-compiled and tried with Wine; it needs more hours on real computers. `auriscope ctl` does not work there yet, and it still wants file associations for audio files and a winget manifest. |
+| 🧳 | **Back from 0.3.** Rewriting the window left some things behind: dragging the equaliser's curve, colours of your own, the waveform over the spectrogram, overlap and contrast, the Broadcast Wave and cue-marker cards. `auriscope-cli` still has the measurements and most of the drawing options. |
 | 📦 | **Distribution.** The AUR package is written but not published. |
 | 🔖 | **A/B markers.** Drop two marks and jump between them. |
 
@@ -352,13 +366,13 @@ What is left to do.
 
 ## 🔨 Building from source
 
-You need a stable Rust toolchain, and `rust-toolchain.toml` pins the exact version. Linux needs ALSA headers and GTK 3 for the file dialog. Windows needs nothing extra.
+You need a stable Rust toolchain, and `rust-toolchain.toml` pins the exact version. Linux needs the headers of ALSA, xkbcommon and XCB. The Windows program is cross-compiled from Linux with MinGW: see `packaging/release`.
 
 ```bash
-sudo pacman -S alsa-lib gtk3                   # Arch
-sudo apt install libasound2-dev libgtk-3-dev   # Debian / Ubuntu
+sudo pacman -S alsa-lib libxkbcommon libxkbcommon-x11 libxcb wayland     # Arch
+sudo apt install libasound2-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev   # Debian / Ubuntu
 
-cargo run -- path/to/file.flac
+cargo run --bin auriscope -- path/to/file.flac
 ```
 
 Debug builds are usable, because `Cargo.toml` compiles dependencies at `opt-level = 3` while keeping your own code at debug settings. Use `--release` for benchmarking and for anything you intend to ship, and expect a few minutes, since that profile uses fat LTO with one codegen unit.
@@ -366,11 +380,11 @@ Debug builds are usable, because `Cargo.toml` compiles dependencies at `opt-leve
 For an edit-and-look loop, [`dev.sh`](dev.sh) rebuilds and restarts on every save — about 1.5 s for a UI change:
 
 ```bash
-./dev.sh                     # reopens the file you had last
-./dev.sh path/to/file.wav
+./dev.sh
+./dev.sh path/to/file.wav    # opens this one every time
 ```
 
-Rust has no practical hot reload, so this restarts the process, which costs little: settings and the last file persist, so the app returns to the same file, colour map and zoom. A failed build leaves the running window alone, so you keep the last version that worked on screen while you fix the error. It uses `inotifywait` when `inotify-tools` is installed and otherwise polls, so it needs nothing installed; `cargo watch -x run` does the same job.
+Rust has no practical hot reload, so this restarts the process. A failed build leaves the running window alone, so you keep the last version that worked on screen while you fix the error. It uses `inotifywait` when `inotify-tools` is installed and otherwise polls, so it needs nothing installed; `cargo watch -x run` does the same job.
 
 <details>
 <summary><b>Running the newest <code>main</code>, dev build stamps and Arch packaging</b></summary>
@@ -381,7 +395,7 @@ curl -fsSL .../install.sh | bash -s -- --git    # clone main, build, install
 cd packaging/arch/auriscope-git && makepkg -si  # Arch equivalent, managed by pacman
 ```
 
-`--git` clones into `~/.cache/auriscope-src`, reusing and resetting it on later runs, and always takes the newest commit. A development build says so, through the `git describe` stamp in `--version` and in the About card:
+`--git` clones into `~/.cache/auriscope-src`, reusing and resetting it on later runs, and always takes the newest commit. A development build says so, through the `git describe` stamp in `--version`:
 
 ```console
 $ auriscope --version
@@ -400,30 +414,27 @@ Installing a release over a development build always goes ahead rather than repo
 No audio files are committed. The tests synthesise their own signals: a sine that must land in the expected FFT bin at the expected magnitude for every window function, min, max and RMS checked at every pyramid level, a WAV that round-trips through Symphonia sample-exact, an R128 reference tone that must measure −23.0 LUFS within tolerance, and a 44.1 to 48 kHz conversion with the tone frequency and peak level preserved. This forces the analysis code into a library crate the tests can call, which is also what keeps the UI thin.
 
 ```bash
-cargo test
-cargo clippy --all-targets -- -D warnings
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 <details>
-<summary><b>Development tools: playback harness, screenshots, spectrogram benchmark</b></summary>
+<summary><b>Development tools: playback harness, driving the window, spectrogram benchmark</b></summary>
 
 ```bash
 # Play through the real device for 3 s, seek to 1.5 s mid-play, and report
 # playhead progress, tap throughput and underruns. No window.
-cargo run --example play -- file.wav 3 1.5
+cargo run -p auriscope --example play -- file.wav 3 1.5
 
-# Capture one frame of the whole window and exit; a `.ppm` path writes the
-# raw format instead. This is how the screenshot was made.
-AURISCOPE_SCREENSHOT=shot.png cargo run -- file.wav
+# A window that a script can click and photograph, through gpui-kit's driver.
+GPUI_KIT_DRIVER=socket:/tmp/auriscope.sock cargo run --bin auriscope --features auriscope-app/driver
 ```
-
-Screenshot variants: `AURISCOPE_SCREENSHOT_ZOOM=1.00,1.06` frames a time range, which exercises the detail-tile path; `AURISCOPE_SCREENSHOT_SETTINGS=1` opens with the settings dialog up, and `=end` scrolls it to the last card; `AURISCOPE_SCREENSHOT_RANGE=0.4,0.9` sets a looped range on the ruler.
 
 ```bash
 # Time the whole-file STFT, the detail tiles and the viewport render at four
 # zoom levels, with and without reassignment.
-cargo run --release --example bench_spec -- file.wav 2048 4
-AURISCOPE_THREADS=1 cargo run --release --example bench_spec -- file.wav
+cargo run -p auriscope --release --example bench_spec -- file.wav 2048 4
+AURISCOPE_THREADS=1 cargo run -p auriscope --release --example bench_spec -- file.wav
 ```
 
 `AURISCOPE_THREADS` caps the worker threads used for tile analysis and rendering anywhere in the app. The harness also checks the parallel tile against the single-threaded one, cell for cell.
@@ -439,11 +450,11 @@ Everything a distribution needs is in the repo: the desktop entry and AppStream 
 <details>
 <summary><b>Update check, Arch and Windows specifics</b></summary>
 
-**Update check.** Builds with the `update-check` feature, on by default and present in the release archives, ask `api.github.com` for the latest release at startup, at most once a day, and show a small *"0.2.0 available"* button in the transport bar. Nothing is downloaded, and nothing about the machine is sent beyond an ordinary HTTPS request. You can turn it off in Settings → About, or skip a version. Distribution packages leave it out (`--no-default-features`), since their package manager is the update channel.
+**Update check.** Builds with the `update-check` feature, on by default and present in the release archives, ask `api.github.com` for the latest release at startup, at most once a day, and show a small button in the title bar. Nothing is downloaded, and nothing about the machine is sent beyond an ordinary HTTPS request. Distribution packages leave it out (`--no-default-features`), since their package manager is the update channel.
 
 **Arch.** `packaging/arch/auriscope/PKGBUILD` builds the tagged release. `packaging/arch/auriscope-git/PKGBUILD` builds `main` and needs no release and no AUR account. To publish: `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, then push to `ssh://aur@aur.archlinux.org/auriscope.git`.
 
-**Windows.** `#![windows_subsystem = "windows"]` hides the console, and `release.sh` makes a zip. The window and taskbar icon are set at runtime. Still missing: an icon resource on the `.exe`, file associations for audio files, and a winget manifest.
+**Windows.** `release.sh` makes a zip. The icon is put in the program by `app/build.rs`; the shaders were compiled once with Microsoft's compiler and are in `packaging/windows-shaders`, one folder for each version of the toolkit.
 
 </details>
 
@@ -453,10 +464,10 @@ Everything a distribution needs is in the repo: the desktop entry and AppStream 
 
 **GPL-3.0-or-later.** Anyone may use it. Anyone who changes it and distributes it must publish their changes under the same terms. See [LICENSE](LICENSE).
 
-The bundled JetBrains Mono Nerd Font (`assets/fonts/`) is © The JetBrains Mono Project Authors under the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`). The Nerd Fonts glyph patch is MIT.
+The bundled JetBrains Mono Nerd Font (`assets/fonts/`) is © The JetBrains Mono Project Authors under the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`). The Nerd Fonts glyph patch is MIT. Inter is © The Inter Project Authors under the same licence (`assets/fonts/OFL-Inter.txt`).
 
 ### Open decisions
 
 *   **PCM cache cap.** The 2 GB default and the streaming fallback are not implemented yet.
-*   **Plugin hosting.** Whether to ever load CLAP or VST3 analysis plugins. Probably not, since it conflicts with "player, not editor".
+*   **Plugin hosting.** Whether to ever load CLAP or VST3 analysis plugins. Probably not, since it would bring in the plugins' own windows and crashes.
 *   **Formats beyond Symphonia's set.** Opus and WavPack would need extra crates.

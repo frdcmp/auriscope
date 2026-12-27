@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Auriscope Studio (mock)</title>
+<!-- A drawing, not the program. #edit: a line chosen. #rec: recording the next line. #plain: the script panel closed. -->
+<style>
+@font-face{font-family:Inter;src:url(../../assets/fonts/Inter-Regular.ttf)}
+@font-face{font-family:Inter;font-weight:500;src:url(../../assets/fonts/Inter-Medium.ttf)}
+@font-face{font-family:Inter;font-weight:600;src:url(../../assets/fonts/Inter-SemiBold.ttf)}
+@font-face{font-family:Mono;src:url(../../assets/fonts/JetBrainsMonoNerdFontMono-Regular.ttf)}
+:root{--back:#0f1014;--panel:#14151a;--card:#191b21;--raised:#282b34;--line:#262932;--ink:#f3f4f7;--soft:#b2b7c3;--dim:#808694;--accent:#6eaafa;--green:#62d08c;--amber:#f5be5a;--red:#f05252}
+*{box-sizing:border-box;margin:0}
+body{background:var(--back);color:var(--ink);font:14px/1.45 Inter,sans-serif;height:100vh;display:grid;grid-template-rows:42px 1fr 72px;overflow:hidden}
+.mono{font-family:Mono,monospace}.dim{color:var(--dim)}.soft{color:var(--soft)}
+header,footer{background:var(--panel);display:flex;align-items:center;gap:14px;padding:0 16px}
+header{border-bottom:1px solid var(--line)}footer{border-top:1px solid var(--line);gap:12px}
+.seg{display:flex;background:var(--back);border-radius:7px;padding:2px}.seg a{padding:3px 13px;border-radius:5px;color:var(--dim);font-size:13px}.seg .on{background:var(--raised);color:var(--ink)}
+.grow{flex:1}
+button,.btn{font:500 13px Inter;color:var(--ink);background:var(--raised);border:0;border-radius:7px;padding:8px 14px;display:inline-flex;gap:8px;align-items:center}
+.primary{background:var(--accent);color:#0c1626}.ghost{background:none;color:var(--soft)}
+kbd{font:11px Mono;padding:1px 6px;border-radius:4px;background:#0003;border:1px solid #ffffff2e}
+
+main{display:grid;grid-template-columns:290px 1fr;min-height:0}body.noscript main{grid-template-columns:1fr}body.noscript aside,body.noscript .say{display:none}
+aside{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.top{padding:12px 14px;border-bottom:1px solid var(--line)}.pbar{height:4px;border-radius:2px;background:var(--raised);margin-top:9px;overflow:hidden}.pbar i{display:block;height:100%;width:30%;background:var(--green)}
+.row{display:grid;grid-template-columns:14px 1fr auto;gap:8px;padding:8px 14px;border-left:3px solid transparent}.row.on{background:var(--raised);border-color:var(--accent)}
+.row p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}.row small{font:11px Mono;color:var(--dim)}
+.dot{width:9px;height:9px;border-radius:50%;margin-top:5px;border:1.5px solid var(--dim)}.dot.g{background:var(--green);border-color:var(--green)}.dot.a{background:var(--amber);border-color:var(--amber)}
+section{display:flex;flex-direction:column;min-width:0;min-height:0}
+.tools{display:flex;gap:5px;padding:8px 12px;border-bottom:1px solid var(--line);align-items:center}.tools button{padding:6px 11px}.tools .on,.tog{background:#6eaafa26;color:var(--accent)}.sep{width:1px;height:20px;background:var(--line);margin:0 5px}
+.say{display:flex;align-items:center;gap:20px;padding:14px 20px;border-bottom:1px solid var(--line);background:var(--card)}.say h1{font-weight:500;font-size:28px;letter-spacing:-.01em;line-height:1.25}.say .how{color:var(--amber);font-size:15px}.say .tag{font-size:12px;padding:3px 10px;border-radius:20px;border:1px solid var(--line);color:var(--soft);white-space:nowrap}
+.tl{flex:1;min-height:0;position:relative}canvas{position:absolute;inset:0;width:100%;height:100%}
+.rec{width:44px;height:44px;border-radius:50%;background:var(--red);display:grid;place-items:center}.rec i{width:15px;height:15px;background:#fff;border-radius:50%}.rec.r i{border-radius:3px}
+</style></head>
+<body><header><b style="font-weight:600">Auriscope</b><div class="seg"><a>Player</a><a class="on">Studio</a></div><span class="soft">Orc voices</span><span class="grow"></span><span class="dim">Scarlett 2i2, input 1</span><button id="tog">Script</button><button class="primary">Export markers…</button></header>
+<main><aside><div class="top"><div style="display:flex"><b style="font-weight:600">orc-voices.xlsx</b><span class="grow"></span><span class="dim">12 of 40</span></div><div class="pbar"><i></i></div></div><div id="rows"></div></aside>
+<section><div class="tools"><button class="on">Move <kbd>1</kbd></button><button>Select <kbd>2</kbd></button><button>Split <kbd>3</kbd></button><span class="sep"></span><button>Remove pauses</button><button>Snap</button><span class="grow"></span><button>−</button><button>+</button><button>Fit <kbd>F</kbd></button></div>
+<div class="say"><div class="grow"><h1 id="t"></h1><div class="how" id="h"></div></div><button id="ref">▶ Reference <span class="mono dim" id="rs"></span></button><span class="tag mono" id="f"></span><span class="tag" id="d"></span><span class="tag" id="e"></span></div>
+<div class="tl"><canvas></canvas></div></section></main><footer id="foot"></footer>
+<script>
+const s=(location.hash||'#edit').slice(1),R=s=='rec';if(s=='plain')document.body.classList.add('noscript');else tog.className='tog'
+const L=[['g','ORC/Fight_1','Get them!',.8],['g','ORC/Fight_2','Smash the gate!',1.1],['a','ORC/Laugh','*a low, mean laugh*',1.9],['g','ORC/Die','Noooo… the sauce…',2],['g','GUARD/Greet','Move along, traveller.',1.6],['','GUARD/Halt','Halt! Nobody crosses the bridge at night.',3],['','GUARD/Pass','Fine. But be quick about it.'],['','GUARD/Alarm','Ring the bell! Ring it now!'],['','GUARD/Bored','Four more hours. Four.'],['','WITCH/Hello','You smell of rain and bad decisions.'],['','WITCH/Brew','A pinch of regret, and stir.'],['','WITCH/Curse','May your boots always be damp.']]
+const cur=R?5:3;rows.innerHTML=L.map(([c,f,t,d],i)=>`<div class="row ${i==cur?'on':''}"><span class="dot ${c}"></span><div style="min-width:0"><p>${t}</p><small>${f}</small></div><small>${c?d.toFixed(1)+' s':''}</small></div>`).join('')
+t.textContent=L[cur][2];h.textContent=R?'Firm, tired of saying it':'Last breath, sad about dinner';f.textContent=L[cur][1];d.textContent=R?'2.4 to 3.6 s':'1.6 to 2.4 s';rs.textContent=R?'2.9 s':'1.9 s';e.textContent='Effect: '+(R?'guardian':'orc')
+foot.innerHTML=R?'<span class="rec r"><i></i></span><span class="mono" style="font-size:22px">0:12.140</span><span style="color:var(--red)">Recording GUARD/Halt</span><span class="grow"></span><button class="ghost">Skip <kbd>N</kbd></button><button>Stop <kbd>R</kbd></button>':'<span class="rec"><i></i></span><span class="mono" style="font-size:22px">0:06.420</span><button>Play <kbd>Space</kbd></button><button class="ghost">Loop marker <kbd>L</kbd></button><span class="grow"></span>'+(s=='plain'?'<button>Add marker <kbd>M</kbd></button>':'<span class="dim">Take 2 of 2</span><button>Record again <kbd>R</kbd></button><button class="primary">Keep and next <kbd>Enter</kbd></button>')
+document.fonts.ready.then(()=>{const c=document.querySelector('canvas'),r=c.getBoundingClientRect(),g=c.getContext('2d'),W=r.width,H=r.height;c.width=W*devicePixelRatio;c.height=H*devicePixelRatio;g.scale(devicePixelRatio,devicePixelRatio)
+const T=R?15:12.6,X=t=>t/T*W,RU=26,MK=30,top=RU+MK+12,bot=H-16,m=(top+bot)/2,hf=(bot-top)/2;let q=11;const rnd=()=>(q=q*16807%2147483647)/2147483647
+g.fillStyle='#14151a';g.fillRect(0,0,W,RU+MK);g.font='11px Mono';g.textBaseline='middle'
+for(let i=0;i<T;i++){g.fillStyle='#808694';g.fillText('0:'+String(i).padStart(2,'0'),X(i)+5,12);g.fillStyle='#262932';g.fillRect(X(i),16,1,H)}
+let at=.5;L.slice(0,R?6:5).forEach(([k,f,t,d],i)=>{const live=R&&i==5,on=i==cur,len=live?2.0:d+.25,x=X(at),w=X(len),col=live?'#f05252':k=='a'?'#f5be5a':on?'#6eaafa':'#62d08c'
+g.fillStyle=col+(on?'':'38');g.beginPath();g.roundRect(x,RU+4,w,22,4);g.fill();g.save();g.beginPath();g.rect(x,RU,w-4,MK);g.clip();g.fillStyle=on?'#0c1626':'#f3f4f7';g.font='500 12px Inter';g.fillText(f,x+7,RU+15.5);g.restore()
+g.fillStyle=col+'14';g.fillRect(x,top,w,bot-top);const n=Math.max(2,Math.round(d*3)),pk=[...Array(n)].map((_,j)=>[(j+.35+rnd()*.3)/n,.45+rnd()*.5])
+for(let p=0;p<w;p++){const u=p/w*(live?.68:1);let e=.015;for(const[c,a]of pk)e=Math.max(e,a*Math.exp(-(((u-c)*n/.55)**2)*(u<c?3:1)));e*=Math.min(1,p/w*16,(live?1:(w-p)/w*9));const y=e*(.6+.4*rnd())*hf*.86;g.fillStyle=live?'#f05252':'#6eaafa';g.fillRect(x+p,m-y,1,2*y+1);g.fillStyle=live?'#ffb3b3':'#b9d6ff';g.fillRect(x+p,m-y*.4,1,y*.8+1)}
+if(on&&!live){g.fillStyle='#f3f4f7';for(const b of[x,x+w]){g.fillRect(b-1,top,2,bot-top);g.beginPath();g.roundRect(b-5,m-20,10,40,4);g.fill()}g.strokeStyle=g.fillStyle='#f5be5a';g.lineWidth=1.5;for(const[a,b]of[[x,x+w*.06],[x+w,x+w*.88]]){g.beginPath();g.moveTo(a,bot);g.lineTo(b,top+6);g.stroke();g.beginPath();g.arc(b,top+6,5,0,7);g.fill()}
+g.fillStyle='#f05252';g.fillRect(x+w*.45,RU,2,H)}
+if(live){const a=x+X(2.4),b=x+X(3.6);g.fillStyle='#62d08c1c';g.fillRect(a,RU,b-a,bot-RU);g.strokeStyle='#62d08c';g.setLineDash([4,4]);for(const e of[a,b]){g.beginPath();g.moveTo(e,RU);g.lineTo(e,bot);g.stroke()}g.setLineDash([]);g.fillStyle='#62d08c';g.font='500 12px Inter';g.fillText('End here',a+8,RU+15.5);g.font='11px Mono';g.fillText('min 2.4',a+8,bot-26);g.fillText('max 3.6',a+8,bot-11);g.fillStyle='#f05252';g.fillRect(x+w,RU,2,H)}at+=len+.35})
+})
+</script></body></html>

@@ -24,6 +24,7 @@ use crate::audio::decoder::{write_wav_i16, write_wav_i24};
 use crate::edit::{Edit, Piece};
 use crate::effects::Preset;
 use crate::project;
+use crate::sheet;
 
 /// The report's file name, in the output folder.
 pub const REPORT: &str = "session.json";
@@ -62,6 +63,9 @@ pub struct Script {
     /// A project made from a sound, to edit it: there is nothing to read.
     #[serde(default)]
     pub sound: bool,
+    /// A project's: the spreadsheet its lines come from, from its own folder.
+    #[serde(rename = "script", default)]
+    pub source: Option<PathBuf>,
     #[serde(default)]
     pub checks: Checks,
     #[serde(rename = "line", default)]
@@ -75,6 +79,9 @@ pub struct Script {
     /// The project's file, when it is one.
     #[serde(skip)]
     pub project: Option<PathBuf>,
+    /// The spreadsheet that was read, wherever it was found.
+    #[serde(skip)]
+    pub sheet: Option<PathBuf>,
 }
 
 fn recordings() -> PathBuf {
@@ -91,6 +98,9 @@ pub struct Line {
     /// How: the mood, the situation.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub direction: String,
+    /// A sound to hear before recording: its path, from the script's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
     /// How long it should last, silence around it not counted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_secs: Option<f64>,
@@ -133,11 +143,12 @@ impl Default for Checks {
 }
 
 /// One file to be recorded: a line, or one of its variants.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Slot {
     pub id: String,
     pub text: String,
     pub direction: String,
+    pub reference: Option<PathBuf>,
     pub target_secs: Option<f64>,
     pub min_secs: Option<f64>,
     pub max_secs: Option<f64>,
@@ -160,7 +171,7 @@ impl Slot {
     }
 }
 
-fn check_id(id: &str) -> Result<()> {
+pub(crate) fn check_id(id: &str) -> Result<()> {
     let part_ok = |p: &str| {
         !p.is_empty()
             && !p.starts_with('.')
@@ -171,6 +182,40 @@ fn check_id(id: &str) -> Result<()> {
         bail!("“{id}” can't be a file name: letters, digits, _ - . and / for folders");
     }
     Ok(())
+}
+
+/// The lines of a spreadsheet, with their references found.
+fn lines_of(sheet: &Path) -> Result<Vec<Line>> {
+    let read = sheet::read(sheet)?;
+    read.sound()?;
+    let folder = std::path::absolute(sheet.parent().unwrap_or(Path::new("")))?;
+    let mut lines = read.lines;
+    for line in &mut lines {
+        if let Some(r) = &mut line.reference {
+            *r = folder.join(&*r).to_string_lossy().into_owned();
+        }
+    }
+    Ok(lines)
+}
+
+/// How long the voice in a sound lasts, the silence around it not counted.
+pub fn voice_length(path: &Path) -> Option<f64> {
+    let audio = crate::audio::decode_file(path, &|_| {})
+        .inspect_err(|e| log::warn!("reference {}: {e:#}", path.display()))
+        .ok()?;
+    let slot = Slot::default();
+    let m = measure(
+        audio.channels.first()?,
+        audio.sample_rate(),
+        &slot,
+        &Checks::default(),
+    );
+    let secs = if m.voice_secs > 0.0 {
+        m.voice_secs
+    } else {
+        audio.info.duration_secs()
+    };
+    (secs > 0.0).then_some(secs)
 }
 
 impl Script {
@@ -184,11 +229,32 @@ impl Script {
         if path.extension().is_some_and(|e| e == project::EXTENSION) {
             script.out = base.to_path_buf();
             script.project = Some(path.to_path_buf());
+            if let Some(source) = &script.source {
+                let sheet = project::bring_sheet(base, source)?;
+                script.lines = lines_of(&sheet)?;
+                script.sheet = Some(sheet);
+            }
         } else {
             script.out = base.join(&script.out);
         }
+        script.lengths_from_references();
         script.slots()?;
         Ok(script)
+    }
+
+    /// A line that says no length is to last as long as its reference.
+    fn lengths_from_references(&mut self) {
+        for line in &mut self.lines {
+            if line
+                .target_secs
+                .or(line.min_secs)
+                .or(line.max_secs)
+                .is_none()
+                && let Some(r) = &line.reference
+            {
+                line.target_secs = voice_length(&self.folder.join(r));
+            }
+        }
     }
 
     /// Every file there is to record, in order.
@@ -226,6 +292,7 @@ impl Script {
                     },
                     text: line.text.clone(),
                     direction: line.direction.clone(),
+                    reference: line.reference.as_ref().map(|r| self.folder.join(r)),
                     target_secs: line.target_secs,
                     min_secs: line.min_secs.or(around(1.0 - self.checks.tolerance)),
                     max_secs: line.max_secs.or(around(1.0 + self.checks.tolerance)),
@@ -455,6 +522,9 @@ pub struct Entry {
     /// The effects chosen in the window instead of the script's; empty for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    /// The effects a project's finished file was made with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_with: Option<String>,
     /// The last reason for a retake that was answered.
     pub retake_done: Option<String>,
 }
@@ -510,6 +580,7 @@ impl Session {
                     kept_take: None,
                     takes: Vec::new(),
                     preset: None,
+                    made_with: None,
                     retake_done: None,
                 });
                 // Another text is another recording.
@@ -558,7 +629,9 @@ impl Session {
             let moved = session.measure_again(slot);
             let entry = &session.report.lines[slot];
             match (entry.status, entry.kept_take) {
-                (Status::Kept, Some(take)) if moved || session.lost(slot) => {
+                (Status::Kept, Some(take))
+                    if moved || session.lost(slot) || session.other_effects(slot) =>
+                {
                     session.cut(slot, take)?
                 }
                 (Status::Kept, _) if session.script.project.is_none() => session.process(slot)?,
@@ -575,6 +648,133 @@ impl Session {
     fn lost(&self, slot: usize) -> bool {
         let file = self.report.lines[slot].file.as_ref();
         self.script.project.is_some() && file.is_none_or(|f| !self.script.out.join(f).exists())
+    }
+
+    /// The script asks for other effects than the finished file has.
+    fn other_effects(&self, slot: usize) -> bool {
+        let with = self.report.lines[slot].made_with.as_ref();
+        with.is_some_and(|w| *w != self.slots[slot].preset_name)
+    }
+
+    fn own_lines(&self) -> Result<PathBuf> {
+        let one_each = self.script.lines.len() == self.slots.len();
+        match &self.script.project {
+            Some(file) if self.script.sheet.is_none() && one_each => Ok(file.clone()),
+            _ => bail!("the lines come from the script: change them there"),
+        }
+    }
+
+    /// Adds a line after another, or at the end, to a project without a
+    /// script. Its number.
+    pub fn insert(&mut self, after: Option<usize>, base: &str, text: &str) -> Result<usize> {
+        let file = self.own_lines()?;
+        self.save()?;
+        let id = project::insert_line(&file, after, base, text)?;
+        let at = after.map_or(self.slots.len(), |i| (i + 1).min(self.slots.len()));
+        let line = Line {
+            id: id.clone(),
+            text: text.to_owned(),
+            ..Line::default()
+        };
+        let preset_name = self.script.preset.clone().unwrap_or_default();
+        let mut slot = Slot {
+            id: id.clone(),
+            text: text.to_owned(),
+            ..Slot::default()
+        };
+        slot.wear(&preset_name, &self.script.folder)?;
+        let entry = Entry {
+            id,
+            text: text.to_owned(),
+            status: Status::Waiting,
+            file: None,
+            processed: None,
+            kept_take: None,
+            takes: Vec::new(),
+            preset: None,
+            made_with: None,
+            retake_done: None,
+        };
+        self.script.lines.insert(at, line);
+        self.slots.insert(at, slot);
+        self.report.lines.insert(at, entry);
+        self.report.complete = false;
+        Ok(at)
+    }
+
+    /// Makes two lines of one, at a time of its edit. The second one's number.
+    pub fn split(&mut self, slot: usize, take: usize, at: f64) -> Result<usize> {
+        let entry = &self.report.lines[slot];
+        let whole = entry.takes.get(take).context("no such take")?;
+        let edit = whole.edit();
+        let (mut left, mut right) = (edit.clone(), edit.clone());
+        left.keep(edit.start(), at);
+        right.keep(at, edit.end());
+        if left.pieces.is_empty() || right.pieces.is_empty() {
+            bail!("there is no sound on both sides of that point");
+        }
+        let second = Take {
+            pieces: Some(right.pieces),
+            ..whole.clone()
+        };
+        let kept = entry.status == Status::Kept && entry.kept_take == Some(take);
+        let base = entry.id.trim_end_matches(|c: char| c.is_ascii_digit());
+        let base = base.strip_suffix('_').unwrap_or(&entry.id).to_owned();
+        let text = entry.text.clone();
+        let new = self.insert(Some(slot), &base, &text)?;
+        if let Some(name) = self.report.lines[slot].preset.clone() {
+            self.slots[new].wear(&name, &self.script.folder)?;
+            self.report.lines[new].preset = Some(name);
+        }
+        self.report.lines[slot].takes[take].pieces = Some(left.pieces);
+        self.report.lines[new].takes.push(second);
+        if kept {
+            self.keep(slot, take)?;
+            self.keep(new, 0)?;
+        }
+        self.save()?;
+        Ok(new)
+    }
+
+    /// Another name for a line, and for its file.
+    pub fn rename(&mut self, slot: usize, to: &str) -> Result<()> {
+        let from = self.slots[slot].id.clone();
+        if from == to {
+            return Ok(());
+        }
+        check_id(to)?;
+        let same = |s: &Slot| s.id.to_lowercase() == to.to_lowercase();
+        if (self.slots.iter().enumerate()).any(|(i, s)| i != slot && same(s)) {
+            bail!("another one is called “{to}”");
+        }
+        let file = self.own_lines()?;
+        self.save()?;
+        project::rename_line(&file, slot, &from, to)?;
+        self.script.lines[slot].id = to.to_owned();
+        self.slots[slot].id = to.to_owned();
+        self.report.lines[slot].id = to.to_owned();
+        let old = self.report.lines[slot].file.take();
+        if let (Some(old), Some(take)) = (old, self.report.lines[slot].kept_take) {
+            // Its finished file, which is made again under the new name.
+            std::fs::remove_file(self.script.out.join(old)).ok();
+            self.cut(slot, take)?;
+        }
+        self.save()
+    }
+
+    /// Takes a line out. Its recordings stay on disk.
+    pub fn remove(&mut self, slot: usize) -> Result<()> {
+        let file = self.own_lines()?;
+        if self.slots.len() < 2 {
+            bail!("it is the only one");
+        }
+        self.save()?;
+        project::remove_line(&file, slot)?;
+        self.script.lines.remove(slot);
+        self.slots.remove(slot);
+        self.report.lines.remove(slot);
+        self.report.complete = self.next_waiting(0).is_none();
+        self.save()
     }
 
     /// The first line still to do, from `from` on and then from the top.
@@ -684,7 +884,12 @@ impl Session {
         let entry = &mut self.report.lines[slot];
         entry.file = Some(file);
         entry.kept_take = Some(take);
-        if project { Ok(()) } else { self.process(slot) }
+        if project {
+            entry.made_with = Some(self.slots[slot].preset_name.clone());
+            Ok(())
+        } else {
+            self.process(slot)
+        }
     }
 
     /// Measures again the takes there already are: the lengths asked for may

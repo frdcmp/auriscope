@@ -1,6 +1,6 @@
 # Effects and presets
 
-An effects chain is a TOML file, a *preset*. The window (the **FX** button), the command
+An effects chain is a TOML file, a *preset*. The window (the **Effects** tab), the command
 line and the recorder all use the same ones.
 
 ```bash

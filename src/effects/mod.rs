@@ -643,6 +643,23 @@ built_in!(
     "clean-voice",
 );
 
+/// Every preset there is, with what it does: the built-in ones, then the
+/// person's own.
+pub fn known() -> Vec<(String, String)> {
+    let built_in = BUILT_IN
+        .iter()
+        .filter_map(|(k, text)| Some((k.to_string(), Preset::parse(text).ok()?.description)));
+    let mut all: Vec<_> = built_in.collect();
+    for (key, path) in user_dir().map(|d| in_folder(&d)).unwrap_or_default() {
+        if let Ok(p) = Preset::load(&path)
+            && all.iter().all(|(k, _)| *k != key)
+        {
+            all.push((key, p.description));
+        }
+    }
+    all
+}
+
 /// Where a person's own presets are.
 pub fn user_dir() -> Option<PathBuf> {
     let base = if cfg!(windows) {

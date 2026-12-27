@@ -5,13 +5,15 @@ set -euo pipefail
 export CARGO_TARGET_DIR=/work/target-$1 CARGO_TERM_COLOR=never
 ID=io.github.frdcmp.Auriscope
 NAME=auriscope-$TAG-x86_64-$1
+# Compiled once on Windows: nothing here can make them.
+export GPUI_SHADERS_DIR=$PWD/packaging/windows-shaders/0.3.0
 
 package() { # the folder of the programs, and their ending
   local out=/work/package-$1/auriscope
   rm -rf "/work/package-$1"
   mkdir -p "$out/skills/auriscope-cli/reference"
   cp "$2/auriscope$3" "$2/auriscope-cli$3" LICENSE README.md "$out/"
-  cp assets/fonts/OFL.txt "$out/OFL-fonts.txt"
+  cat assets/fonts/OFL.txt assets/fonts/OFL-Inter.txt >"$out/OFL-fonts.txt"
   # The Claude Code skill, assembled: in the repository its references are
   # symlinks into docs/, no use to whoever unpacks an archive.
   cp skills/auriscope-cli/SKILL.md "$out/skills/auriscope-cli/"
@@ -21,11 +23,10 @@ package() { # the folder of the programs, and their ending
 case $1 in
   check)
     cargo fmt --all -- --check
-    cargo clippy --locked --all-targets -- -D warnings
-    cargo clippy --locked --all-targets --target x86_64-pc-windows-gnu -- -D warnings
-    cargo test --locked
-    cargo check --locked --no-default-features --features portal
-    cargo check --locked --no-default-features --features gtk
+    cargo clippy --locked --workspace --all-targets -- -D warnings
+    cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+    cargo test --locked --workspace
+    cargo check --locked --workspace --no-default-features
     ;;
   linux)
     cargo build --release --locked

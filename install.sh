@@ -179,7 +179,7 @@ if [ "$MODE" = uninstall ]; then
     "$SHARE"/icons/hicolor/*/apps/"$APP_ID".png
   command -v update-desktop-database >/dev/null && update-desktop-database "$SHARE/applications" || true
   command -v update-mime-database >/dev/null && [ -d "$SHARE/mime" ] && update-mime-database "$SHARE/mime" || true
-  if [ -d "$SKILL_DIR" ]; then
+  if [ -d "$SKILL_DIR" ] && [ ! -L "$SKILL_DIR" ]; then
     rm -rf "${SKILL_DIR:?}"
     say "Claude Code skill removed from $SKILL_DIR"
   fi
@@ -262,8 +262,8 @@ else
     cat >&2 <<'HINT'
 
 The build failed. If it stopped on a missing system library, install:
-  Arch:           sudo pacman -S alsa-lib libxkbcommon wayland gtk3
-  Debian/Ubuntu:  sudo apt install libasound2-dev libxkbcommon-dev libwayland-dev libgtk-3-dev
+  Arch:           sudo pacman -S alsa-lib libxkbcommon libxkbcommon-x11 libxcb wayland
+  Debian/Ubuntu:  sudo apt install libasound2-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev
 and run this again.
 HINT
     exit 1
@@ -311,8 +311,11 @@ command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t 
 # The skill, if this version ships one and this machine wants it. Copied with
 # -L so the references, which are symlinks into docs/ in the repository, land
 # as real files: the installed skill has to stand on its own.
+# A symlink is somebody's checkout: they keep it up to date themselves.
 skill_installed=""
-if [ "$SKILL" != no ] && [ -n "$skill" ] && [ -d "$skill" ] \
+if [ -L "$SKILL_DIR" ]; then
+  :
+elif [ "$SKILL" != no ] && [ -n "$skill" ] && [ -d "$skill" ] \
    && { [ "$SKILL" = force ] || [ -d "$SKILLS" ] || [ -d "$HOME/.claude" ]; }; then
   mkdir -p "$SKILL_DIR"
   # Replace rather than merge: a reference renamed upstream should not linger.

@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 # Development loop: rebuild and restart Auriscope whenever a source file is
-# saved. Debug profile, so a UI change is about one and a half seconds.
+# saved.
 #
-#   ./dev.sh                 # reopens whatever file you had last
+#   ./dev.sh
 #   ./dev.sh path/to.wav     # always opens this one
 #
-# Rust has no practical hot reload, so this restarts the process. Settings and
-# the last file are persisted, so the app comes back where you left it: the
-# same file loaded, same colour map, same zoom.
+# Rust has no practical hot reload, so this restarts the process.
 #
 # Uses inotifywait when inotify-tools is installed, otherwise polls once a
 # second, so it works with nothing installed at all.
@@ -15,7 +13,7 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 FILE="${1:-}"
-WATCH=(src assets Cargo.toml build.rs)
+WATCH=(src app assets Cargo.toml build.rs)
 APP_PID=""
 
 say() { printf '\033[1;36m%s\033[0m\n' "$*"; }

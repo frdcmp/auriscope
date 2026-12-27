@@ -62,7 +62,7 @@ impl FileInfo {
     /// Average bit rate of the file as stored, in kbit/s.
     pub fn bitrate_kbps(&self) -> Option<f64> {
         let secs = self.duration_secs();
-        (secs > 0.0 && self.file_size > 0).then(|| self.file_size as f64 * 8.0 / secs / 1000.0)
+        (secs > 0.0 && self.file_size > 0).then_some(self.file_size as f64 * 8.0 / secs / 1000.0)
     }
 }
 

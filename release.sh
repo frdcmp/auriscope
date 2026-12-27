@@ -35,6 +35,7 @@ WINDOWS=auriscope-$TAG-x86_64-windows.zip
 
 need git; need docker; need wine; need sha256sum
 [ -z "$(git status --porcelain)" ] || die "commit first: what is released is a commit"
+grep -q "^version = \"$VERSION\"$" app/Cargo.toml || die "the version in app/Cargo.toml is not $VERSION"
 grep -q "^pkgver=$VERSION$" packaging/arch/auriscope/PKGBUILD || die "pkgver in PKGBUILD is not $VERSION"
 grep -m1 '<release ' assets/*.metainfo.xml | grep -q "version=\"$VERSION\"" || die "the first <release> in the metainfo is not $VERSION"
 if [ "$PUBLISH" = 1 ]; then

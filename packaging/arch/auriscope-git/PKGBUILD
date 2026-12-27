@@ -7,11 +7,11 @@
 pkgname=auriscope-git
 pkgver=r0.0000000
 pkgrel=1
-pkgdesc="Audio player and analyser: waveform, spectrogram, spectrum, loudness (git)"
+pkgdesc="Audio player, analyser and recording studio (git)"
 arch=('x86_64' 'aarch64')
 url="https://github.com/frdcmp/auriscope"
 license=('GPL-3.0-or-later' 'OFL-1.1')
-depends=('alsa-lib' 'libxkbcommon' 'wayland' 'gtk3' 'gcc-libs' 'glibc')
+depends=('alsa-lib' 'libxkbcommon' 'libxkbcommon-x11' 'libxcb' 'wayland' 'vulkan-icd-loader' 'xdg-desktop-portal' 'gcc-libs' 'glibc')
 makedepends=('cargo' 'git')
 optdepends=('vulkan-driver: GPU rendering through wgpu')
 provides=('auriscope')
@@ -38,7 +38,7 @@ build() {
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   # No in-app update check: pacman is the update channel.
-  cargo build --frozen --release --no-default-features --features gtk
+  cargo build --frozen --release --no-default-features
 }
 
 check() {
@@ -59,6 +59,7 @@ package() {
     "$pkgdir/usr/share/metainfo/io.github.frdcmp.Auriscope.metainfo.xml"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 assets/fonts/OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
+  install -Dm644 assets/fonts/OFL-Inter.txt "$pkgdir/usr/share/licenses/$pkgname/OFL-Inter.txt"
   install -Dm644 README.md "$pkgdir/usr/share/doc/auriscope/README.md"
   # The Claude Code skill, in the system's docs rather than in anyone's home
   # directory: a package has no business writing to ~/.claude. Copy it across
@@ -66,6 +67,6 @@ package() {
   #   cp -r /usr/share/doc/auriscope/skills/auriscope-cli ~/.claude/skills/
   install -Dm644 skills/auriscope-cli/SKILL.md \
     "$pkgdir/usr/share/doc/auriscope/skills/auriscope-cli/SKILL.md"
-  install -Dm644 docs/CLI.md docs/QC_SPECS.md specs/starter.toml \
+  install -Dm644 docs/{CLI,QC_SPECS,RECORD,EFFECTS}.md specs/starter.toml \
     -t "$pkgdir/usr/share/doc/auriscope/skills/auriscope-cli/reference"
 }

@@ -289,8 +289,9 @@ fn boundary_step(full: &Envelope, speech: &[bool]) -> f32 {
 fn longest_above(env: &Envelope, a: usize, b: usize, db: f32) -> usize {
     let mut best = 0;
     let mut run = 0;
-    for i in a..b.min(env.len()) {
-        if env.rms_db[i].is_finite() && env.rms_db[i] >= db {
+    let b = b.min(env.len());
+    for level in env.rms_db.get(a..b).unwrap_or_default() {
+        if level.is_finite() && *level >= db {
             run += 1;
             best = best.max(run);
         } else {

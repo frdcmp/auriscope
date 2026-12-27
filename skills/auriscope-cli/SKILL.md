@@ -1,32 +1,48 @@
 ---
 name: auriscope-cli
-description: Measure and look at audio files with auriscope-cli — loudness (LUFS), true peak, clipping, DC offset, WAV/Broadcast-Wave headers and cue markers as JSON, plus annotated spectrogram and waveform PNGs that you can actually read, with time, frequency and decibel axes drawn on. Use this whenever a question touches an audio file's levels, loudness, noise floor, silence, breaths, pauses, clicks, spikes, edits, gaps, hum, crosstalk or codec artefacts; whenever you need to *see* what is inside a .wav/.mp3/.flac/.aiff; and for batch QC of a whole folder tree against a delivery spec — including writing or editing that spec, which is a TOML file this skill documents. Reach for it even when the user only says "check these takes", "what's wrong with this recording", "is this clipped", "how loud is this", or points at a folder of audio. Also use it to have a person record voice lines from lines you write (`auriscope record`: a project, `.auri`, with the text to read, mood, target length, checks, retakes and a DAW-like editor), and to put effects, an equaliser or a voice preset (orc, guardian, demon, ghost, robot, radio, cave…) on audio files.
+description: Measure and look at audio files with auriscope-cli — loudness (LUFS), true peak, clipping, DC offset, WAV/Broadcast-Wave headers and cue markers as JSON, plus annotated spectrogram and waveform PNGs that you can actually read, with time, frequency and decibel axes drawn on. Use this whenever a question touches an audio file's levels, loudness, noise floor, silence, breaths, pauses, clicks, spikes, edits, gaps, hum, crosstalk or codec artefacts; whenever you need to *see* what is inside a .wav/.mp3/.flac/.aiff; and for batch QC of a whole folder tree against a delivery spec — including writing or editing that spec, which is a TOML file this skill documents. Reach for it even when the user only says "check these takes", "what's wrong with this recording", "is this clipped", "how loud is this", or points at a folder of audio. Also use it to install or update Auriscope itself, on Windows or Linux, to have a person record voice lines from lines you write (`auriscope record`: a script in Excel or CSV with the text to read, mood, reference audio, shortest and longest length, effect; checks, retakes and a DAW-like editor), to drive the open Auriscope window (`auriscope ctl`), and to put effects, an equaliser or a voice preset (orc, guardian, demon, ghost, robot, radio, cave…) on audio files.
 ---
 
 # Auriscope CLI
 
 `auriscope-cli` is the headless half of Auriscope: the same decoding, STFT and EBU R128
-pass as the GUI, with nothing on screen. Three commands.
+pass as the window, with nothing on screen. The commands you need most:
 
 ```bash
 auriscope-cli analyze PATH [options]              # what it is and what it measures, as JSON
 auriscope-cli qc      PATH --spec SPEC.toml [..]  # check it against a delivery spec
 auriscope-cli render  FILE [options]              # an annotated PNG of waveform + spectrogram
+auriscope-cli script  template LINES.xlsx         # a script for a person to record; `check` it after
 ```
 
 `analyze` and `qc` take **a file or a folder**; a folder is walked to any depth and every
 audio file under it measured, in parallel, one JSON object per line — thousands of takes in
 seconds. `render` draws one file.
 
-Check it is there with `auriscope-cli --version`. If it is not:
+## Install or update
+
+One line does both: it installs Auriscope (the window, `auriscope`, and `auriscope-cli`) if it
+is not there, updates it if it is old, and does nothing if it is the newest. For this user
+only, no administrator, checksums verified; it brings this skill along. When the user asks to
+install or update Auriscope, or `auriscope-cli --version` is not found or lacks something
+described here, run it yourself:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/frdcmp/auriscope/main/install.sh | bash   # Linux
-irm https://raw.githubusercontent.com/frdcmp/auriscope/main/install.ps1 | iex          # Windows
+# Linux
+curl -fsSL https://raw.githubusercontent.com/frdcmp/auriscope/main/install.sh | bash
+```
+```powershell
+# Windows, in PowerShell
+irm https://raw.githubusercontent.com/frdcmp/auriscope/main/install.ps1 | iex
 ```
 
-or `cargo build --release` in a checkout, which leaves it at
-`target/release/auriscope-cli`.
+- From another shell on Windows: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm
+  https://raw.githubusercontent.com/frdcmp/auriscope/main/install.ps1 | iex"`.
+- On Windows the window has to be closed first. If the installer says it is running, ask the
+  person to close it: they may be in the middle of a recording. Never kill it.
+- Then check with `auriscope-cli --version`. In a terminal that was open before the first
+  install it is not on the PATH yet: use `~/.local/bin/auriscope-cli`, or
+  `$env:LOCALAPPDATA\Programs\Auriscope\auriscope-cli.exe`.
 
 This file is the working guide, and **five references travel with it**, in the
 `reference/` directory beside this file. Read them when something below does not cover
@@ -37,7 +53,7 @@ what you need:
 | `reference/CLI.md` | every option, the full JSON shape, exit codes |
 | `reference/QC_SPECS.md` | **how to write a QC spec** — every key, and how to choose its number |
 | `reference/starter.toml` | a commented spec to copy |
-| `reference/RECORD.md` | **recording and editing**: projects (`.auri`), having a person record lines you write, trimming and cutting a take: read it before asking anyone for a recording |
+| `reference/RECORD.md` | **recording and editing**: the script (Excel, CSV), having a person record lines you write, the editor, `auriscope ctl`: read it before asking anyone for a recording |
 | `reference/EFFECTS.md` | **effects, EQ and presets** (orc, guardian, cave…): `auriscope-cli fx`, and how to write a preset |
 
 `auriscope-cli --help` is the other source of truth, and it is always the installed

@@ -1,0 +1,991 @@
+//! The window: the bar at the top, the views, the panel at the side, the
+//! transport. It draws the [`Player`], and in `stage` the Studio, and sends
+//! them commands.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::resizable::{resizable_panel, v_resizable};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::component::tab::{Tab as TabItem, TabBar};
+use gpui_kit::component::{Icon, Sizable as _, TitleBar, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
+    FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point, Render, ScrollEvent,
+    ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
+    Window, actions, div, px,
+};
+
+use crate::control::{Command, Part, Tool};
+use crate::model::{Player, knobs};
+use crate::prefs::Prefs;
+use crate::side::{self, TABS};
+use crate::stage::{Pull, Rename};
+use crate::studio::Studio;
+use crate::suite::Suite;
+use crate::update::{self, Release};
+use crate::views::{self, Lane};
+use crate::{text, theme};
+
+actions!(
+    auriscope,
+    [
+        OpenFile,
+        Toggle,
+        ToStart,
+        ToEnd,
+        LoopKey,
+        FitKey,
+        Closer,
+        Further,
+        Back,
+        Forward,
+        Escape,
+        RecordKey,
+        KeepKey,
+        SkipKey,
+        DryKey,
+        AllKey,
+        MarkerKey,
+        ReferenceKey,
+        MoveKey,
+        SelectKey,
+        SplitKey,
+        UndoKey,
+        RedoKey,
+        CutKey,
+        MuteKey,
+        PreviousLine,
+        NextLine
+    ]
+);
+
+pub const CONTEXT: &str = "Auriscope";
+/// Not while a name is being typed.
+const KEYS: &str = "Auriscope && !Input";
+/// How often the Studio looks around when nothing moves in it.
+const BEAT: Duration = Duration::from_millis(60);
+/// Moving less than this is a click.
+pub const CLICK: f32 = 3.0;
+
+pub fn bind_keys(cx: &mut App) {
+    let c = Some(KEYS);
+    // On a Mac it is the other key.
+    macro_rules! main {
+        ($key:literal) => {
+            if cfg!(target_os = "macos") {
+                concat!("cmd-", $key)
+            } else {
+                concat!("ctrl-", $key)
+            }
+        };
+    }
+    cx.bind_keys([
+        KeyBinding::new(main!("z"), UndoKey, c),
+        KeyBinding::new(main!("shift-z"), RedoKey, c),
+        KeyBinding::new(main!("y"), RedoKey, c),
+        KeyBinding::new("r", RecordKey, c),
+        KeyBinding::new("enter", KeepKey, c),
+        KeyBinding::new("n", SkipKey, c),
+        KeyBinding::new("o", DryKey, c),
+        KeyBinding::new("shift-space", AllKey, c),
+        KeyBinding::new("m", MarkerKey, c),
+        KeyBinding::new("p", ReferenceKey, c),
+        KeyBinding::new("1", MoveKey, c),
+        KeyBinding::new("2", SelectKey, c),
+        KeyBinding::new("3", SplitKey, c),
+        KeyBinding::new("delete", CutKey, c),
+        KeyBinding::new("backspace", CutKey, c),
+        KeyBinding::new("shift-delete", MuteKey, c),
+        KeyBinding::new("up", PreviousLine, c),
+        KeyBinding::new("down", NextLine, c),
+        KeyBinding::new(main!("o"), OpenFile, c),
+        KeyBinding::new("space", Toggle, c),
+        KeyBinding::new("home", ToStart, c),
+        KeyBinding::new("end", ToEnd, c),
+        KeyBinding::new("l", LoopKey, c),
+        KeyBinding::new("f", FitKey, c),
+        KeyBinding::new("+", Closer, c),
+        KeyBinding::new("=", Closer, c),
+        KeyBinding::new("-", Further, c),
+        KeyBinding::new("left", Back, c),
+        KeyBinding::new("right", Forward, c),
+        KeyBinding::new("escape", Escape, c),
+    ]);
+}
+
+enum Drag {
+    /// Over the sound: a selection from this frame, once it has moved.
+    Select {
+        from: f64,
+        at: Point<Pixels>,
+        moved: bool,
+    },
+    /// Along it, with the middle button.
+    Pan(Pixels),
+    Overview,
+    /// A knob of an effect, on its bar.
+    Knob(usize, String, Lane),
+}
+
+pub struct Shell {
+    pub suite: Suite,
+    player: Entity<Player>,
+    pub studio: Entity<Studio>,
+    pub focus: FocusHandle,
+    pub volume: Entity<SliderState>,
+    /// On the Studio's track.
+    pub track: Lane,
+    pub pull: Option<Pull>,
+    pub list: UniformListScrollHandle,
+    /// The line the list was last scrolled to.
+    pub listed: usize,
+    pub rename: Option<Rename>,
+    newer: Option<Release>,
+    drag: Option<Drag>,
+    pub hover: Option<Point<Pixels>>,
+    wave: Lane,
+    spec: Lane,
+    whole: Lane,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Focusable for Shell {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Shell {
+    pub fn new(suite: Suite, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (player, studio) = (suite.player.clone(), suite.studio.clone());
+        let volume = cx.new(|_| {
+            SliderState::new()
+                .min(-60.0)
+                .max(12.0)
+                .step(0.5)
+                .default_value(0.0)
+        });
+        let subscriptions = vec![
+            cx.subscribe(&volume, |this, _, e: &SliderEvent, cx| {
+                if let SliderEvent::Change(v) = e {
+                    this.run(Command::Gain { db: v.start() }, cx);
+                }
+            }),
+            // Whoever changed it, a person or a program, the window follows.
+            cx.observe_in(&player, window, |this, player, window, cx| {
+                let p = player.read(cx);
+                let db = p.gain_db;
+                this.volume.update(cx, |v, cx| {
+                    if v.value().start() != db {
+                        v.set_value(db, window, cx);
+                    }
+                });
+                this.retitle(window, cx);
+                cx.notify();
+            }),
+            cx.observe_in(&studio, window, |this, studio, window, cx| {
+                let cur = studio.read(cx).cur;
+                if this.listed != cur {
+                    this.listed = cur;
+                    this.list.scroll_to_item(cur, ScrollStrategy::Center);
+                }
+                this.retitle(window, cx);
+                cx.notify();
+            }),
+        ];
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        look_for_newer(cx);
+        keep_time(&studio, cx);
+        Self {
+            suite,
+            player,
+            studio,
+            focus,
+            volume,
+            track: Default::default(),
+            pull: None,
+            list: Default::default(),
+            listed: 0,
+            rename: None,
+            newer: None,
+            drag: None,
+            hover: None,
+            wave: Default::default(),
+            spec: Default::default(),
+            whole: Default::default(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn retitle(&self, window: &mut Window, cx: &App) {
+        let name = match self.suite.part(cx) {
+            Part::Studio => self.studio.read(cx).name(),
+            Part::Player => {
+                let audio = self.player.read(cx).audio.as_ref();
+                audio.map(|a| a.info.file_name())
+            }
+        };
+        window.set_window_title(&match name {
+            Some(n) => format!("{n} — {}", text::APP),
+            None => text::APP.into(),
+        });
+    }
+
+    pub fn run(&self, command: Command, cx: &mut App) {
+        self.suite.press(command, cx);
+    }
+
+    pub fn ask_file(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                this.update(cx, |this, cx| this.run(Command::Open { path }, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    // ---- the pointer -------------------------------------------------------
+
+    fn frame_at(&self, x: Pixels, cx: &App) -> f64 {
+        views::x_frame(self.player.read(cx).view, self.wave.get(), x)
+    }
+
+    fn down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        self.drag = Some(match e.button {
+            MouseButton::Middle => Drag::Pan(e.position.x),
+            _ => Drag::Select {
+                from: self.frame_at(e.position.x, cx),
+                at: e.position,
+                moved: false,
+            },
+        });
+    }
+
+    fn moved(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        self.hover = Some(e.position);
+        cx.notify();
+        // Let go outside the window.
+        if e.pressed_button.is_none() {
+            self.drag = None;
+        }
+        let frame = self.frame_at(e.position.x, cx);
+        match &mut self.drag {
+            Some(Drag::Select { from, at, moved }) => {
+                *moved |= f32::from(e.position.x - at.x).abs() > CLICK;
+                if *moved {
+                    let from = *from;
+                    self.player.update(cx, |p, cx| {
+                        p.select(from, frame);
+                        cx.notify();
+                    });
+                }
+            }
+            Some(Drag::Pan(last)) => {
+                let by = *last - e.position.x;
+                *last = e.position.x;
+                self.pan(by, cx);
+            }
+            Some(Drag::Overview) => self.centre(e.position.x, cx),
+            Some(Drag::Knob(number, key, lane)) => {
+                let (number, key, lane) = (*number, key.clone(), lane.clone());
+                self.turn(number, &key, &lane, e.position.x, cx);
+            }
+            None => self.pulling(e, cx),
+        }
+    }
+
+    pub fn hold_knob(
+        &mut self,
+        number: usize,
+        key: String,
+        lane: Lane,
+        at: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        self.turn(number, &key, &lane, at, cx);
+        self.drag = Some(Drag::Knob(number, key, lane));
+    }
+
+    fn turn(&self, number: usize, key: &str, lane: &Lane, at: Pixels, cx: &mut Context<Self>) {
+        let b = lane.get();
+        let place = f32::from(at - b.origin.x) / f32::from(b.size.width).max(1.0);
+        let effects = &self.player.read(cx).preset.effects;
+        let knobs = effects.get(number - 1).map(knobs).unwrap_or_default();
+        if let Some(k) = knobs.iter().find(|k| k.key == key) {
+            let value = k.at(f64::from(place));
+            let key = key.to_owned();
+            self.run(Command::Knob { number, key, value }, cx);
+        }
+    }
+
+    fn up(&mut self, cx: &mut Context<Self>) {
+        self.let_go(cx);
+        if let Some(Drag::Select {
+            from, moved: false, ..
+        }) = self.drag.take()
+        {
+            self.player.update(cx, |p, cx| {
+                p.run(Command::Unselect, cx).ok();
+                p.seek(from);
+                cx.notify();
+            });
+        }
+    }
+
+    fn pan(&self, by: Pixels, cx: &mut Context<Self>) {
+        let wide = f32::from(self.wave.get().size.width) - views::GUTTER;
+        self.player.update(cx, |p, cx| {
+            let frames = f64::from(f32::from(by) / wide.max(1.0)) * p.view.len();
+            p.view = p.view.moved(frames, p.total());
+            cx.notify();
+        });
+    }
+
+    /// Puts what the overview has under the pointer in the middle.
+    fn centre(&self, x: Pixels, cx: &mut Context<Self>) {
+        let b = self.whole.get();
+        let t = f64::from(f32::from(x - b.origin.x) / f32::from(b.size.width).max(1.0));
+        self.player.update(cx, |p, cx| {
+            let total = p.total();
+            p.view = p
+                .view
+                .moved(t * total - p.view.start - p.view.len() / 2.0, total);
+            cx.notify();
+        });
+    }
+
+    fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.player.read(cx).audio.is_none() {
+            return;
+        }
+        let d = e.delta.pixel_delta(px(40.0));
+        let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+        if e.modifiers.shift || dx.abs() > dy.abs() {
+            let by = if dx.abs() > dy.abs() { dx } else { dy };
+            return self.pan(px(-by), cx);
+        }
+        let b = self.wave.get();
+        let wide = f32::from(b.size.width) - views::GUTTER;
+        let at = f64::from(f32::from(e.position.x - b.origin.x) / wide.max(1.0)).clamp(0.0, 1.0);
+        self.player.update(cx, |p, cx| {
+            p.view = p.view.zoomed(f64::from(-dy * 0.005).exp(), at, p.total());
+            cx.notify();
+        });
+    }
+
+    /// Time under the pointer, and frequency when it is over the spectrogram.
+    fn readout(&self, cx: &App) -> Option<String> {
+        let at = self.hover?;
+        let p = self.player.read(cx);
+        p.audio.as_ref()?;
+        let inside = |b: Bounds<Pixels>| {
+            b.contains(&at) && at.x < b.origin.x + b.size.width - px(views::GUTTER)
+        };
+        let time = views::clock(self.frame_at(at.x, cx) / p.rate());
+        if inside(self.wave.get()) {
+            return Some(time);
+        }
+        let b = self.spec.get();
+        if !inside(b) {
+            return None;
+        }
+        let tall = f32::from(b.size.height) / p.channels.len().max(1) as f32;
+        let up = 1.0 - (f32::from(at.y - b.origin.y) % tall) / tall;
+        let hz = views::place_hz(up, p.rate() as f32 / 2.0, p.look.log);
+        Some(format!("{time}   {hz:.0} Hz"))
+    }
+
+    // ---- parts ---------------------------------------------------------------
+
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = self.player.read(cx);
+        let part = p.part;
+        let name = match part {
+            Part::Player => p.audio.as_ref().map(|a| a.info.file_name()),
+            Part::Studio => self.studio.read(cx).name(),
+        };
+        let suite = self.suite.clone();
+        let newer = self.newer.clone();
+        TitleBar::new().child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_4()
+                .pr_3()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_none()
+                        .child(Icon::new(IconName::AudioLines).text_color(theme::accent()))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(text::APP)),
+                )
+                .child(
+                    TabBar::new("part")
+                        .segmented()
+                        .small()
+                        .selected_index(usize::from(part == Part::Studio))
+                        .child(TabItem::new().label(text::PLAYER))
+                        .child(TabItem::new().label(text::STUDIO))
+                        .on_click(move |i, _, cx| {
+                            let part = [Part::Player, Part::Studio][*i];
+                            suite.press(Command::Show { part }, cx);
+                        }),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(theme::soft())
+                        .children(name),
+                )
+                .child(
+                    Button::new("open-other")
+                        .ghost()
+                        .small()
+                        .icon(IconName::FolderOpen)
+                        .label(text::OPEN)
+                        .on_click(cx.listener(|this, _, _, cx| this.ask_file(cx))),
+                )
+                .when(
+                    part == Part::Studio && self.studio.read(cx).session.is_some(),
+                    |h| {
+                        let suite = self.suite.clone();
+                        h.child(
+                            Button::new("close-project")
+                                .ghost()
+                                .small()
+                                .label(text::CLOSE)
+                                .on_click(move |_, _, cx| suite.press(Command::Close, cx)),
+                        )
+                    },
+                )
+                .child(div().flex_1())
+                .children(newer.map(|r| {
+                    Button::new("newer")
+                        .ghost()
+                        .small()
+                        .label(text::newer(&r.version))
+                        .text_color(theme::accent())
+                        .on_click(move |_, _, cx| cx.open_url(&r.url))
+                }))
+                .when(part == Part::Studio, |h| h.children(self.studio_bar(cx))),
+        )
+    }
+
+    fn sound(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let spectrum = self.player.read(cx).spectrum;
+        let hover = self.hover.filter(|_| self.readout(cx).is_some());
+        let readout = self.readout(cx);
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(
+                div()
+                    .id("overview")
+                    .h(px(38.))
+                    .flex_none()
+                    .border_b_1()
+                    .border_color(theme::line())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                            this.drag = Some(Drag::Overview);
+                            this.centre(e.position.x, cx);
+                        }),
+                    )
+                    .child(views::overview(&self.player, self.whole.clone())),
+            )
+            .child(
+                v_flex()
+                    .id("sound")
+                    .flex_1()
+                    .min_h_0()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
+                    .on_scroll(cx.listener(|this, e, _, cx| this.wheel(e, cx)))
+                    .child(
+                        div()
+                            .relative()
+                            .h(px(26.))
+                            .flex_none()
+                            .bg(theme::panel())
+                            .child(views::ruler(&self.player, hover))
+                            .children(readout.map(|r| {
+                                div()
+                                    .absolute()
+                                    .top(px(3.))
+                                    .right(px(views::GUTTER + 6.))
+                                    .px_2()
+                                    .rounded(px(4.))
+                                    .bg(theme::raised())
+                                    .font_family(theme::MONO)
+                                    .text_size(px(12.))
+                                    .child(r)
+                            })),
+                    )
+                    .child(
+                        div().flex_1().min_h_0().child(
+                            v_resizable("views")
+                                .child(
+                                    resizable_panel()
+                                        .size(px(200.))
+                                        .size_range(px(60.)..px(2000.))
+                                        .child(views::waveform(
+                                            &self.player,
+                                            self.wave.clone(),
+                                            hover,
+                                        )),
+                                )
+                                .child(
+                                    resizable_panel()
+                                        .size(px(330.))
+                                        .size_range(px(60.)..px(2000.))
+                                        .child(views::spectrogram(
+                                            &self.player,
+                                            self.spec.clone(),
+                                            hover,
+                                        )),
+                                ),
+                        ),
+                    ),
+            )
+            .when(spectrum, |v| {
+                v.child(
+                    div()
+                        .h(px(120.))
+                        .flex_none()
+                        .border_t_1()
+                        .border_color(theme::line())
+                        .child(views::spectrum(&self.player)),
+                )
+            })
+    }
+
+    fn side(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let panel = self.player.read(cx).panel;
+        let index = TABS.iter().position(|(t, _)| *t == panel).unwrap_or(0);
+        v_flex()
+            .w(px(300.))
+            .h_full()
+            .flex_none()
+            .bg(theme::panel())
+            .border_l_1()
+            .border_color(theme::line())
+            .child(
+                div().p_2().child(
+                    TabBar::new("side")
+                        .segmented()
+                        .small()
+                        .w_full()
+                        .selected_index(index)
+                        .children(TABS.map(|(_, name)| TabItem::new().flex_1().label(name)))
+                        .on_click(cx.listener(|this, i: &usize, _, cx| {
+                            this.run(Command::Panel { show: TABS[*i].0 }, cx);
+                        })),
+                ),
+            )
+            .child(
+                div()
+                    .id("side-content")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_2()
+                    .pb_2()
+                    .child(side::content(panel, &self.suite, cx)),
+            )
+    }
+
+    /// A button of the transport; its icon is lit when what it switches is on.
+    pub fn key(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        tip: &'static str,
+        on: bool,
+        command: Command,
+    ) -> Button {
+        let suite = self.suite.clone();
+        let colour = if on { theme::accent() } else { theme::soft() };
+        Button::new(id)
+            .ghost()
+            .icon(Icon::new(icon).text_color(colour))
+            .tooltip(tip)
+            .when(on, |b| b.bg(theme::raised()))
+            .on_click(move |_, _, cx| {
+                suite.press(command.clone(), cx);
+            })
+    }
+
+    fn transport(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = self.player.read(cx);
+        let (rate, playing) = (p.rate(), p.playing());
+        let note = p
+            .error
+            .clone()
+            .map(|e| (e, theme::red()))
+            .or(p.busy.map(|b| (format!("{b}…"), theme::dim())))
+            .or(p.said.clone().map(|s| (s, theme::soft())));
+        let range = p.selection.map(|(a, b)| {
+            let (a, b) = (a / rate, b / rate);
+            format!(
+                "{} – {}  ({:.3} s)",
+                views::clock(a),
+                views::clock(b),
+                b - a
+            )
+        });
+        let play = if playing {
+            IconName::Pause
+        } else {
+            IconName::Play
+        };
+        let total = p.audio.as_ref().map_or(0.0, |a| a.info.duration_secs());
+        let (looping, spectrum, meter) = (p.looping, p.spectrum, p.meter);
+        let head = p.head() / rate;
+        let mono = || div().font_family(theme::MONO).flex_none();
+        h_flex()
+            .h(px(60.))
+            .flex_none()
+            .px_4()
+            .gap_4()
+            .bg(theme::panel())
+            .border_t_1()
+            .border_color(theme::line())
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(self.key(
+                        "start",
+                        IconName::SkipBack,
+                        text::TO_START,
+                        false,
+                        Command::Seek { at: 0.0 },
+                    ))
+                    .child(
+                        self.key("play", play, text::PLAY, false, Command::Toggle)
+                            .icon(Icon::new(play).text_color(theme::on_accent()))
+                            .primary()
+                            .large()
+                            .rounded(px(20.)),
+                    )
+                    .child(self.key(
+                        "loop",
+                        IconName::Repeat,
+                        text::LOOP,
+                        looping,
+                        Command::Loop { on: !looping },
+                    )),
+            )
+            .child(
+                h_flex()
+                    .items_end()
+                    .gap_2()
+                    .child(mono().text_size(px(22.)).child(views::clock(head)))
+                    .child(
+                        mono()
+                            .pb(px(3.))
+                            .text_size(px(13.))
+                            .text_color(theme::dim())
+                            .child(views::clock(total)),
+                    ),
+            )
+            .child(
+                mono()
+                    .text_size(px(12.5))
+                    .text_color(theme::accent_soft())
+                    .children(range),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .children(note.map(|(s, colour)| div().truncate().text_color(colour).child(s))),
+            )
+            .child(self.key("fit", IconName::Maximize, text::FIT, false, Command::Fit))
+            .child(self.key(
+                "spectrum",
+                IconName::AudioWaveform,
+                text::SPECTRUM,
+                spectrum,
+                Command::Spectrum { on: !spectrum },
+            ))
+            .child(
+                Button::new("picture")
+                    .ghost()
+                    .icon(Icon::new(IconName::Camera).text_color(theme::soft()))
+                    .tooltip(text::PICTURE)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ask_new(".png", cx, |path| Command::Picture { path });
+                    })),
+            )
+            .child(div().w(px(110.)).h(px(13.)).child(views::meter(meter)))
+            .child(self.loudness(cx))
+    }
+
+    /// The volume, for both parts.
+    pub fn loudness(&self, cx: &App) -> impl IntoElement + use<> {
+        let gain = match self.player.read(cx).gain_db {
+            db if db <= -60.0 => "−∞ dB".into(),
+            db => format!("{db:+.1} dB").replace('-', "−"),
+        };
+        h_flex()
+            .gap_2()
+            .flex_none()
+            .child(Icon::new(IconName::Volume2).text_color(theme::dim()))
+            .child(
+                div()
+                    .w(px(100.))
+                    .child(Slider::new(&self.volume).accessibility_label(text::VOLUME)),
+            )
+            .child(
+                div()
+                    .font_family(theme::MONO)
+                    .w(px(66.))
+                    .text_size(px(12.5))
+                    .child(gain),
+            )
+    }
+
+    /// Asks where to put something made from the open file, beside it and
+    /// called like it.
+    pub fn ask_new(
+        &self,
+        end: &str,
+        cx: &mut Context<Self>,
+        make: impl FnOnce(PathBuf) -> Command + 'static,
+    ) {
+        let Some(audio) = &self.player.read(cx).audio else {
+            return;
+        };
+        let path = &audio.info.path;
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let folder = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        self.ask_path(&folder, &format!("{stem}{end}"), cx, make);
+    }
+
+    pub fn ask_path(
+        &self,
+        folder: &Path,
+        name: &str,
+        cx: &mut Context<Self>,
+        make: impl FnOnce(PathBuf) -> Command + 'static,
+    ) {
+        let path = cx.prompt_for_new_path(folder, Some(name));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = path.await {
+                this.update(cx, |this, cx| this.run(make(path), cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Nothing here yet: what to do about it.
+    fn blank(&self, hint: String, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(
+                Icon::new(IconName::AudioLines)
+                    .with_size(px(44.))
+                    .text_color(theme::accent()),
+            )
+            .child(div().text_size(px(22.)).child(text::EMPTY_TITLE))
+            .child(div().text_color(theme::dim()).child(hint))
+            .child(
+                Button::new("open")
+                    .primary()
+                    .label(text::OPEN)
+                    .icon(IconName::FolderOpen)
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_file(cx))),
+            )
+    }
+}
+
+/// Once a day, and nothing is said when it fails: it is only a convenience.
+fn look_for_newer(cx: &mut Context<Shell>) {
+    if !update::due(Prefs::load().update_checked) {
+        return;
+    }
+    let work = cx.background_spawn(async { update::newer() });
+    cx.spawn(async move |this, cx| {
+        let newer = match work.await {
+            Ok(newer) => newer,
+            Err(e) => return log::warn!("update check: {e:#}"),
+        };
+        this.update(cx, |this, cx| {
+            // A newer one is told every time, until it is there.
+            if newer.is_none() {
+                this.studio.update(cx, |s, _| {
+                    s.prefs.update_checked = update::now();
+                    s.prefs.save();
+                });
+            }
+            this.newer = newer;
+            cx.notify();
+        })
+        .ok();
+    })
+    .detach();
+}
+
+/// The Studio lives between one drawing and the next: the microphone's level,
+/// the spreadsheet that is saved.
+fn keep_time(studio: &Entity<Studio>, cx: &mut Context<Shell>) {
+    let studio = studio.downgrade();
+    cx.spawn(async move |_, cx| {
+        loop {
+            cx.background_executor().timer(BEAT).await;
+            let going = studio.update(cx, |s, cx| {
+                if s.tick(cx) {
+                    cx.notify();
+                }
+            });
+            if going.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.player.update(cx, |p, _| p.tick()) {
+            window.request_animation_frame();
+        }
+        let moving = self.studio.read(cx).moving();
+        if moving {
+            self.studio.update(cx, |s, cx| s.tick(cx));
+            window.request_animation_frame();
+        }
+        let p = self.player.read(cx);
+        let (part, open) = (p.part, p.audio.is_some());
+        let hint = match (p.busy, &p.error) {
+            (_, Some(e)) => e.clone(),
+            (Some(b), _) => format!("{b}…"),
+            _ => text::EMPTY_HINT.into(),
+        };
+        let player = |command: Command| {
+            let suite = self.suite.clone();
+            move |cx: &mut App| suite.press(command.clone(), cx)
+        };
+        macro_rules! on {
+            ($el:expr, $($key:ty => $command:expr),* $(,)?) => {
+                $el$(.on_action({
+                    let go = player($command);
+                    move |_: &$key, _, cx| go(cx)
+                }))*
+            };
+        }
+        let s = self.studio.read(cx);
+        let studio = part == Part::Studio;
+        let (looping, end) = match part {
+            Part::Player => (p.looping, p.total() / p.rate()),
+            Part::Studio => (s.looping, s.total),
+        };
+        // The marker's own start is what one goes back to.
+        let start = match s.clip() {
+            Some(c) if studio && s.head > c.start() + 0.01 => c.start(),
+            _ => 0.0,
+        };
+        let by = if studio { 0.1 } else { 1.0 };
+        let line = |which: &str| Command::Line {
+            which: which.into(),
+        };
+        let root = v_flex()
+            .id("auriscope")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(theme::back())
+            .text_color(theme::ink())
+            .on_action(cx.listener(|this, _: &OpenFile, _, cx| this.ask_file(cx)));
+        let root = on!(root,
+            Toggle => Command::Toggle,
+            ToStart => Command::Seek { at: start },
+            ToEnd => Command::Seek { at: end },
+            LoopKey => Command::Loop { on: !looping },
+            FitKey => Command::Fit,
+            Closer => Command::Zoom { by: 1.0 / 1.4 },
+            Further => Command::Zoom { by: 1.4 },
+            Back => Command::Nudge { by: -by },
+            Forward => Command::Nudge { by },
+            Escape => if studio { Command::Escape } else { Command::Unselect },
+        );
+        // The Player has none of these: there the keys do nothing.
+        let root = if studio {
+            on!(root,
+                RecordKey => Command::Record { again: false },
+                KeepKey => Command::Keep,
+                SkipKey => Command::Skip,
+                DryKey => Command::PlayDry,
+                AllKey => Command::PlayAll,
+                MarkerKey => Command::Marker,
+                ReferenceKey => Command::Reference,
+                MoveKey => Command::Tool { name: Tool::Move },
+                SelectKey => Command::Tool { name: Tool::Select },
+                SplitKey => Command::Tool { name: Tool::Split },
+                UndoKey => Command::Undo,
+                RedoKey => Command::Redo,
+                CutKey => Command::Cut,
+                MuteKey => Command::Mute,
+                PreviousLine => line("previous"),
+                NextLine => line("next"),
+            )
+        } else {
+            root
+        };
+        root.on_mouse_move(cx.listener(|this, e, _, cx| this.moved(e, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.up(cx)))
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, _| this.drag = None),
+            )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if let Some(path) = paths.paths().first() {
+                    let path: PathBuf = path.clone();
+                    this.run(Command::Open { path }, cx);
+                }
+            }))
+            .child(self.title_bar(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .map(|h| match (part, open) {
+                        (Part::Studio, _) => h.child(self.stage(cx)),
+                        (_, false) => h.child(self.blank(hint, cx)),
+                        _ => h.child(self.sound(cx)).child(self.side(cx)),
+                    }),
+            )
+            .map(|v| match part {
+                Part::Player => v.child(self.transport(cx)),
+                Part::Studio => v.children(self.deck(cx)),
+            })
+    }
+}

@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.frdcmp.Auriscope</id>
   <name>Auriscope</name>
-  <summary>Play a file and see it: waveform, spectrogram, spectrum</summary>
+  <summary>Play, see, record and edit sound</summary>
   <developer id="io.github.frdcmp">
     <name>Francesco De Campo</name>
   </developer>
@@ -11,20 +11,20 @@
 
   <description>
     <p>
-      Auriscope is an audio player and analyser, and a voice recorder. Open a file and it
-      shows the waveform, a whole-file spectrogram and a live spectrum, with
-      loudness and level measurements alongside.
+      The Player opens a file and shows its waveform, a whole-file spectrogram and a
+      live spectrum, with loudness and level measurements alongside. The Studio
+      records and edits on one track, led by a script in Excel or CSV when there is one.
     </p>
     <p>Features:</p>
     <ul>
-      <li>Waveform with min/max envelope, RMS overlay, dB scale and up to 4096x vertical zoom</li>
+      <li>Recording line by line from a spreadsheet, with references to hear first, automatic cutting and checks on every take</li>
+      <li>Editing on the track: trim, fades, cut, split, move, remove pauses, undo</li>
+      <li>Effects and voice presets</li>
+      <li>Waveform with peaks, RMS and a dB scale, down to the single sample</li>
       <li>Whole-file spectrogram that refines itself as you zoom, with optional time-frequency reassignment for razor-thin harmonics</li>
-      <li>Palettes: Amber, Ember, Magma, Inferno, Viridis, Plasma, Turbo, Grey and a custom three-colour gradient</li>
-      <li>Merged view: the waveform drawn over the spectrogram, each with its own opacity</li>
+      <li>Palettes: Amber, Ember, Magma, Inferno, Viridis, Plasma, Turbo and Grey</li>
       <li>Realtime spectrum analyser during playback</li>
       <li>Integrated, short-term and momentary loudness, loudness range, sample and true peak, RMS, DC offset, clipping count</li>
-      <li>RIFF/WAVE header inspector: chunks, Broadcast Wave metadata, INFO tags and cue markers</li>
-      <li>Loop ranges on the time ruler with draggable handles</li>
       <li>Decodes WAV, AIFF, CAF, FLAC, ALAC, APE, MP3, AAC, Vorbis, Opus in Ogg, MP4 and Matroska containers</li>
     </ul>
     <p>
@@ -40,7 +40,7 @@
   <screenshots>
     <screenshot type="default">
       <image>https://raw.githubusercontent.com/frdcmp/auriscope/main/assets/screenshot.png</image>
-      <caption>A log sweep and a tone, with the clipped region flagged in red</caption>
+      <caption>A log sweep and two tones, with the clipped region flagged in red</caption>
     </screenshot>
   </screenshots>
 
@@ -77,6 +77,14 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.4.0" date="2026-12-27">
+      <description>
+        <p>A new window, drawn from nothing, with two rooms: the Player and the Studio.</p>
+        <p>The Studio records and edits on one track, with a marker for every file. A script in Excel or CSV leads the session: each line is shown big, its reference plays first, the recording is cut around the voice and its marker takes that length. Save the spreadsheet and the open window follows. Shortest and longest durations are drawn on the track while you speak.</p>
+        <p>auriscope-cli makes a script template and checks a script, row by row. On Linux, auriscope ctl drives the open window from a script or an assistant.</p>
+        <p>Projects and scripts made with 0.3 open as before. Not in the new window yet: dragging the equaliser's curve, custom colours, the waveform over the spectrogram.</p>
+      </description>
+    </release>
     <release version="0.3.1" date="2026-12-27">
       <description>
         <p>

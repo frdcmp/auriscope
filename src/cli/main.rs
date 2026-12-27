@@ -28,7 +28,7 @@ use auriscope::audio::{DecodedAudio, decode_file};
 use auriscope::effects::{self, Preset};
 use auriscope::plot::figure::{ColorBar, Overlay, WaveScale};
 use auriscope::plot::{Figure, Lane, Text, Theme, write_png};
-use auriscope::report;
+use auriscope::{report, session, sheet};
 
 const HELP: &str = "\
 Auriscope CLI — audio analysis without a window
@@ -38,15 +38,20 @@ Usage:
   auriscope-cli qc      PATH --spec SPEC.toml [options]
   auriscope-cli render  FILE [options]
   auriscope-cli fx      PATH --preset NAME -o OUT.wav
+  auriscope-cli script  template LINES.xlsx
+  auriscope-cli script  check    LINES.xlsx
 
 PATH is a file, or a folder: a folder is walked to any depth and every audio
 file under it is measured, one JSON object per line.
 
 Commands:
-  analyze   write what the sidebar knows about the file, as JSON
+  analyze   write everything measured about the file, as JSON
   qc        check files against a delivery spec; exit 1 if any fail
   render    write the waveform and spectrogram as an annotated PNG
   fx        put effects on it, into new WAV files
+  script    the spreadsheet of a recording session: `template` writes one to
+            fill in (.xlsx or .csv), `check` says what is wrong, row by row,
+            as JSON; exit 1 if it can't be recorded yet
 
 fx options:
       --preset P       a preset's name, or a .toml file
@@ -181,6 +186,7 @@ fn run() -> Result<()> {
         "qc" => qc(&args),
         "render" => render(&args),
         "fx" => fx(&args),
+        "script" => script(&args),
         other => bail!("unknown command {other:?}; try --help"),
     }
 }
@@ -768,6 +774,61 @@ fn render_failures(rows: &[Row], dir: &Path, note: &dyn Fn(&str)) -> Result<()> 
 }
 
 /// Effects, always into new files: what was there stays as it was.
+/// The spreadsheet a recording session is led by.
+fn script(args: &Args) -> Result<()> {
+    let [_, what, path] = args.positional.as_slice() else {
+        bail!("script template FILE, or script check FILE");
+    };
+    let path = Path::new(path);
+    match what.as_str() {
+        "template" => {
+            if path.exists() {
+                bail!("{} is already there", path.display());
+            }
+            sheet::template(path)?;
+            println!("{}", path.display());
+            Ok(())
+        }
+        "check" => {
+            let read = sheet::read(path)?;
+            let folder = path.parent().unwrap_or(Path::new(""));
+            let ready = read.problems.iter().all(|p| !p.stops);
+            let lines = read.lines.iter().zip(&read.rows).map(|(l, row)| {
+                let reference = l.reference.as_ref().map(|r| folder.join(r));
+                let asked = l.target_secs.or(l.min_secs).or(l.max_secs).is_some();
+                let heard = reference.filter(|_| !asked).filter(|r| r.is_file());
+                let heard = heard.and_then(|r| session::voice_length(&r));
+                let about = l
+                    .target_secs
+                    .or(heard)
+                    .or_else(|| sheet::guess_secs(&l.text));
+                json!({
+                    "row": row,
+                    "file": l.id,
+                    "text": l.text,
+                    "about_secs": about.map(|s| (s * 10.0).round() / 10.0),
+                    "min_secs": l.min_secs,
+                    "max_secs": l.max_secs,
+                    "reference": l.reference,
+                    "effect": l.preset,
+                })
+            });
+            let report = json!({
+                "ready": ready,
+                "problems": read.problems,
+                "ignored_columns": read.ignored,
+                "lines": lines.collect::<Vec<_>>(),
+            });
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if !ready {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        other => bail!("script {other}: template or check"),
+    }
+}
+
 fn fx(args: &Args) -> Result<()> {
     if args.has("list") {
         for (key, text) in effects::BUILT_IN {

@@ -1,21 +1,48 @@
 # Recording and editing
 
-For whoever needs a person's voice: write the lines, open the window, and get back WAV
-files that were already measured and cut. It is made to be used by a program or a language
-model as much as by a person: you write the lines, they record, the report comes back to you.
+The Studio is one track with a marker for every file. A script, in Excel or CSV, leads the
+session: the person reads, listens and says what they like; you, a person or a program,
+write the lines and get back WAV files already cut, measured and named.
 
 ```bash
-auriscope record                        # the window: make a project, or open one
-auriscope record "Orc voices.auri"      # open a project; prints the report when it closes
-auriscope record take.wav               # edit a sound, in a new project
-auriscope record --new "Orc voices" --in FOLDER script.toml   # no window: makes the project, prints its file
-auriscope record "Orc voices.auri" --check                    # no window: what is left to do
-auriscope record --mics                 # the microphones; choose one with --mic "part of its name"
+auriscope-cli script template LINES.xlsx   # a script to fill in (or LINES.csv)
+auriscope-cli script check LINES.xlsx      # what is wrong in it, row by row, as JSON
+auriscope record LINES.xlsx                # the Studio, for a person; prints the report when it closes
+auriscope record LINES.xlsx --check        # no window: what is left to do
+auriscope record "Orc voices.auri"         # go on with a project
+auriscope record take.wav                  # edit a sound, in a new project
+auriscope record --new "Orc voices" --in FOLDER LINES.xlsx   # no window: makes the project, prints its file
+auriscope record --mics                    # the microphones; choose one with --mic "part of its name"
 ```
 
 Exit code: `0` everything recorded, `3` something is left, `1` it did not work. On a
 desktop the command waits until the window closes, so run it in the background and read
-the report when it ends.
+the report when it ends. In PowerShell add `| Out-String` to see what `auriscope` prints.
+
+## The script
+
+One row for each file. Take the template: its second sheet explains the columns and lists
+the effects. In your own file only `File` and `Text` have to be there, in any order, and
+columns it does not know are left alone, so notes for yourself can stay in it.
+
+| Column | |
+| :--- | :--- |
+| `File` | the file's name without `.wav`; a `/` makes a folder: `ORC/Fight_1`. Letters, digits, `_ - .` |
+| `Text` | what is said, shown big. A sound goes between stars: `*a long, tired growl*` |
+| `Direction` | how it is acted: the mood and the situation, one short sentence |
+| `Reference` | an audio file to hear first; its path starts from the spreadsheet's folder |
+| `Min seconds`, `Max seconds` | the length to stay within. Both empty: from the reference, if there is one |
+| `Effect` | the effect on the finished file, by name: see [EFFECTS.md](EFFECTS.md) |
+| `Retake` | asks for a line already recorded to be done again, and says why |
+
+`script check` answers with every line, its row and `about_secs`, how long the text takes to
+say: use it to choose the two limits. With mistakes it exits with `1` and says the row.
+
+**The spreadsheet is the source of truth.** It is only read, never written. Its project is a
+folder with the same name beside it, made the first time. Save the spreadsheet while the
+Studio is open and the list follows: a new row appears, a changed text is to be done again, a
+removed row leaves the list and its recordings stay in `audio/`. A save with a mistake in it
+is said in the window, and the list stays as it was.
 
 ## A project
 
@@ -33,7 +60,8 @@ when the project is opened.
 
 The `.auri` file is TOML. **The upper part is yours**: title, settings and `[[line]]`, with
 your comments; Auriscope leaves it as it is, even if you change it while the window is open
-(what you add is seen at the next opening). **Under the marked line Auriscope writes**: one
+(what you add is seen at the next opening). In the project of a spreadsheet the lines are in
+`script.csv` instead, a copy of the last one that was right: change the spreadsheet. **Under the marked line Auriscope writes**: one
 `[[recording]]` for each line that has something.
 
 ```toml
@@ -95,35 +123,52 @@ file follows at the next opening (remove it from `export/`, then `--check`).
 
 ## The window
 
+On the left the script: a green dot is done, a yellow one is to look at, an empty one is to
+record. On top the line to say, its limits, its effect and its reference. In the middle the
+track, with a marker for each line that has something.
+
+**R** plays the reference, if there is one, then records; **R** again stops. While you speak
+the green part of the track is where to end. The voice is then found and cut out of the
+silence around it, put in its marker, and the marker takes its length. **Enter** keeps it and
+goes to the next line.
+
 | Key | |
 | :--- | :--- |
 | **R** | record, and stop (Space stops too) |
-| **Space** | play from the playhead, or the selection; stop. **O**: without the effects. **L**: over and over |
-| **Enter** | keep the take and go on to the next line. **N**: skip the line. **↑ ↓**: move through the lines |
+| **Enter**, **N** | keep and next; skip |
+| **Space** | play the marker, or the selection; stop. **Shift+Space**: everything from here |
+| **O**, **P**, **L** | play without the effects; the reference; over and over |
+| **↑ ↓** | the line before, after |
 | **1 2 3** | the tools: move, select, split |
-| **Del** | take out the selection or the piece. **M**: leave silence there. **T**: keep only the selection |
-| **S** | split at the playhead. **U**: join with the next piece |
-| wheel, **+ −**, **F** | zoom; everything. Alt and the wheel: taller. Shift and the wheel: along |
+| **Del**, **Shift+Del** | take out the selection; leave silence there |
+| **M** | a marker at the playhead, in a project without a script |
+| **F**, **+ −**, wheel | everything; zoom. Shift and the wheel: along |
 | **Ctrl+Z**, **Ctrl+Shift+Z** | undo, redo |
 
-On the chosen piece: the white edges are the start and the end, the yellow triangles the
-fades, the label in the middle the volume (up and down). A double click on a triangle or on
-the label sets it back to zero. What is cut away stays in sight, faint, and can be pulled
-back. **Remove pauses** shortens every pause to about a tenth of a second. **Auto trim** goes
-back to the cut around the voice, **Whole take** to all of the recording.
+On the chosen marker the white edges are the start and the end of a piece, the yellow dots its
+fades; the body moves. What is cut away can always be pulled back. **Remove pauses**
+shortens every pause; **Reset the cut** goes back to the automatic one. The microphone is
+chosen at the top, with its input and a test: three seconds, then you hear them.
 
-The microphone's button has the list, the channel and a test: three seconds, then you hear
-them. The button beside it has the voices: the effects on this line. A take that is
-distorted, cut at an end, too quiet, noisy, too short or too long says so at once; it may be
-kept all the same.
+A take that is distorted, cut at an end, too quiet, noisy, too short or too long says so at
+once; it may be kept all the same. Edits are saved as they are made, and the finished file is
+made again when you leave the line. **Export markers** makes
+them all in `export/` and shows the folder.
 
-Edits are saved as they are made. A kept line's finished file is made again when you leave
-the line.
+**Without a script**: *New recording*, or open a sound. **M** cuts it into markers, each
+becomes a file; their names and effects are chosen above the track.
 
-## A script without a project
+## Driving it from outside
 
-`auriscope record script.toml` records into the script's own folder, the way it did before
-projects. The same keys, plus `out` (the folder, `recordings` if left out). In it:
+On Linux, `auriscope ctl` gives the open window any of these as a command, and answers with
+its state as JSON: `ctl open LINES.xlsx`, `ctl line ORC/Die`, `ctl record`, `ctl keep`,
+`ctl pauses`, `ctl undo`, `ctl export`. `auriscope ctl --help` has all of them. Not on
+Windows yet.
+
+## A TOML script
+
+`auriscope record script.toml` records into the script's own folder. It has the keys of a line
+above, plus `out` (the folder, `recordings` if left out). In it:
 
 - `ID.wav`: what was kept, edited, 16 bit, without effects; `fx/ID.wav`: the same with them;
 - `takes/`: every take, whole. Nothing is ever deleted;
@@ -146,14 +191,13 @@ Printed when the window closes:
 
 ## Working with a person
 
-1. Write **few** lines: ten or fifteen at a time, grouped by mood, the loud and tiring ones
-   last. Put them in a script and `--new` a project from it, or write a `.auri` file in a
-   folder of its own.
-2. `--check` it, then say to the person what is about to open and what it will ask, and
+1. `auriscope-cli script template`, then write **few** lines: ten or fifteen at a time,
+   grouped by mood, the loud and tiring ones last.
+2. `auriscope-cli script check` it, then say to the person what is about to open and what it will ask, and
    open it.
 3. Read the report. Look at `problems` of the kept takes; for a closer look use
    `auriscope-cli analyze` and `render`. You can measure a recording, not judge the acting:
    ask the person whether they like it.
-4. To have some done again, add `retake = "more angry, and closer to the microphone"` to
-   those lines and open it again. The reason is on the screen. The same reason asks once;
+4. To have some done again, write in their `Retake` column "more angry, and closer to the
+   microphone" (`retake = "…"` in TOML) and open it again. The reason is on the screen. The same reason asks once;
    write another to ask again.

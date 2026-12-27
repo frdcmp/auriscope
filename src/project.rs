@@ -43,6 +43,9 @@ pub struct Recording {
     pub file: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    /// The effects its finished file was made with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made_with: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retake_done: Option<String>,
     #[serde(rename = "take", default, skip_serializing_if = "Vec::is_empty")]
@@ -74,14 +77,22 @@ impl Recording {
             kept_take: self.kept_take,
             takes: takes.collect(),
             preset: self.preset.clone(),
+            made_with: self.made_with.clone(),
             retake_done: self.retake_done.clone(),
         }
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct State {
+    #[serde(default)]
     recording: Vec<Recording>,
+}
+
+#[derive(Serialize)]
+struct Head {
+    title: String,
+    script: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -112,6 +123,60 @@ pub(crate) fn bring_preset(folder: &Path, name: &str) -> Result<()> {
         .and_then(|()| std::fs::copy(&own, &here))
         .with_context(|| format!("copy {} into the project", own.display()))?;
     Ok(())
+}
+
+/// The spreadsheet of a project, where it was or, when the folder went
+/// somewhere without it, the copy that is kept inside. Presets beside it come
+/// along too.
+pub(crate) fn bring_sheet(folder: &Path, source: &Path) -> Result<PathBuf> {
+    let from = folder.join(source);
+    let ext = source.extension().unwrap_or_default();
+    let copy = folder.join("script").with_extension(ext);
+    if !from.is_file() {
+        if copy.is_file() {
+            return Ok(copy);
+        }
+        bail!("the script is not there any more: {}", from.display());
+    }
+    let bytes = std::fs::read(&from).with_context(|| format!("read {}", from.display()))?;
+    if from != copy && std::fs::read(&copy).ok().as_ref() != Some(&bytes) {
+        std::fs::write(&copy, &bytes).with_context(|| format!("write {}", copy.display()))?;
+    }
+    let beside = from.parent().unwrap_or(Path::new("")).join("effects");
+    for (_, preset) in crate::effects::in_folder(&beside) {
+        let to = folder
+            .join("effects")
+            .join(preset.file_name().unwrap_or_default());
+        if !to.exists() {
+            std::fs::create_dir_all(folder.join("effects"))?;
+            std::fs::copy(&preset, &to).with_context(|| format!("copy {}", preset.display()))?;
+        }
+    }
+    Ok(from)
+}
+
+/// The project of a spreadsheet: the folder beside it with the same name, made
+/// the first time.
+pub fn of_sheet(sheet: &Path) -> Result<PathBuf> {
+    let sheet = std::path::absolute(sheet)?;
+    let read = crate::sheet::read(&sheet)?;
+    let name = sheet.file_stem().unwrap_or_default().to_string_lossy();
+    let folder = sheet.parent().unwrap_or(Path::new(""));
+    let name = name.trim();
+    for name in [name.to_owned(), format!("{name} recordings")] {
+        let home = folder.join(&name);
+        let file = home.join(format!("{name}.{EXTENSION}"));
+        if file.is_file() {
+            return Ok(file);
+        }
+        if !home.exists() {
+            read.sound()?;
+            return create(folder, &name, Start::Script(&sheet));
+        }
+    }
+    bail!(
+        "there is already a folder called “{name}” beside the script, and it is not a project: rename one of the two"
+    );
 }
 
 /// The part that is not Auriscope's, and the rest.
@@ -151,6 +216,7 @@ pub fn save(file: &Path, report: &Report) -> Result<()> {
             kept_take: e.kept_take,
             file: e.file.as_deref().map(portable),
             preset: e.preset.clone(),
+            made_with: e.made_with.clone(),
             retake_done: e.retake_done.clone(),
             takes: e
                 .takes
@@ -162,6 +228,13 @@ pub fn save(file: &Path, report: &Report) -> Result<()> {
                 .collect(),
         })
         .collect::<Vec<_>>();
+    // A line taken out of the script may come back: what was recorded for it
+    // is remembered.
+    let gone = toml::from_str::<State>(tail).map(|s| s.recording);
+    let gone = gone.unwrap_or_default().into_iter();
+    let known = |r: &Recording| report.lines.iter().any(|e| e.id == r.id);
+    let mut recording = recording;
+    recording.extend(gone.filter(|r| !known(r)));
     out += &format!("\n\n{MARK}\n");
     if !recording.is_empty() {
         out += "\n";
@@ -206,6 +279,19 @@ pub fn create(folder: &Path, name: &str, start: Start<'_>) -> Result<PathBuf> {
     let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
     let text = match start {
         Start::Empty => first_line("line_1", "Line 1")?,
+        Start::Script(path) if crate::sheet::is_sheet(path) => {
+            crate::sheet::read(path)?.sound()?;
+            let path = std::path::absolute(path)?;
+            // Beside its script the two can move together.
+            let beside = std::path::absolute(folder)
+                .ok()
+                .and_then(|f| path.strip_prefix(f).ok().map(|p| Path::new("..").join(p)));
+            let source = portable(&beside.unwrap_or(path));
+            toml::to_string(&Head {
+                title: name.to_owned(),
+                script: source,
+            })?
+        }
         Start::Script(path) => {
             let script = Script::load(path)?;
             let own = script.lines.iter().filter_map(|l| l.preset.as_ref());
@@ -245,6 +331,7 @@ pub fn create(folder: &Path, name: &str, start: Start<'_>) -> Result<PathBuf> {
                 kept_take: None,
                 file: None,
                 preset: None,
+                made_with: None,
                 retake_done: None,
                 takes: vec![Recorded {
                     file: to.clone(),
@@ -288,20 +375,88 @@ fn first_line(id: &str, text: &str) -> Result<String> {
     Ok(toml::to_string(&Lines { line })?)
 }
 
-/// Adds a line at the end of a project, with a name of its own, and returns
-/// the name. The project has to be opened again to see it.
-pub fn add_line(file: &Path, text: &str) -> Result<String> {
+/// Where each `[[line]]` starts, and where the last one ends.
+fn blocks(head: &str) -> Vec<usize> {
+    let mut at = 0;
+    let mut found = Vec::new();
+    for l in head.split_inclusive('\n') {
+        if l.trim_start().starts_with("[[line]]") {
+            found.push(at);
+        }
+        at += l.len();
+    }
+    found.push(head.len());
+    found
+}
+
+/// Adds a line to a project that has its own, after another or at the end, and
+/// returns its name: `BASE_2`, `BASE_3`…
+pub fn insert_line(file: &Path, after: Option<usize>, base: &str, text: &str) -> Result<String> {
     let script = Script::load(file)?;
-    let taken: Vec<String> = script.slots()?.into_iter().map(|s| s.id).collect();
+    if script.sheet.is_some() {
+        bail!("the lines of this project come from its script: add a row there");
+    }
+    let slots = script.slots()?.into_iter().map(|s| s.id.to_lowercase());
+    let mut taken: Vec<String> = slots.collect();
+    taken.extend(script.recordings.iter().map(|r| r.id.to_lowercase()));
     let id = (1..)
-        .map(|n| format!("line_{n}"))
-        .find(|id| !taken.contains(id))
+        .map(|n| format!("{base}_{n}"))
+        .find(|id| !taken.contains(&id.to_lowercase()))
         .context("no free name for the line")?;
     let old = std::fs::read_to_string(file)?;
     let (head, tail) = halves(&old);
-    let new = format!("{}\n\n{}\n{tail}", head.trim_end(), first_line(&id, text)?);
+    let places = blocks(head);
+    let at = after.and_then(|i| places.get(i + 1)).copied();
+    let (before, rest) = head.split_at(at.unwrap_or(head.len()));
+    let new = format!(
+        "{}\n\n{}\n{rest}{tail}",
+        before.trim_end(),
+        first_line(&id, text)?
+    );
     write(file, &new)?;
     Ok(id)
+}
+
+/// Adds a line at the end.
+pub fn add_line(file: &Path, text: &str) -> Result<String> {
+    insert_line(file, None, "line", text)
+}
+
+/// Gives a line another name, in the lines and in what was recorded.
+pub(crate) fn rename_line(file: &Path, line: usize, from: &str, to: &str) -> Result<()> {
+    let old = std::fs::read_to_string(file)?;
+    let (head, tail) = halves(&old);
+    let places = blocks(head);
+    let (Some(a), Some(b)) = (places.get(line), places.get(line + 1)) else {
+        bail!("no such line");
+    };
+    let swap = |text: &str| -> String {
+        let is_id = |l: &str| {
+            let value = l.trim().strip_prefix("id").map(str::trim_start);
+            let value = value.and_then(|v| v.strip_prefix('=')).map(str::trim);
+            value.is_some_and(|v| v.trim_matches(['"', '\'']) == from)
+        };
+        let lines = text.split_inclusive('\n');
+        lines
+            .map(|l| match is_id(l) {
+                true => format!("id = \"{to}\"\n"),
+                false => l.to_owned(),
+            })
+            .collect()
+    };
+    let new = [&head[..*a], &swap(&head[*a..*b]), &head[*b..], &swap(tail)].concat();
+    write(file, &new)
+}
+
+/// Takes a line out. What was recorded for it stays on disk.
+pub(crate) fn remove_line(file: &Path, line: usize) -> Result<()> {
+    let old = std::fs::read_to_string(file)?;
+    let (head, tail) = halves(&old);
+    let places = blocks(head);
+    let (Some(a), Some(b)) = (places.get(line), places.get(line + 1)) else {
+        bail!("no such line");
+    };
+    write(file, &[&head[..*a], &head[*b..], tail].concat())
 }
 
 #[cfg(test)]
@@ -389,6 +544,93 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.starts_with("# mine\n"), "{text}");
         assert_eq!(text.matches(MARK).count(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_spreadsheet_leads_its_project() {
+        let dir = std::env::temp_dir().join(format!("auriscope-led-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("refs")).unwrap();
+        crate::audio::decoder::write_wav_i24(&dir.join("refs/a.wav"), 48_000, &[voice(2.0)])
+            .unwrap();
+        let sheet = dir.join("Orc.csv");
+        let write = |rows: &str| {
+            std::fs::write(&sheet, format!("File,Text,Reference,Effect\n{rows}")).unwrap();
+        };
+        write("a,Grr,refs/a.wav,\nb,Noo,,echo\n");
+        let file = of_sheet(&sheet).unwrap();
+        assert_eq!(file, dir.join("Orc/Orc.auri"));
+        assert_eq!(of_sheet(&sheet).unwrap(), file, "the same one again");
+        let mut s = open(&file);
+        // As long as the voice of the reference, one second.
+        assert!((s.slots[0].target_secs.unwrap() - 1.0).abs() < 0.05);
+        assert!(s.slots[0].max_secs.unwrap() > 1.2 && s.slots[1].max_secs.is_none());
+        s.add_take(0, &voice(2.0), 48_000).unwrap();
+        s.keep(0, 0).unwrap();
+        s.add_take(1, &voice(2.0), 48_000).unwrap();
+        s.keep(1, 0).unwrap();
+
+        // Another text is to be done again; a row that goes may come back.
+        write("b,Nooo!,,echo\n");
+        let mut s = open(&file);
+        assert_eq!(s.slots.len(), 1);
+        assert_eq!(s.report.lines[0].status, Status::Waiting);
+        assert_eq!(s.report.lines[0].takes.len(), 1);
+        s.skip(0).unwrap();
+        write("a,Grr,,\nb,Nooo!,,echo\n");
+        let s = open(&file);
+        assert_eq!(s.report.lines[0].status, Status::Kept);
+        assert_eq!(s.report.lines[1].status, Status::Skipped);
+
+        write("a,,,\n");
+        let e = Script::load(&file).unwrap_err().to_string();
+        assert!(e.contains("Row 2: Text is empty"), "{e}");
+        // The folder alone still opens, with its own copy.
+        write("a,Grr,,\n");
+        open(&file);
+        std::fs::remove_file(&sheet).unwrap();
+        assert_eq!(open(&file).slots.len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_long_sound_becomes_many_files() {
+        let dir = std::env::temp_dir().join(format!("auriscope-split-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let sound = dir.join("day.wav");
+        crate::audio::decoder::write_wav_i24(&sound, 48_000, &[voice(6.0)]).unwrap();
+        let file = create(&dir, "Day", Start::Audio(&sound)).unwrap();
+        let mut s = open(&file);
+        s.keep(0, 0).unwrap();
+        assert_eq!(s.split(0, 0, 4.0).unwrap(), 1);
+        assert_eq!(s.split(0, 0, 1.0).unwrap(), 1);
+        let ids = |s: &Session| s.slots.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&s), ["day", "day_2", "day_1"], "in the order of time");
+        assert!(s.split(1, 0, 0.5).is_err(), "not in this one");
+        s.rename(1, "MIDDLE/part").unwrap();
+        assert!(s.rename(0, "Middle/Part").is_err());
+        assert!(s.rename(0, "../x").is_err());
+        let long = |p: &str| {
+            let a = crate::audio::decode_file(&dir.join("Day").join(p), &|_| {}).unwrap();
+            a.info.duration_secs()
+        };
+        let check = |s: &Session| {
+            assert_eq!(ids(s), ["day", "MIDDLE/part", "day_1"]);
+            assert!((long("export/day.wav") - 1.0).abs() < 0.01);
+            assert!((long("export/MIDDLE/part.wav") - 3.0).abs() < 0.01);
+            assert!((long("export/day_1.wav") - 2.0).abs() < 0.01);
+        };
+        check(&s);
+        let mut s = open(&file);
+        check(&s);
+        s.remove(1).unwrap();
+        let mut s = open(&file);
+        assert_eq!(ids(&s), ["day", "day_1"]);
+        let new = s.insert(Some(0), "line", "One more").unwrap();
+        assert_eq!((new, s.slots[1].id.as_str()), (1, "line_1"));
+        assert_eq!(ids(&open(&file)), ["day", "line_1", "day_1"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
