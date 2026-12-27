@@ -111,8 +111,8 @@ pub enum Pull {
 pub const LOW: f32 = 60.0;
 /// So many places for effects are shown at least.
 const SLOTS: usize = 6;
-/// How tall the fader is.
-const FADER: f32 = 270.0;
+/// How tall the channel is, at the bottom of the panel.
+const STRIP: f32 = 250.0;
 /// How wide the name of something is at least, while it is typed.
 const NAMED: f32 = 110.0;
 /// What there is of a track to take it by, to make it taller.
@@ -229,7 +229,7 @@ fn switch(
     on: bool,
     colour: gpui_kit::Hsla,
     command: Command,
-) -> impl IntoElement + use<> {
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     let suite = suite.clone();
     div()
         .id(id)
@@ -933,11 +933,9 @@ impl Shell {
                 .border_color(theme::line())
         };
         v_flex()
-            .id("inspector")
             .w(px(RACK))
             .flex_none()
             .min_h_0()
-            .overflow_y_scroll()
             .bg(theme::panel())
             .border_r_1()
             .border_color(theme::line())
@@ -955,29 +953,38 @@ impl Shell {
                         ),
                 ),
             )
-            .when(there, |v| {
-                v.child(
-                    part()
-                        .child(
-                            h_flex()
-                                .justify_between()
-                                .child(heading(text::INSERTS))
-                                .child(h_flex().child(chains).child(power(
-                                    suite,
-                                    "rack-on",
-                                    on,
-                                    Command::EffectsOn { on: !on },
-                                ))),
+            .child(
+                v_flex()
+                    .id("inspector")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .when(there, |v| {
+                        v.child(
+                            part()
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .child(heading(text::INSERTS))
+                                        .child(h_flex().child(chains).child(power(
+                                            suite,
+                                            "rack-on",
+                                            on,
+                                            Command::EffectsOn { on: !on },
+                                        ))),
+                                )
+                                .children(chain_name(self))
+                                .child(v_flex().gap(px(2.)).children(inserts).children(free)),
                         )
-                        .children(chain_name(self))
-                        .child(v_flex().gap(px(2.)).children(inserts).children(free)),
-                )
-            })
-            .children(strip.map(|c| part().child(heading(text::CHANNEL)).child(c)))
-            .children(clip.map(|c| part().child(c)))
+                    })
+                    .children(clip.map(|c| part().child(c))),
+            )
+            .children(strip.map(|c| {
+                let part = div().flex_none().p_3().border_t_1();
+                part.border_color(theme::line()).child(c)
+            }))
     }
 
-    /// What there is to do to the clip as a whole.
     /// Pan, switches, the fader with its meter, and what they say, as on a mixer.
     fn channel(
         &self,
@@ -1013,8 +1020,7 @@ impl Shell {
         };
         let pan = div()
             .id("channel-pan")
-            .flex_1()
-            .h(px(22.))
+            .h(px(18.))
             .cursor_pointer()
             .child(views::pan(t.pan, colour, pans))
             .on_mouse_down(
@@ -1054,9 +1060,7 @@ impl Shell {
                     this.run(Command::Fader { db, track }, cx);
                 }
             }));
-        let meter = div().w(px(46.)).child(views::levels(level));
         let peak = says("channel-peak", text::decibels(top), over)
-            .w(px(46.))
             .cursor_pointer()
             .tooltip(|window, cx| Tooltip::new(text::PEAK_HINT).build(window, cx))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1065,31 +1069,43 @@ impl Shell {
                     cx.notify();
                 });
             }));
-        v_flex()
+        let named = |name: &'static str, what: AnyElement| {
+            v_flex()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme::dim())
+                        .child(name),
+                )
+                .child(what)
+        };
+        let side = v_flex()
+            .w(px(72.))
+            .flex_none()
+            .gap_1()
+            .child(named(text::PAN, pan.into_any_element()))
+            .child(says("channel-panned", text::panned(t.pan), theme::ink()))
+            .when(!master, |v| {
+                let each = self.switches(usize::MAX, t).map(|b| b.h(px(24.)));
+                v.child(v_flex().mt_1().gap_1().children(each))
+            })
+            .child(div().flex_1())
+            .child(named(text::PEAK, peak.into_any_element()))
+            .child(named(
+                text::VOLUME,
+                says("channel-db", text::decibels(db), theme::ink()).into_any_element(),
+            ));
+        h_flex()
+            .h(px(STRIP))
+            .items_stretch()
             .gap_2()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(pan)
-                    .child(says("channel-panned", text::panned(t.pan), theme::ink()).w(px(46.))),
-            )
-            .when(!master, |v| v.child(self.switches(usize::MAX, t)))
-            .child(
-                h_flex()
-                    .h(px(FADER))
-                    .items_stretch()
-                    .gap_2()
-                    .child(fader)
-                    .child(meter),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(says("channel-db", text::decibels(db), theme::ink()).flex_1())
-                    .child(peak),
-            )
+            .child(side)
+            .child(fader)
+            .child(div().w(px(44.)).child(views::levels(level)))
     }
 
+    /// What there is to do to the clip as a whole.
     fn clip_card(&self, s: &Studio) -> AnyElement {
         let (Some(c), Some(there)) = (s.sheet(), s.clip()) else {
             return div()
@@ -1229,14 +1245,13 @@ impl Shell {
     }
 
     /// Mute, solo and effects of a track, and its volume.
-    fn switches(&self, of: usize, t: &Track) -> impl IntoElement + use<> {
+    fn switches(&self, of: usize, t: &Track) -> [gpui_kit::Stateful<gpui_kit::Div>; 3] {
         let track = || Some(t.name.clone());
         let small = |id, label, on, colour, command| {
             switch(&self.suite, (id, of), label, on, colour, command)
         };
-        h_flex()
-            .gap_1()
-            .child(small(
+        [
+            small(
                 "mute",
                 "M",
                 t.mute,
@@ -1245,8 +1260,8 @@ impl Shell {
                     on: !t.mute,
                     track: track(),
                 },
-            ))
-            .child(small(
+            ),
+            small(
                 "solo",
                 "S",
                 t.solo,
@@ -1255,8 +1270,8 @@ impl Shell {
                     on: !t.solo,
                     track: track(),
                 },
-            ))
-            .child(small(
+            ),
+            small(
                 "fx",
                 "FX",
                 t.effects_on && !t.effects.is_empty(),
@@ -1265,7 +1280,8 @@ impl Shell {
                     on: !t.effects_on,
                     track: track(),
                 },
-            ))
+            ),
+        ]
     }
 
     fn name(
@@ -1361,7 +1377,7 @@ impl Shell {
             .when(high >= LOW, |v| {
                 v.child(
                     h_flex()
-                        .child(self.switches(i, t))
+                        .child(h_flex().gap_1().children(self.switches(i, t)))
                         .child(div().flex_1())
                         .child(
                             div()

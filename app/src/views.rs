@@ -915,7 +915,7 @@ pub fn fader(db: f32, colour: Hsla, lane: Lane) -> impl IntoElement {
         },
         move |b, (), window, cx| {
             let (x, y, w, h) = strip(b);
-            let mid = (x + w * 0.45).round();
+            let mid = (x + (w - 26.0) / 2.0).round();
             for (at, says) in [
                 (12.0, "12"),
                 (6.0, "6"),
@@ -935,20 +935,20 @@ pub fn fader(db: f32, colour: Hsla, lane: Lane) -> impl IntoElement {
                     theme::dim()
                 };
                 let tick = theme::ink().opacity(if at == 0.0 { 0.5 } else { 0.16 });
-                window.paint_quad(fill(rect(mid - 14.0, y - 0.5, 28.0, 1.0), tick));
+                window.paint_quad(fill(rect(mid - 18.0, y - 0.5, 36.0, 1.0), tick));
                 let wide = says.chars().count() as f32 * LETTER;
-                label(says, (x + w - 6.0 - wide, y), ink, window, cx);
+                label(says, (x + w - 2.0 - wide, y), ink, window, cx);
             }
             let slot = rect(mid - 2.5, y - 4.0, 5.0, h + 8.0);
             window.paint_quad(fill(slot, theme::back()).corner_radii(px(2.5)));
             let at = y + strip_y(db, h);
             let under = rect(mid - 1.0, at, 2.0, y + h - at);
             window.paint_quad(fill(under, colour));
-            let cap = rect(mid - 15.0, at - CAP / 2.0, 30.0, CAP);
+            let cap = rect(mid - 18.0, at - CAP / 2.0, 36.0, CAP);
             window.paint_quad(fill(cap, theme::soft()).corner_radii(px(4.0)));
-            let face = rect(mid - 14.0, at - CAP / 2.0 + 1.0, 28.0, CAP - 2.0);
+            let face = rect(mid - 17.0, at - CAP / 2.0 + 1.0, 34.0, CAP - 2.0);
             window.paint_quad(fill(face, theme::hover()).corner_radii(px(3.0)));
-            window.paint_quad(fill(rect(mid - 14.0, at - 1.0, 28.0, 2.0), theme::ink()));
+            window.paint_quad(fill(rect(mid - 17.0, at - 1.0, 34.0, 2.0), theme::ink()));
         },
     )
     .size_full()
