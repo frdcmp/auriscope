@@ -2022,21 +2022,25 @@ impl Shell {
                 on,
             )
         };
-        let plain = |id, name, command| act(&self.suite, id, name, "", command).ghost().small();
         let line = || div().w(px(1.)).h(px(20.)).mx_1p5().bg(theme::line());
-        let ripple = s.project().is_some_and(|p| p.ripple);
-        let take = s.sheet().map_or(0, |c| c.takes.len());
-        let undo = |id, icon, tip, can: bool, command| {
+        // On or off until it is pressed again.
+        let mode = |id, icon, tip, on: bool, command| {
+            lit(self.key(id, icon, tip, on, command).small(), on)
+        };
+        // Faint when there is nothing to do it to.
+        let does = |id, icon, tip, can: bool, command| {
             self.key(id, icon, tip, false, command)
                 .small()
                 .when(!can, |b| b.opacity(0.35))
         };
-        h_flex()
-            .flex_none()
-            .px_3()
-            .py_1p5()
-            .gap_1()
-            .border_b_1()
+        let ripple = s.project().is_some_and(|p| p.ripple);
+        let clip = s.clip().is_some();
+        let tools = h_flex()
+            .gap_0p5()
+            .p_0p5()
+            .rounded(px(7.))
+            .bg(theme::back())
+            .border_1()
             .border_color(theme::line())
             .child(tool(
                 "move",
@@ -2058,31 +2062,71 @@ impl Shell {
                 text::SPLIT,
                 "tool_split",
                 Tool::Split,
+            ));
+        h_flex()
+            .flex_none()
+            .px_3()
+            .py_1()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme::line())
+            .child(does(
+                "undo",
+                IconName::Undo2,
+                keys::tip(text::UNDO, "undo"),
+                s.can_undo(),
+                Command::Undo,
+            ))
+            .child(does(
+                "redo",
+                IconName::Redo2,
+                keys::tip(text::REDO, "redo"),
+                s.can_redo(),
+                Command::Redo,
             ))
             .child(line())
-            .child(plain("pauses", text::PAUSES, Command::Pauses))
-            .child(lit(
-                plain("snap", text::SNAP, Command::Snap { on: !s.snap }),
+            .child(tools)
+            .child(line())
+            .child(mode(
+                "snap",
+                IconName::Magnet,
+                keys::tip(text::SNAP_HINT, "snap"),
                 s.snap,
+                Command::Snap { on: !s.snap },
             ))
-            .child(
-                lit(
-                    plain("ripple", text::RIPPLE, Command::Ripple { on: !ripple }),
-                    ripple,
-                )
-                .tooltip(text::RIPPLE_HINT),
-            )
-            .when(take > 0, |h| {
-                h.child(plain("trim", text::TRIM, Command::Trim).tooltip(text::TRIM_HINT))
-            })
+            .child(mode(
+                "ripple",
+                IconName::ChevronsRight,
+                keys::tip(text::RIPPLE_HINT, "ripple"),
+                ripple,
+                Command::Ripple { on: !ripple },
+            ))
             .child(line())
+            .child(does(
+                "trim",
+                IconName::Crop,
+                keys::tip(text::TRIM_HINT, "trim"),
+                clip,
+                Command::Trim,
+            ))
+            .child(does(
+                "pauses",
+                IconName::FoldHorizontal,
+                keys::tip(text::PAUSES_HINT, "pauses"),
+                clip,
+                Command::Pauses,
+            ))
+            .child(div().flex_1())
             .child(
-                plain(
+                self.key(
                     "marker",
-                    text::ADD_MARKER,
+                    IconName::BookmarkPlus,
+                    keys::tip(text::ADD_MARKER_HINT, "add_marker"),
+                    false,
                     Command::AddMarker { name: None },
                 )
-                .tooltip(keys::tip(text::ADD_MARKER_HINT, "add_marker")),
+                .label(text::ADD_MARKER)
+                .small(),
             )
             .child(lit(
                 self.key(
@@ -2100,30 +2144,16 @@ impl Shell {
                 press::button("import")
                     .ghost()
                     .small()
-                    .icon(IconName::Plus)
+                    .icon(Icon::new(IconName::Import).text_color(theme::soft()))
                     .label(text::IMPORT)
+                    .tooltip(keys::tip(text::IMPORT_HINT, "import"))
                     .on_click(cx.listener(|this, _, _, cx| this.ask_sounds(None, cx))),
             )
-            .child(div().flex_1())
-            .child(undo(
-                "undo",
-                IconName::Undo2,
-                keys::tip(text::UNDO, "undo"),
-                s.can_undo(),
-                Command::Undo,
-            ))
-            .child(undo(
-                "redo",
-                IconName::Redo2,
-                keys::tip(text::REDO, "redo"),
-                s.can_redo(),
-                Command::Redo,
-            ))
             .child(line())
             .child(
                 self.key(
                     "further",
-                    IconName::Minus,
+                    IconName::ZoomOut,
                     keys::tip(text::FURTHER, "zoom_out"),
                     false,
                     Command::Zoom { by: 1.4 },
@@ -2133,7 +2163,7 @@ impl Shell {
             .child(
                 self.key(
                     "closer",
-                    IconName::Plus,
+                    IconName::ZoomIn,
                     keys::tip(text::CLOSER, "zoom_in"),
                     false,
                     Command::Zoom { by: 1.0 / 1.4 },
@@ -2141,9 +2171,14 @@ impl Shell {
                 .small(),
             )
             .child(
-                act(&self.suite, "fit-all", "Fit", "zoom_all", Command::Fit)
-                    .ghost()
-                    .small(),
+                self.key(
+                    "fit-all",
+                    IconName::MoveHorizontal,
+                    keys::tip(text::FIT, "zoom_all"),
+                    false,
+                    Command::Fit,
+                )
+                .small(),
             )
     }
 
