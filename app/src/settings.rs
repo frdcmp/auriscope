@@ -1,21 +1,28 @@
-//! The settings: what a stop does, and the key commands.
+//! The settings: of the program, a page for each kind, and of the project that is
+//! open.
 
+use auriscope::audio::engine;
+use auriscope::project::MASTER;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, KeystrokeEvent, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px, relative,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, KeystrokeEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px, relative,
 };
 
-use crate::control::Command;
+use crate::control::{Command, Page, Part};
 use crate::keys::{self, Group, Shortcut};
-use crate::stage::{key_cap, lit};
+use crate::stage::{act, devices, key_cap, lit, mic_inputs, mics, rate_menu};
+use crate::studio::Phase;
+use crate::suite::Suite;
 use crate::window::Shell;
-use crate::{press, text, theme};
+use crate::{press, text, theme, update, views};
 
 pub struct Settings {
     find: Entity<InputState>,
@@ -64,42 +71,426 @@ pub fn catch(shell: &mut Shell, e: &KeystrokeEvent, cx: &mut Context<Shell>) {
 }
 
 pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
-    if !shell.suite.player.read(cx).settings {
-        return None;
-    }
-    let returns = shell.studio.read(cx).prefs.stop_returns;
-    let press = |command: Command| {
-        let suite = shell.suite.clone();
-        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-            suite.press(command.clone(), cx);
-        }
+    let page = shell.suite.player.read(cx).settings?;
+    let suite = &shell.suite;
+    let studio = shell.studio.read(cx);
+    let project = studio.name().filter(|_| suite.part(cx) == Part::Studio);
+    // Closed while its page was open.
+    let page = match page {
+        Page::Project if project.is_none() => Page::Audio,
+        page => page,
     };
-    let shut = Command::Settings { on: false };
-    let head = h_flex()
-        .justify_between()
+    let shut = Command::Settings { page: None };
+    let entry = |icon, name: SharedString, to: Page| {
+        let on = to == page;
+        let suite = suite.clone();
+        h_flex()
+            .id(format!("settings-{to:?}"))
+            .h(px(32.))
+            .flex_none()
+            .px_2()
+            .gap_2()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_size(px(13.5))
+            .map(|d| match on {
+                true => d
+                    .bg(theme::accent().opacity(0.16))
+                    .text_color(theme::accent()),
+                false => d.hover(|d| d.bg(theme::raised())),
+            })
+            .child(Icon::new(icon).small())
+            .child(div().min_w_0().truncate().child(name))
+            .on_click(move |_, _, cx| suite.press(Command::Settings { page: Some(to) }, cx))
+    };
+    let group = |name: &'static str| {
+        div()
+            .px_2()
+            .pt_3()
+            .pb_1()
+            .text_size(px(12.))
+            .text_color(theme::dim())
+            .child(name)
+    };
+    let side = v_flex()
+        .w(px(216.))
+        .flex_none()
+        .p_3()
+        .gap_0p5()
+        .bg(theme::back())
+        .border_r_1()
+        .border_color(theme::line())
         .child(
             div()
-                .text_size(px(18.))
+                .px_2()
+                .pt_1()
+                .text_size(px(16.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text::SETTINGS),
         )
+        .child(group(text::OF_PROGRAM))
+        .children(PAGES.map(|(to, icon, name)| entry(icon, name.into(), to)))
+        .when_some(project, |v, name| {
+            v.child(group(text::OF_PROJECT)).child(entry(
+                IconName::Folder,
+                name.into(),
+                Page::Project,
+            ))
+        });
+    let title = PAGES.iter().find(|p| p.0 == page).map(|p| p.2);
+    let head = h_flex()
+        .flex_none()
+        .justify_between()
         .child(
-            press::button("settings-shut")
+            div()
+                .text_size(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.unwrap_or(text::OF_PROJECT)),
+        )
+        .child(
+            act(suite, "settings-shut", "✕", "", shut.clone())
                 .ghost()
-                .small()
-                .label("✕")
-                .on_click(press(shut.clone())),
+                .small(),
         );
-    let choice = |id, label, on: bool| {
-        let b = press::button(id).small().label(label);
-        lit(b, returns == on).on_click(press(Command::StopReturns { on }))
+    let said = match suite.part(cx) {
+        Part::Studio => studio
+            .error
+            .clone()
+            .or_else(|| studio.said.as_ref().map(|s| s.0.clone())),
+        Part::Player => {
+            let p = suite.player.read(cx);
+            p.error.clone().or_else(|| p.said.clone())
+        }
+    };
+    let note = match page {
+        Page::Keys => match &shell.settings.note {
+            Some(note) => (note.clone(), theme::warn()),
+            None => (text::KEYS_HINT.into(), theme::dim()),
+        },
+        _ => (said.unwrap_or_default(), theme::warn()),
+    };
+    let body = match page {
+        Page::Audio => audio(suite, cx),
+        Page::Playback => playback(suite, cx),
+        Page::NewProjects => new_projects(suite, cx),
+        Page::Keys => key_commands(shell, cx),
+        Page::Version => version(suite, cx),
+        Page::Project => project_page(suite, cx),
+    };
+    let card = h_flex()
+        .id("settings")
+        // Pressing on it is not pressing beside it.
+        .occlude()
+        .items_stretch()
+        .w(px(880.))
+        .max_w(relative(0.96))
+        .h(px(560.))
+        .max_h(relative(0.92))
+        .overflow_hidden()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(theme::line())
+        .bg(theme::panel())
+        .shadow_lg()
+        .child(side)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .p_4()
+                .gap_3()
+                .child(head)
+                .child(body)
+                .child(
+                    div()
+                        .h(px(18.))
+                        .flex_none()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(note.1)
+                        .child(note.0),
+                ),
+        );
+    let suite = suite.clone();
+    let over = div()
+        .id("settings-over")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme::back().opacity(0.7))
+        .on_click(move |_, _, cx| suite.press(shut.clone(), cx))
+        .child(card);
+    Some(over.into_any_element())
+}
+
+const PAGES: [(Page, IconName, &str); 5] = [
+    (Page::Audio, IconName::AudioLines, text::AUDIO),
+    (Page::Playback, IconName::Play, text::PLAYBACK),
+    (Page::NewProjects, IconName::FolderPlus, text::NEW_PROJECTS),
+    (Page::Keys, IconName::Keyboard, text::KEYS),
+    (Page::Version, IconName::Info, text::VERSION),
+];
+
+/// One setting: its name, what there is to know about it, and what changes it.
+fn setting(name: &str, hint: impl Into<SharedString>, by: impl IntoElement) -> Div {
+    let hint = hint.into();
+    h_flex()
+        .min_h(px(56.))
+        .flex_none()
+        .py_2()
+        .gap_4()
+        .border_b_1()
+        .border_color(theme::line())
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(div().text_size(px(13.5)).child(name.to_owned()))
+                .when(!hint.is_empty(), |v| {
+                    v.child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(theme::dim())
+                            .child(hint),
+                    )
+                }),
+        )
+        .child(h_flex().flex_none().gap_2().child(by))
+}
+
+/// The settings of a page, one under the other.
+fn all(id: &'static str, of: Vec<Div>) -> AnyElement {
+    v_flex()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .children(of)
+        .into_any_element()
+}
+
+fn switch(suite: &Suite, id: &'static str, on: bool, make: fn(bool) -> Command) -> Switch {
+    let suite = suite.clone();
+    Switch::new(id)
+        .checked(on)
+        .cursor_pointer()
+        .on_click(move |on, _, cx| suite.press(make(*on), cx))
+}
+
+/// What is chosen, and a press shows the others.
+fn chosen(id: &'static str, now: String) -> Button {
+    press::button(id)
+        .small()
+        .max_w(px(300.))
+        .label(now)
+        .dropdown_caret(true)
+}
+
+fn audio(suite: &Suite, cx: &App) -> AnyElement {
+    let s = suite.studio.read(cx);
+    let prefs = &s.prefs;
+    let to = suite.clone();
+    let out = prefs.speakers.clone();
+    let out = chosen("speakers", out.unwrap_or(text::SYSTEM_OUTPUT.into())).dropdown_menu(
+        move |menu, _, cx| {
+            let wanted = to.studio.read(cx).prefs.speakers.as_deref();
+            let all = engine::devices().unwrap_or_default();
+            devices(&to, menu, text::SYSTEM_OUTPUT, all, wanted, |name| {
+                Command::Speakers { name }
+            })
+        },
+    );
+    let test = Command::SpeakersTest;
+    let out = h_flex().gap_2().child(out).child(
+        act(suite, "speakers-test", text::TEST, "", test)
+            .small()
+            .tooltip(text::TEST_OUTPUT_HINT),
+    );
+    let to = suite.clone();
+    let mic = prefs.mic.clone().unwrap_or(text::SYSTEM_MIC.into());
+    let mic = chosen("settings-mic", mic).dropdown_menu(move |menu, _, cx| mics(&to, menu, cx));
+    let (about, open) = match &s.mic {
+        Ok(m) => (text::mic_is(m.sample_rate, m.channels), true),
+        Err(e) => (e.clone(), false),
+    };
+    let mut rows = vec![
+        setting(text::OUTPUT_DEVICE, text::OUTPUT_DEVICE_HINT, out),
+        setting(text::MICROPHONE, about, mic),
+    ];
+    if s.mic.as_ref().is_ok_and(|m| m.channels > 1) {
+        let to = suite.clone();
+        let now = match prefs.channel {
+            Some(n) => text::mic_input(n + 1),
+            None => text::VOICE_INPUT.into(),
+        };
+        let menu = chosen("settings-channel", now)
+            .dropdown_menu(move |menu, _, cx| mic_inputs(&to, menu, cx));
+        rows.push(setting(text::MIC_CHANNEL, text::MIC_CHANNEL_HINT, menu));
+    }
+    rows.push(match open {
+        true => {
+            let testing = matches!(s.phase, Phase::Testing(_));
+            let hint = match testing {
+                true => text::TESTING,
+                false => text::MIC_LEVEL_HINT,
+            };
+            let level = div()
+                .w(px(160.))
+                .h(px(13.))
+                .child(views::meter([s.level, s.level]));
+            let test = act(suite, "settings-mic-test", text::TEST, "", Command::MicTest);
+            let by = h_flex()
+                .gap_3()
+                .child(level)
+                .child(lit(test.small(), testing));
+            setting(text::MIC_LEVEL, hint, by)
+        }
+        false => setting(text::MIC_LEVEL, text::MIC_CLOSED, div()),
+    });
+    all("settings-audio", rows)
+}
+
+fn playback(suite: &Suite, cx: &App) -> AnyElement {
+    let prefs = &suite.studio.read(cx).prefs;
+    let stops = |id, label, on: bool| {
+        let b = act(suite, id, label, "", Command::StopReturns { on });
+        lit(b.small(), prefs.stop_returns == on)
     };
     let stop = h_flex()
         .gap_2()
-        .child(div().w(px(120.)).flex_none().child(text::ON_STOP))
-        .child(choice("stop-returns", text::STOP_RETURNS, true))
-        .child(choice("stop-stays", text::STOP_STAYS, false));
+        .child(stops("stop-returns", text::STOP_RETURNS, true))
+        .child(stops("stop-stays", text::STOP_STAYS, false));
+    let hear = switch(suite, "hear-others", prefs.hear_others, |on| {
+        Command::HearOthers { on }
+    });
+    let rows = vec![
+        setting(text::ON_STOP, "", stop),
+        setting(text::HEAR, text::HEAR_HINT, hear),
+    ];
+    all("settings-playback", rows)
+}
 
+fn new_projects(suite: &Suite, cx: &mut Context<Shell>) -> AnyElement {
+    let prefs = &suite.studio.read(cx).prefs;
+    let (place, own, rate) = (prefs.projects(), prefs.folder.is_some(), prefs.rate);
+    let usual = Command::ProjectsFolder { path: None };
+    let folder = h_flex()
+        .gap_2()
+        .when(own, |h| {
+            h.child(
+                act(suite, "folder-usual", text::USUAL, "", usual)
+                    .ghost()
+                    .small(),
+            )
+        })
+        .child(
+            press::button("folder-change")
+                .small()
+                .label(text::CHANGE)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.ask_folder(cx, |path| Command::ProjectsFolder { path: Some(path) });
+                })),
+        );
+    let to = suite.clone();
+    let rates = chosen("new-rate", text::khz(rate))
+        .dropdown_menu(move |menu, _, _| rate_menu(&to, menu, rate, |hz| Command::NewRate { hz }));
+    let rows = vec![
+        setting(text::PROJECTS_FOLDER, place.display().to_string(), folder),
+        setting(text::PROJECT_RATE, text::NEW_RATE_HINT, rates),
+    ];
+    all("settings-new", rows)
+}
+
+fn version(suite: &Suite, cx: &App) -> AnyElement {
+    let on = suite.studio.read(cx).prefs.look_for_newer;
+    let mut rows = vec![setting(
+        text::THIS_VERSION,
+        "",
+        div()
+            .text_size(px(13.))
+            .text_color(theme::soft())
+            .child(update::CURRENT),
+    )];
+    if cfg!(feature = "update-check") {
+        let look = switch(suite, "look-for-newer", on, |on| Command::LookForNewer {
+            on,
+        });
+        rows.push(setting(
+            text::LOOK_FOR_NEWER,
+            text::LOOK_FOR_NEWER_HINT,
+            look,
+        ));
+    }
+    if let Some(dir) = auriscope::effects::config_dir() {
+        let place = dir.display().to_string();
+        let show = press::button("own-files")
+            .small()
+            .label(text::SHOW_FOLDER)
+            .on_click(move |_, _, cx| cx.reveal_path(&dir));
+        rows.push(setting(text::OWN_FILES, place, show));
+    }
+    all("settings-version", rows)
+}
+
+fn project_page(suite: &Suite, cx: &App) -> AnyElement {
+    let s = suite.studio.read(cx);
+    let Some(session) = &s.session else {
+        return div().into_any_element();
+    };
+    let (p, file) = (&session.project, session.file.clone());
+    let show = {
+        let file = file.clone();
+        press::button("project-place")
+            .small()
+            .label(text::SHOW_FOLDER)
+            .on_click(move |_, _, cx| cx.reveal_path(&file))
+    };
+    let (to, now) = (suite.clone(), p.sample_rate);
+    let rate = chosen("project-rate", text::khz(now)).dropdown_menu(move |menu, _, _| {
+        rate_menu(&to, menu, now, |hz| Command::SampleRate { hz })
+    });
+    let out = |id, label, on: bool| {
+        let track = Some(MASTER.to_owned());
+        let b = act(suite, id, label, "", Command::TrackStereo { on, track });
+        lit(b.small(), p.master.stereo == on)
+    };
+    let out = h_flex()
+        .gap_2()
+        .child(out("out-stereo", text::OUT_STEREO, true))
+        .child(out("out-mono", text::OUT_MONO, false));
+    let ripple = switch(suite, "project-ripple", p.ripple, |on| Command::Ripple {
+        on,
+    });
+    // Panels of their own: the settings make room for them.
+    let opens = |id: &'static str, command: Command| {
+        let suite = suite.clone();
+        press::button(id)
+            .small()
+            .label(text::SHOW)
+            .on_click(move |_, _, cx| {
+                suite.press(Command::Settings { page: None }, cx);
+                suite.press(command.clone(), cx);
+            })
+    };
+    let history = opens("project-history", Command::HistoryPanel { on: true });
+    let export = opens("project-export", Command::ExportPanel { on: true });
+    let rows = vec![
+        setting(text::PLACE, file.display().to_string(), show),
+        setting(text::PROJECT_RATE, text::PROJECT_RATE_HINT, rate),
+        setting(text::PROJECT_OUT, text::PROJECT_OUT_HINT, out),
+        setting(text::PROJECT_RIPPLE, text::PROJECT_RIPPLE_HINT, ripple),
+        setting(text::PROJECT_HISTORY, "", history),
+        setting(text::PROJECT_EXPORT, "", export),
+    ];
+    all("settings-project", rows)
+}
+
+fn key_commands(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
     let settings = &shell.settings;
     let wanted = settings.find.read(cx).value().trim().to_lowercase();
     let has = |s: &&Shortcut| {
@@ -125,12 +516,8 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let list: Vec<_> = list.collect();
     let find = h_flex()
         .gap_2()
-        .child(
-            div()
-                .flex_1()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(text::KEYS),
-        )
+        .flex_row_reverse()
+        .justify_between()
         .when(keys::any_changed(), |h| {
             h.child(
                 press::button("keys-reset")
@@ -143,23 +530,11 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                     })),
             )
         })
-        .child(div().w(px(220.)).child(Input::new(&settings.find).small()));
-    let card = v_flex()
-        .id("settings")
-        // Pressing on it is not pressing beside it.
-        .occlude()
-        .w(px(720.))
-        .max_w(relative(0.96))
-        .h(relative(0.9))
-        .p_5()
-        .gap_4()
-        .rounded(px(12.))
-        .border_1()
-        .border_color(theme::line())
-        .bg(theme::panel())
-        .shadow_lg()
-        .child(head)
-        .child(stop)
+        .child(div().w(px(240.)).child(Input::new(&settings.find).small()));
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .gap_2()
         .child(find)
         .child(
             v_flex()
@@ -169,29 +544,7 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                 .overflow_y_scroll()
                 .children(list),
         )
-        .child(
-            div()
-                .h(px(18.))
-                .flex_none()
-                .text_size(px(12.5))
-                .text_color(match settings.note {
-                    Some(_) => theme::warn(),
-                    None => theme::dim(),
-                })
-                .child(settings.note.clone().unwrap_or(text::KEYS_HINT.into())),
-        );
-    let over = div()
-        .id("settings-over")
-        .absolute()
-        .inset_0()
-        .occlude()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(theme::back().opacity(0.7))
-        .on_click(press(shut))
-        .child(card);
-    Some(over.into_any_element())
+        .into_any_element()
 }
 
 /// A command, its keys, and what changes them.

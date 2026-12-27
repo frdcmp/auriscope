@@ -215,6 +215,8 @@ impl Level {
 
 pub struct Studio {
     pub prefs: Prefs,
+    /// The Player is in front.
+    resting: bool,
     pub session: Option<Session>,
     sounds: HashMap<PathBuf, Arc<Sound>>,
     pub clips: Vec<Clip>,
@@ -308,6 +310,23 @@ pub struct Studio {
 }
 
 /// A sound that is in no file.
+/// A short tone at the left, then one at the right.
+fn beeps() -> Vec<Vec<f32>> {
+    const LONG: usize = 19_200;
+    let tone = |hz: f32| {
+        (0..LONG).map(move |i| {
+            // Soft at both ends, or it clicks.
+            let edge = i.min(LONG - 1 - i) as f32 / 960.0;
+            (std::f32::consts::TAU * hz * i as f32 / 48_000.0).sin() * 0.1 * edge.min(1.0)
+        })
+    };
+    let still = || std::iter::repeat_n(0.0, LONG);
+    vec![
+        tone(440.0).chain(still()).collect(),
+        still().chain(tone(660.0)).collect(),
+    ]
+}
+
 fn sound(channels: Vec<Vec<f32>>, rate: u32) -> Arc<DecodedAudio> {
     let info = FileInfo {
         path: PathBuf::new(),
@@ -420,6 +439,7 @@ impl Studio {
     pub fn new() -> Self {
         Self {
             prefs: Prefs::load(),
+            resting: false,
             session: None,
             sounds: HashMap::new(),
             clips: Vec::new(),
@@ -1556,15 +1576,25 @@ impl Studio {
     /// The Player is in front: nothing plays here, and the microphone's light
     /// goes off.
     pub fn rest(&mut self) {
+        self.resting = true;
         self.stop();
         self.mic = Err(String::new());
     }
 
     /// In front again.
     pub fn wake(&mut self) {
+        self.resting = false;
         if self.session.is_some() && self.mic.is_err() {
             self.open_mic();
         }
+    }
+
+    fn new_rate(&mut self, hz: u32) -> Result<(), String> {
+        // The same limits as in a project.
+        Project::new().set_rate(hz).map_err(said)?;
+        self.prefs.rate = hz;
+        self.prefs.save();
+        Ok(())
     }
 
     /// Takes in what the microphone heard since the last time.
@@ -1956,7 +1986,9 @@ impl Studio {
     fn ready_engine(&mut self) -> Result<()> {
         if let (None, Some(desk)) = (&self.engine, &self.desk) {
             let desk = desk.clone();
-            self.engine = Some(Engine::live(move || desk.source())?);
+            self.engine = Some(Engine::live(self.prefs.speakers.as_deref(), move || {
+                desk.source()
+            })?);
         }
         if let Some(e) = &self.engine {
             e.shared.set_gain(self.gain());
@@ -2161,7 +2193,7 @@ impl Studio {
                 self.live.clear();
                 self.rest.clear();
                 if let Some((samples, rate)) = self.heard(false).filter(|h| !h.0[0].is_empty()) {
-                    let made = Engine::new(sound(samples, rate));
+                    let made = Engine::new(sound(samples, rate), self.prefs.speakers.as_deref());
                     if let Ok(e) = made.map_err(|e| self.error = Some(said(e))) {
                         e.shared.set_gain(self.gain());
                         e.play();
@@ -2373,6 +2405,13 @@ impl Studio {
                 | State
                 | self::Command::Gain { .. }
                 | Mic { .. }
+                | MicChannel { .. }
+                | HearOthers { .. }
+                | Speakers { .. }
+                | SpeakersTest
+                | ProjectsFolder { .. }
+                | NewRate { .. }
+                | LookForNewer { .. }
         );
         if self.session.is_none() && !free {
             return Err(text::NOTHING_OPEN.into());
@@ -2413,11 +2452,29 @@ impl Studio {
             }
             Open { path } => self.open(path, cx),
             NewProject { name, rate } => self.new_project(name, rate, cx)?,
-            SampleRate { hz } if self.session.is_none() => {
-                // The same limits as in a project.
-                Project::new().set_rate(hz).map_err(said)?;
-                self.prefs.rate = hz;
+            SampleRate { hz } if self.session.is_none() => self.new_rate(hz)?,
+            NewRate { hz } => self.new_rate(hz)?,
+            ProjectsFolder { path } => {
+                self.prefs.folder = path;
                 self.prefs.save();
+            }
+            LookForNewer { on } => {
+                self.prefs.look_for_newer = on;
+                self.prefs.save();
+            }
+            Speakers { name } => {
+                self.stop();
+                self.prefs.speakers = name.filter(|n| !n.is_empty());
+                self.prefs.save();
+                (self.engine, self.error) = (None, None);
+                self.ready_engine().map_err(said)?;
+            }
+            SpeakersTest => {
+                self.stop();
+                let to = self.prefs.speakers.as_deref();
+                let e = Engine::new(sound(beeps(), 48_000), to).map_err(said)?;
+                e.play();
+                self.test = Some(e);
             }
             SampleRate { hz } => {
                 self.stop();
@@ -2687,7 +2744,7 @@ impl Studio {
                     return Err(e.clone());
                 }
                 // Heard only while something is open to record into.
-                if self.session.is_none() {
+                if self.session.is_none() || self.resting {
                     self.mic = Err(String::new());
                 }
             }
@@ -2945,6 +3002,7 @@ impl Studio {
             ripple: p.ripple,
             hear_others: self.prefs.hear_others,
             stop_returns: self.prefs.stop_returns,
+            speakers: self.prefs.speakers.clone(),
             microphone: self.mic.as_ref().ok().map(|m| m.device_name.clone()),
             busy: self.busy.map(Into::into),
             error: self.error.clone().or(self.trouble.clone()),

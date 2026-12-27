@@ -1,5 +1,8 @@
 //! Decoding and playback.
 
+use cpal::Device;
+use cpal::traits::DeviceTrait as _;
+
 pub mod decoder;
 pub mod encode;
 pub mod engine;
@@ -16,21 +19,71 @@ pub use riff::WavHeader;
 /// On a Linux desktop PipeWire or PulseAudio is what knows which speakers and
 /// which microphone the person chose. ALSA's own default may go past them, to
 /// a card that is busy or has nothing plugged in.
-fn servers<E>(devices: Result<impl Iterator<Item = cpal::Device>, E>) -> Vec<cpal::Device> {
-    use cpal::traits::DeviceTrait;
+fn servers(devices: &[Device]) -> Vec<Device> {
     if !cfg!(target_os = "linux") {
         return Vec::new();
     }
-    let rank = |d: &cpal::Device| match d.description().ok()?.name() {
-        "PipeWire Sound Server" => Some(0),
-        "PulseAudio Sound Server" => Some(1),
-        _ => None,
-    };
-    let mut found: Vec<_> = devices
+    ["PipeWire Sound Server", "PulseAudio Sound Server"]
+        .iter()
+        .filter_map(|n| devices.iter().position(|d| name_of(d) == *n))
+        .collect::<Vec<_>>()
         .into_iter()
-        .flatten()
-        .filter_map(|d| Some((rank(&d)?, d)))
+        .map(|i| devices[i].clone())
+        .collect()
+}
+
+fn name_of(device: &Device) -> String {
+    device
+        .description()
+        .map(|d| d.name().to_string())
+        .unwrap_or_else(|_| "unknown device".into())
+}
+
+/// ALSA lists its plugins among the devices; no sound goes in or out of them.
+fn is_plugin(device: &Device) -> bool {
+    const NOT: [&str; 6] = [
+        "Discard all",
+        "Rate Converter",
+        "Plugin ",
+        "Open Sound System",
+        "JACK Audio",
+        " Sound Server",
+    ];
+    let name = name_of(device);
+    cfg!(target_os = "linux")
+        && (NOT.iter().any(|n| name.contains(n))
+            || device
+                .id()
+                .is_ok_and(|id| id.id().starts_with("usbstream:")))
+}
+
+/// What a person can choose among.
+fn names(devices: impl Iterator<Item = Device>) -> Vec<String> {
+    let mut names: Vec<_> = devices
+        .filter(|d| !is_plugin(d))
+        .map(|d| name_of(&d))
         .collect();
-    found.sort_by_key(|(rank, _)| *rank);
-    found.into_iter().map(|(_, d)| d).collect()
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The devices to try, best first: those whose name contains `name`, whatever the
+/// case, or without one the system's.
+fn wanted(
+    devices: impl Iterator<Item = Device>,
+    usual: Option<Device>,
+    name: Option<&str>,
+) -> Vec<Device> {
+    let mut all: Vec<_> = devices.collect();
+    let Some(name) = name else {
+        let mut found = servers(&all);
+        found.extend(usual);
+        return found;
+    };
+    let part = name.to_lowercase();
+    all.retain(|d| name_of(d).to_lowercase().contains(&part));
+    // The very name first: another's may contain it.
+    all.sort_by_key(|d| name_of(d) != name);
+    all
 }

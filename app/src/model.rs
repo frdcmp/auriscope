@@ -21,7 +21,7 @@ use auriscope::effects::{self, Effect};
 use auriscope::project::Chain;
 use gpui_kit::{App, AppContext as _, Context, RenderImage};
 
-use crate::control::{Command, Marker, OVERLAPS, Panel, Part, State, hex};
+use crate::control::{Command, Marker, OVERLAPS, Page, Panel, Part, State, hex};
 use crate::prefs::{CEILING, CONTRAST, Drawing, FLOOR, Look, OPACITY, SPAN};
 use crate::rack::Knob;
 use crate::{rack, text};
@@ -120,8 +120,10 @@ enum Msg {
 
 pub struct Player {
     pub part: Part,
-    /// The settings are open.
-    pub settings: bool,
+    /// The page of the settings that is open.
+    pub settings: Option<Page>,
+    /// Where it plays, when it is not the system's output.
+    pub speakers: Option<String>,
     pub panel: Panel,
     pub audio: Option<Arc<DecodedAudio>>,
     pub engine: Option<Engine>,
@@ -164,7 +166,8 @@ impl Player {
     pub fn new(drawing: Drawing) -> Self {
         Self {
             part: Part::Studio,
-            settings: false,
+            settings: None,
+            speakers: None,
             panel: Panel::Overview,
             audio: None,
             engine: None,
@@ -218,6 +221,35 @@ impl Player {
 
     pub fn head(&self) -> f64 {
         self.engine.as_ref().map_or(0.0, |e| e.playhead() as f64)
+    }
+
+    /// Another output, or another sound: it goes on from there.
+    fn play_through(&mut self, from: u64, playing: bool) {
+        let Some(audio) = self.audio.clone() else {
+            return;
+        };
+        // The old one is closed first: some cards open only once.
+        self.engine = None;
+        match Engine::new(audio, self.speakers.as_deref()) {
+            Ok(e) => {
+                e.seek(from);
+                self.engine = Some(e);
+                self.set_gain();
+                self.set_channel();
+                self.set_loop();
+                if let Some(e) = self.engine.as_ref().filter(|_| playing) {
+                    e.play();
+                }
+            }
+            Err(e) => self.error = Some(format!("Sound output: {e:#}")),
+        }
+    }
+
+    pub fn set_speakers(&mut self, name: Option<String>) {
+        let (head, playing) = (self.head() as u64, self.playing());
+        self.speakers = name;
+        self.error = None;
+        self.play_through(head, playing);
     }
 
     // ---- commands --------------------------------------------------------
@@ -795,7 +827,7 @@ impl Player {
                     end: audio.frames() as f64,
                 };
                 self.channels = audio.channels.iter().map(|_| Channel::default()).collect();
-                match Engine::new(audio.clone()) {
+                match Engine::new(audio.clone(), self.speakers.as_deref()) {
                     Ok(e) => {
                         self.live = Some(LiveSpectrum::new(SPECTRUM_SIZE, e.device_rate));
                         self.engine = Some(e);
@@ -820,19 +852,7 @@ impl Player {
                 self.pyramid = None;
                 self.stats = None;
                 self.audio = Some(audio.clone());
-                match Engine::new(audio) {
-                    Ok(e) => {
-                        e.seek((head * k) as u64);
-                        self.engine = Some(e);
-                        self.set_gain();
-                        self.set_channel();
-                        self.set_loop();
-                        if let Some(e) = self.engine.as_ref().filter(|_| playing) {
-                            e.play();
-                        }
-                    }
-                    Err(e) => self.error = Some(format!("Sound output: {e:#}")),
-                }
+                self.play_through((head * k) as u64, playing);
             }
             Msg::Said(s) => {
                 self.error = None;

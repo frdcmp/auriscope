@@ -237,24 +237,33 @@ pub struct Engine {
     pub resampling: bool,
 }
 
+/// Every output the system offers, by its name.
+pub fn devices() -> Result<Vec<String>> {
+    let all = cpal::default_host().output_devices();
+    Ok(super::names(all.context("list the outputs")?))
+}
+
 impl Engine {
-    /// Open the default output device for `audio` and start the feeder, paused.
-    pub fn new(audio: Arc<DecodedAudio>) -> Result<Self> {
-        Self::of(RING_CHUNKS, move || Box::new(audio.clone()))
+    /// Open an output for `audio` and start the feeder, paused: the system's, or
+    /// the first whose name contains `to`, whatever the case.
+    pub fn new(audio: Arc<DecodedAudio>, to: Option<&str>) -> Result<Self> {
+        Self::of(to, RING_CHUNKS, move || Box::new(audio.clone()))
     }
 
     /// The same for a sound that is made while it plays: less of it is made
     /// ahead, so that a fader is heard soon.
-    pub fn live(source: impl Fn() -> Box<dyn Source>) -> Result<Self> {
-        Self::of(LIVE_CHUNKS, source)
+    pub fn live(to: Option<&str>, source: impl Fn() -> Box<dyn Source>) -> Result<Self> {
+        Self::of(to, LIVE_CHUNKS, source)
     }
 
-    fn of(ring: usize, source: impl Fn() -> Box<dyn Source>) -> Result<Self> {
+    fn of(to: Option<&str>, ring: usize, source: impl Fn() -> Box<dyn Source>) -> Result<Self> {
         let host = cpal::default_host();
-        // The sound server first, where there is one; see `super::servers`.
-        let mut devices = super::servers(host.output_devices());
-        devices.extend(host.default_output_device());
-        let mut failure = anyhow!("no default output device");
+        let all = host.output_devices().context("list the outputs")?;
+        let mut failure = match to {
+            Some(name) => anyhow!("no output called “{name}”"),
+            None => anyhow!("no default output device"),
+        };
+        let devices = super::wanted(all, host.default_output_device(), to);
         for device in devices {
             match Self::on_device(&device, ring, source()) {
                 Ok(engine) => return Ok(engine),
@@ -265,10 +274,7 @@ impl Engine {
     }
 
     fn on_device(device: &cpal::Device, ring: usize, source: Box<dyn Source>) -> Result<Self> {
-        let device_name = device
-            .description()
-            .map(|d| d.name().to_string())
-            .unwrap_or_else(|_| "unknown device".into());
+        let device_name = super::name_of(device);
 
         let file_rate = source.rate();
         let default_cfg = device

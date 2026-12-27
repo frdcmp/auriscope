@@ -19,6 +19,8 @@ pub struct Prefs {
     pub mic: Option<String>,
     /// Which of its channels, from 0. `None`: the one the voice is in.
     pub channel: Option<usize>,
+    /// Where it plays. `None`: where the system does.
+    pub speakers: Option<String>,
     pub folder: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
     /// The other tracks are heard while recording.
@@ -29,6 +31,7 @@ pub struct Prefs {
     pub rate: u32,
     /// When a newer version was last looked for, in seconds.
     pub update_checked: u64,
+    pub look_for_newer: bool,
 }
 
 impl Default for Prefs {
@@ -36,12 +39,14 @@ impl Default for Prefs {
         Self {
             mic: None,
             channel: None,
+            speakers: None,
             folder: None,
             recent: Vec::new(),
             hear_others: true,
             stop_returns: true,
             rate: auriscope::project::usual_rate(),
             update_checked: 0,
+            look_for_newer: true,
         }
     }
 }

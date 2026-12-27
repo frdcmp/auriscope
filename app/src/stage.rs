@@ -7,7 +7,7 @@ use auriscope::project::{MASTER, Marker, Project, Rack, Track, VOLUME, bare};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Selectable as _, Side, Sizable as _, h_flex, v_flex};
@@ -19,7 +19,7 @@ use gpui_kit::{
     Subscription, Window, div, px,
 };
 
-use crate::control::{Command, Said, Tool};
+use crate::control::{Command, Page, Said, Tool};
 use crate::floating::power;
 use crate::menus;
 use crate::rack::Knob;
@@ -418,7 +418,7 @@ pub fn key_cap(s: impl Into<SharedString>) -> impl IntoElement {
 }
 
 /// A button with the key of its command on it.
-fn act(
+pub fn act(
     suite: &Suite,
     id: &'static str,
     label: impl Into<SharedString>,
@@ -1137,14 +1137,7 @@ impl Shell {
             .label(text::khz(now))
             .tooltip(text::RATE_HINT)
             .dropdown_menu(move |menu, _, _| {
-                let item = |hz: u32| {
-                    let suite = suite.clone();
-                    press::item(text::khz(hz), true)
-                        .checked(hz == now)
-                        .on_click(move |_, _, cx| suite.press(Command::SampleRate { hz }, cx))
-                };
-                let menu = menu.check_side(Side::Right);
-                rates(now).into_iter().fold(menu, |m, hz| m.item(item(hz)))
+                rate_menu(&suite, menu, now, |hz| Command::SampleRate { hz })
             });
         let export = Command::ExportPanel { on: true };
         let export = act(&self.suite, "export", text::EXPORT, "", export)
@@ -2495,56 +2488,89 @@ fn rates(now: u32) -> Vec<u32> {
     all
 }
 
-fn mic_menu(
+type Menu = gpui_kit::component::menu::PopupMenu;
+
+/// Something to choose, with a tick when it is.
+fn pick(suite: &Suite, label: String, on: bool, command: Command) -> PopupMenuItem {
+    let suite = suite.clone();
+    press::item(label, true)
+        .checked(on)
+        .on_click(move |_, _, cx| suite.press(command.clone(), cx))
+}
+
+/// The devices there are, after the system's own.
+pub fn devices(
     suite: &Suite,
-    menu: gpui_kit::component::menu::PopupMenu,
-    cx: &App,
-) -> gpui_kit::component::menu::PopupMenu {
-    let s = suite.studio.read(cx);
-    let item = |label: String, on: bool, command: Command| {
-        let suite = suite.clone();
-        press::item(label, true)
-            .checked(on)
-            .on_click(move |_, _, cx| suite.press(command.clone(), cx))
-    };
-    let wanted = s.prefs.mic.clone();
-    let mut menu = menu
+    menu: Menu,
+    usual: &str,
+    all: Vec<String>,
+    wanted: Option<&str>,
+    make: impl Fn(Option<String>) -> Command,
+) -> Menu {
+    let menu = menu
         .check_side(Side::Right)
         .scrollable(true)
         .max_h(px(460.))
-        .item(item(
-            text::SYSTEM_MIC.into(),
-            wanted.is_none(),
-            Command::Mic { name: None },
-        ));
-    for name in input::devices().unwrap_or_default() {
-        let on = wanted.as_ref().is_some_and(|w| name.contains(w.as_str()));
-        let command = Command::Mic {
-            name: Some(name.clone()),
-        };
-        menu = menu.item(item(name, on, command));
-    }
-    let inputs = s.mic.as_ref().map_or(0, |m| m.channels);
-    if inputs > 1 {
-        let chosen = s.prefs.channel;
-        menu = menu.separator().item(item(
-            text::VOICE_INPUT.into(),
-            chosen.is_none(),
-            Command::MicChannel { number: None },
-        ));
-        for n in 1..=inputs {
-            let command = Command::MicChannel { number: Some(n) };
-            menu = menu.item(item(text::mic_input(n), chosen == Some(n - 1), command));
-        }
+        .item(pick(suite, usual.into(), wanted.is_none(), make(None)));
+    all.into_iter().fold(menu, |menu, name| {
+        let on = wanted.is_some_and(|w| name.contains(w));
+        menu.item(pick(suite, name.clone(), on, make(Some(name))))
+    })
+}
+
+pub fn mics(suite: &Suite, menu: Menu, cx: &App) -> Menu {
+    let wanted = suite.studio.read(cx).prefs.mic.as_deref();
+    let all = input::devices().unwrap_or_default();
+    devices(suite, menu, text::SYSTEM_MIC, all, wanted, |name| {
+        Command::Mic { name }
+    })
+}
+
+/// The inputs of the microphone, when it has more than one.
+pub fn mic_inputs(suite: &Suite, menu: Menu, cx: &App) -> Menu {
+    let s = suite.studio.read(cx);
+    let chosen = s.prefs.channel;
+    let auto = Command::MicChannel { number: None };
+    let menu = menu.check_side(Side::Right).item(pick(
+        suite,
+        text::VOICE_INPUT.into(),
+        chosen.is_none(),
+        auto,
+    ));
+    (1..=s.mic.as_ref().map_or(0, |m| m.channels)).fold(menu, |menu, n| {
+        let command = Command::MicChannel { number: Some(n) };
+        menu.item(pick(
+            suite,
+            text::mic_input(n),
+            chosen == Some(n - 1),
+            command,
+        ))
+    })
+}
+
+fn mic_menu(suite: &Suite, menu: Menu, cx: &App) -> Menu {
+    let s = suite.studio.read(cx);
+    let mut menu = mics(suite, menu, cx);
+    if s.mic.as_ref().is_ok_and(|m| m.channels > 1) {
+        menu = mic_inputs(suite, menu.separator(), cx);
     }
     let others = s.prefs.hear_others;
+    let hear = Command::HearOthers { on: !others };
+    let audio = Command::Settings {
+        page: Some(Page::Audio),
+    };
     menu.separator()
-        .item(item(
-            text::HEAR_OTHERS.into(),
-            others,
-            Command::HearOthers { on: !others },
-        ))
-        .item(item(text::MIC_TEST.into(), false, Command::MicTest))
+        .item(pick(suite, text::HEAR_OTHERS.into(), others, hear))
+        .item(pick(suite, text::MIC_TEST.into(), false, Command::MicTest))
+        .item(pick(suite, text::AUDIO_SETTINGS.into(), false, audio))
+}
+
+/// The sample rates, the one of `now` ticked.
+pub fn rate_menu(suite: &Suite, menu: Menu, now: u32, make: impl Fn(u32) -> Command) -> Menu {
+    let menu = menu.check_side(Side::Right);
+    rates(now).into_iter().fold(menu, |menu, hz| {
+        menu.item(pick(suite, text::khz(hz), hz == now, make(hz)))
+    })
 }
 
 /// Times worth stopping at: the start, the playhead, the selection, the ends of

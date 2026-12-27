@@ -20,9 +20,13 @@ pub struct Suite {
 
 impl Suite {
     pub fn new(cx: &mut App) -> Self {
+        let studio = cx.new(|_| Studio::new());
+        let speakers = studio.read(cx).prefs.speakers.clone();
+        let mut player = Player::new(Drawing::load());
+        player.speakers = speakers;
         Self {
-            player: cx.new(|_| Player::new(Drawing::load())),
-            studio: cx.new(|_| Studio::new()),
+            player: cx.new(|_| player),
+            studio,
         }
     }
 
@@ -47,9 +51,9 @@ impl Suite {
             Command::Show { part } => return self.show(*part, cx),
             Command::Template { path } => return self.template(path, cx),
             Command::Key { id, keys } => return keys::written(id, keys, cx),
-            Command::Settings { on } => {
+            Command::Settings { page } => {
                 self.player.update(cx, |p, cx| {
-                    p.settings = *on;
+                    p.settings = *page;
                     cx.notify();
                 });
                 return Ok(());
@@ -61,6 +65,22 @@ impl Suite {
                     cx.notify();
                 });
                 return Ok(());
+            }
+            // Of the whole program, whichever part is in front.
+            Command::Speakers { name } => {
+                self.player.update(cx, |p, _| {
+                    p.set_speakers(name.clone().filter(|n| !n.is_empty()))
+                });
+                return self.studio.update(cx, |s, cx| s.run(command, cx));
+            }
+            Command::SpeakersTest
+            | Command::Mic { .. }
+            | Command::MicChannel { .. }
+            | Command::HearOthers { .. }
+            | Command::ProjectsFolder { .. }
+            | Command::NewRate { .. }
+            | Command::LookForNewer { .. } => {
+                return self.studio.update(cx, |s, cx| s.run(command, cx));
             }
             // One loudness for the whole program.
             Command::Gain { .. } => {

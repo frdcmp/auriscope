@@ -29,37 +29,10 @@ pub struct Input {
     pub channels: usize,
 }
 
-fn name_of(device: &cpal::Device) -> String {
-    device
-        .description()
-        .map(|d| d.name().to_string())
-        .unwrap_or_else(|_| "unknown device".into())
-}
-
-/// ALSA lists its plugins among the devices; none of them is a microphone.
-fn is_plugin(name: &str) -> bool {
-    const NOT: [&str; 6] = [
-        "Discard all",
-        "Rate Converter",
-        "Plugin ",
-        "Open Sound System",
-        "JACK Audio",
-        " Sound Server",
-    ];
-    cfg!(target_os = "linux") && NOT.iter().any(|n| name.contains(n))
-}
-
 /// Every microphone the system offers, by the name `--mic` takes.
 pub fn devices() -> Result<Vec<String>> {
-    let mut names: Vec<String> = cpal::default_host()
-        .input_devices()
-        .context("list the microphones")?
-        .map(|d| name_of(&d))
-        .filter(|n| !is_plugin(n))
-        .collect();
-    names.sort();
-    names.dedup();
-    Ok(names)
+    let all = cpal::default_host().input_devices();
+    Ok(super::names(all.context("list the microphones")?))
 }
 
 impl Input {
@@ -67,35 +40,16 @@ impl Input {
     /// contains `wanted`, whatever the case.
     pub fn open(wanted: Option<&str>) -> Result<Self> {
         let host = cpal::default_host();
-        let named = |part: &str| -> Result<Vec<cpal::Device>> {
-            let part = part.to_lowercase();
-            Ok(host
-                .input_devices()
-                .context("list the microphones")?
-                .filter(|d| name_of(d).to_lowercase().contains(&part))
-                .collect())
-        };
-        let candidates = match wanted {
-            Some(w) => {
-                let mut found = named(w)?;
-                // The very name first: another's may contain it.
-                found.sort_by_key(|d| name_of(d) != w);
-                if found.is_empty() {
-                    bail!("no microphone called “{w}”");
-                }
-                found
-            }
-            None => {
-                let mut found = super::servers(host.input_devices());
-                found.extend(host.default_input_device());
-                found
-            }
-        };
+        let all = host.input_devices().context("list the microphones")?;
+        let candidates = super::wanted(all, host.default_input_device(), wanted);
+        if let (Some(w), true) = (wanted, candidates.is_empty()) {
+            bail!("no microphone called “{w}”");
+        }
         let mut failure = anyhow!("none is connected");
         for device in candidates {
             match Self::open_device(&device) {
                 Ok(input) => return Ok(input),
-                Err(e) => failure = e.context(name_of(&device)),
+                Err(e) => failure = e.context(super::name_of(&device)),
             }
         }
         Err(failure)
@@ -140,7 +94,7 @@ impl Input {
             dropped,
             failed,
             late,
-            device_name: name_of(device),
+            device_name: super::name_of(device),
             sample_rate,
             channels,
         })

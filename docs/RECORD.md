@@ -279,8 +279,7 @@ other tracks are heard meanwhile, and what is recorded lands where it was said.
 | **Ctrl+S**, **Ctrl+Alt+S** | save now, save a version |
 | **Ctrl+E**, **Ctrl+,** | export, settings |
 
-They are Cubase's where Cubase has the same thing. In the **settings** (the gear at the top
-right) every command can have other keys, as many as you want, also those that have none at
+They are Cubase's where Cubase has the same thing. In the **settings**, under *Key commands*, every command can have other keys, as many as you want, also those that have none at
 first, like **Trim silence** or **Ripple**. A key that is given to a command is taken from the
 one that had it. What you changed, and only that, is in `keys.json`, in `~/.config/auriscope`
 (on Windows `%APPDATA%\auriscope`): a new version keeps it. `ctl key split s alt-x` does the
@@ -301,6 +300,23 @@ every pause; **Trim silence** cuts what is before and after the voice. Drag soun
 folder over a track to see where they will go, and drop them; or use **Import**. **Recent** has
 the projects that were open last. The microphone is chosen at the top, with its input and a
 test. Everything is saved as it is done.
+
+## Settings
+
+The gear at the top right, or **Ctrl+,**. Those of the program, then those of the project that
+is open:
+
+| | |
+| :--- | :--- |
+| **Audio** | where it plays (`ctl speakers NAME`) and what it records from (`ctl mic NAME`), each with a test; which input of the microphone a mono track records, and its level |
+| **Playback and recording** | where the playhead goes on stop, whether the other tracks are heard while recording |
+| **New projects** | their folder and sample rate (`ctl projects_folder PATH`, `ctl new_rate HZ`) |
+| **Key commands** | the keys of every command |
+| **Version** | which one it is, whether a newer one is looked for, the folder of your settings and presets |
+| **This project** | where it is, its sample rate, stereo or mono out, Ripple; its versions, its export options |
+
+On Linux the *system output* and the *system microphone* are those chosen on the desktop. Another
+one is used directly, and may be busy while something else plays through it.
 
 ## Driving it from outside
 

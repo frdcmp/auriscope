@@ -31,7 +31,7 @@ fn main() -> anyhow::Result<()> {
             .unwrap_or_default()
     );
 
-    let mut engine = Engine::new(audio.clone())?;
+    let mut engine = Engine::new(audio.clone(), None)?;
     println!(
         "device: {} @ {} Hz, {} ch, {:?}, resampling={}",
         engine.device_name,

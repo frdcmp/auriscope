@@ -27,7 +27,7 @@ use gpui_kit::{
 };
 
 use crate::adding::{self, Adding};
-use crate::control::{Command, Part, Rgb, Whose};
+use crate::control::{Command, Page, Part, Rgb, Whose};
 use crate::floating::{self, Floats};
 use crate::keys::{self, Does, Press};
 use crate::model::{Player, Slide};
@@ -809,7 +809,11 @@ impl Shell {
         .detach();
     }
 
-    pub fn ask_folder(&mut self, cx: &mut Context<Self>) {
+    pub fn ask_folder(
+        &mut self,
+        cx: &mut Context<Self>,
+        make: impl FnOnce(PathBuf) -> Command + 'static,
+    ) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -821,11 +825,7 @@ impl Shell {
                 let Some(folder) = paths.into_iter().next() else {
                     return;
                 };
-                let words = vec![format!("folder={}", folder.display())];
-                this.update(cx, |this, cx| {
-                    this.run(Command::ExportOptions { words }, cx);
-                })
-                .ok();
+                this.update(cx, |this, cx| this.run(make(folder), cx)).ok();
             }
             Ok(Err(e)) => no_dialog(&this, &e, cx),
             _ => {}
@@ -927,7 +927,9 @@ impl Shell {
                     IconName::Settings,
                     keys::tip(text::SETTINGS, "settings"),
                     false,
-                    Command::Settings { on: true },
+                    Command::Settings {
+                        page: Some(Page::Audio),
+                    },
                 )
                 .small(),
             ));
@@ -1341,7 +1343,8 @@ impl Shell {
 
 /// Once a day, and nothing is said when it fails: it is only a convenience.
 fn look_for_newer(cx: &mut Context<Shell>) {
-    if !update::due(Prefs::load().update_checked) {
+    let prefs = Prefs::load();
+    if !prefs.look_for_newer || !update::due(prefs.update_checked) {
         return;
     }
     let work = cx.background_spawn(async { update::newer() });

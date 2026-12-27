@@ -59,6 +59,13 @@ pub const VOICE_INPUT: &str = "The input the voice is in";
 pub const MIC_TEST: &str = "Test: speak for 3 seconds";
 pub const TESTING: &str = "Speak: you will hear it in a moment";
 
+pub fn mic_is(hz: u32, channels: usize) -> String {
+    match channels {
+        1 => format!("{}, 1 input", khz(hz)),
+        n => format!("{}, {n} inputs", khz(hz)),
+    }
+}
+
 pub fn mic_input(n: usize) -> String {
     format!("Input {n}")
 }
@@ -408,9 +415,49 @@ pub const NO_MARKER: &str = "no marker is chosen";
 pub const IN_SELECTION: &str = "In the selection";
 
 pub const SETTINGS: &str = "Settings";
-pub const ON_STOP: &str = "On stop";
-pub const STOP_RETURNS: &str = "Back to where it started";
-pub const STOP_STAYS: &str = "Stay where it is";
+pub const OF_PROGRAM: &str = "Auriscope";
+pub const OF_PROJECT: &str = "This project";
+pub const AUDIO: &str = "Audio";
+pub const AUDIO_SETTINGS: &str = "Audio settings…";
+pub const PLAYBACK: &str = "Playback and recording";
+pub const NEW_PROJECTS: &str = "New projects";
+pub const VERSION: &str = "Version";
+pub const OUTPUT_DEVICE: &str = "Output";
+pub const OUTPUT_DEVICE_HINT: &str = "Speakers or headphones";
+pub const SYSTEM_OUTPUT: &str = "System output";
+pub const TEST_OUTPUT_HINT: &str = "Plays a short tone at the left, then one at the right";
+pub const MICROPHONE: &str = "Microphone";
+pub const MIC_CHANNEL: &str = "Input of the microphone";
+pub const MIC_CHANNEL_HINT: &str = "A mono track records this one";
+pub const MIC_LEVEL: &str = "Level";
+pub const MIC_LEVEL_HINT: &str = "The test records 3 seconds and plays them";
+pub const MIC_CLOSED: &str = "Open a project to see the level and try the microphone";
+pub const TEST: &str = "Test";
+pub const ON_STOP: &str = "When it stops, the playhead";
+pub const HEAR: &str = "Hear the other tracks while recording";
+pub const HEAR_HINT: &str = "With Ripple on they are silent anyway";
+pub const PROJECTS_FOLDER: &str = "Folder";
+pub const CHANGE: &str = "Change…";
+pub const USUAL: &str = "Default";
+pub const PROJECT_RATE: &str = "Sample rate";
+pub const NEW_RATE_HINT: &str = "It can be changed later, in each project";
+pub const PROJECT_RATE_HINT: &str = "The recordings stay as they are";
+pub const PLACE: &str = "Location";
+pub const PROJECT_OUT: &str = "Master";
+pub const PROJECT_OUT_HINT: &str = "What the whole mix comes out as";
+pub const OUT_STEREO: &str = "Stereo";
+pub const OUT_MONO: &str = "Mono";
+pub const PROJECT_RIPPLE: &str = "Ripple";
+pub const PROJECT_RIPPLE_HINT: &str = "A clip that gets longer moves the ones after it";
+pub const PROJECT_HISTORY: &str = "Versions and backups";
+pub const PROJECT_EXPORT: &str = "Export options";
+pub const SHOW: &str = "Show…";
+pub const LOOK_FOR_NEWER: &str = "Look for a new version once a day";
+pub const LOOK_FOR_NEWER_HINT: &str = "A new one is only shown at the top; nothing is installed";
+pub const THIS_VERSION: &str = "Installed";
+pub const OWN_FILES: &str = "Settings and presets";
+pub const STOP_RETURNS: &str = "Goes back to where it started";
+pub const STOP_STAYS: &str = "Stays where it stopped";
 pub const STOP_RETURNS_HINT: &str = "On stop the playhead goes back to where it started";
 pub const KEYS: &str = "Key commands";
 pub const KEYS_HINT: &str = "Press a key to take it away, + to add one";

@@ -19,6 +19,19 @@ pub enum Part {
     Studio,
 }
 
+/// Of the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Page {
+    Audio,
+    Playback,
+    NewProjects,
+    Keys,
+    Version,
+    /// Of the project that is open.
+    Project,
+}
+
 /// What the panel at the side shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -352,7 +365,26 @@ pub enum Command {
     StopReturns {
         on: bool,
     },
+    /// One of their pages; none: they are closed.
     Settings {
+        page: Option<Page>,
+    },
+    /// What is played goes there, by a part of its name; none for the system's.
+    Speakers {
+        name: Option<String>,
+    },
+    /// A short sound, left and then right.
+    SpeakersTest,
+    /// Where projects are made; none for the usual place.
+    ProjectsFolder {
+        path: Option<PathBuf>,
+    },
+    /// Of the projects that will be made.
+    NewRate {
+        hz: u32,
+    },
+    /// Whether a newer version is looked for, once a day.
+    LookForNewer {
         on: bool,
     },
     /// The keys of a command, as they are written: `h ctrl-+`, `none`, `default`.
@@ -604,6 +636,8 @@ pub struct StudioState {
     pub hear_others: bool,
     pub stop_returns: bool,
     pub microphone: Option<String>,
+    /// Where it plays, when it is not the system's output.
+    pub speakers: Option<String>,
     pub busy: Option<String>,
     pub error: Option<String>,
     pub master: Track,
@@ -726,11 +760,15 @@ Clips     clip NAME|N|next|previous                  move_clip SECONDS [TRACK]
 Recording record [again]       stop                  wait
                     hear_others on|off   stop_returns on|off   (or stays where it stopped)
           mic NAME|default     mic_channel N|auto    mic_test
+          speakers NAME|default                      speakers_test
 Listening play | pause         play_clip [NAME]      play_dry | escape
 Window    tool move|select|split                     snap on|off
                     script_panel on|off  script_of TRACK|all
-                    export_panel on|off  settings on|off
+                    export_panel on|off
+          settings audio|playback|new_projects|keys|version|project|off
                     history_panel on|off
+Settings  projects_folder PATH|default               new_rate HZ
+          look_for_newer on|off
 Keys      key COMMAND KEY...|none|default            key all default
 Export    export [OPTIONS]     export_options OPTIONS                stop_export
 
@@ -1052,7 +1090,34 @@ pub fn parse(words: &[String]) -> Result<Command> {
         "escape" => Command::Escape,
         "hear_others" => Command::HearOthers { on: on(1)? },
         "stop_returns" => Command::StopReturns { on: on(1)? },
-        "settings" => Command::Settings { on: on(1)? },
+        "settings" => Command::Settings {
+            page: match word(1)? {
+                "off" => None,
+                "on" | "audio" => Some(Page::Audio),
+                "playback" => Some(Page::Playback),
+                "new_projects" => Some(Page::NewProjects),
+                "keys" => Some(Page::Keys),
+                "version" => Some(Page::Version),
+                "project" => Some(Page::Project),
+                other => {
+                    bail!("{other}: audio, playback, new_projects, keys, version, project or off")
+                }
+            },
+        },
+        "speakers" => Command::Speakers {
+            name: Some(word(1)?.to_owned()).filter(|n| n != "default"),
+        },
+        "speakers_test" => Command::SpeakersTest,
+        "projects_folder" => Command::ProjectsFolder {
+            path: match word(1)? {
+                "default" => None,
+                _ => Some(path(1)?),
+            },
+        },
+        "new_rate" => Command::NewRate {
+            hz: count(1)?.try_into()?,
+        },
+        "look_for_newer" => Command::LookForNewer { on: on(1)? },
         "key" => Command::Key {
             id: word(1)?.into(),
             keys: {

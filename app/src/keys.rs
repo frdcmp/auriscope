@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use auriscope::project::{self, MASTER};
 
-use crate::control::{self, Command, Part};
+use crate::control::{self, Command, Page, Part};
 use crate::suite::Suite;
 use crate::window::CONTEXT;
 use crate::{prefs, stage, text};
@@ -263,13 +263,15 @@ pub fn does(id: &str, suite: &Suite, cx: &App) -> Does {
         "to_selection" => chosen.map(|(at, _)| Seek { at }),
         "back" => Some(Nudge { by: -by }),
         "forward" => Some(Nudge { by }),
-        "escape" if p.settings => Some(Settings { on: false }),
+        "escape" if p.settings.is_some() => Some(Settings { page: None }),
         "escape" => Some(if studio { Escape } else { Unselect }),
         "zoom_in" => Some(Zoom { by: 1.0 / 1.4 }),
         "zoom_out" => Some(Zoom { by: 1.4 }),
         "zoom_all" => Some(Fit),
         "zoom_selection" => chosen.map(show),
-        "settings" => Some(Settings { on: !p.settings }),
+        "settings" => Some(Settings {
+            page: p.settings.is_none().then_some(Page::Audio),
+        }),
         // The Player has none of the others: there the keys do nothing.
         _ if !studio => None,
         "import" => return Does::Import,

@@ -544,7 +544,11 @@ fn options(shell: &Shell, files: &[Planned], cx: &mut Context<Shell>) -> impl In
             press::button("export-folder")
                 .small()
                 .label(text::CHOOSE)
-                .on_click(cx.listener(|this, _, _, cx| this.ask_folder(cx)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.ask_folder(cx, |folder| Command::ExportOptions {
+                        words: vec![format!("folder={}", folder.display())],
+                    })
+                }))
                 .into_any_element(),
         ],
     );
