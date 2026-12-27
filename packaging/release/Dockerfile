@@ -1,7 +1,11 @@
-# Where the release archives are built, for Linux and Windows alike.
-# An old Ubuntu on purpose: a program runs on the glibc it was linked with and
-# on newer ones, never on older ones.
-FROM ubuntu:22.04
+# Where the release archives are built. Two of them, by BASE:
+#
+# - Linux on an old Ubuntu: a program runs on the glibc it was linked with and
+#   on newer ones, never on older ones.
+# - Windows on a recent Debian: linked by the MinGW of 2022, a program made by
+#   Rust 1.101 stops at its first thread-local.
+ARG BASE=ubuntu:22.04
+FROM $BASE
 ARG RUST
 ENV RUSTUP_HOME=/opt/rustup PATH=/opt/cargo/bin:$PATH DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \

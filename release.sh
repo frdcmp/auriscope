@@ -57,9 +57,13 @@ if [ "$(cat "$DIST/commit" 2>/dev/null)" = "$HEAD" ]; then
   say "Auriscope $VERSION is already built from this commit"
 else
   rm -f "$DIST"/*
-  image=auriscope-release:$RUST
-  say "The build container"
-  docker build -q -t "$image" --build-arg RUST="$RUST" packaging/release >/dev/null
+  say "The build containers"
+  container() { # its name, and what it starts from
+    docker build -q -t "auriscope-release-$1:$RUST" --build-arg BASE="$2" \
+      --build-arg RUST="$RUST" packaging/release >/dev/null
+  }
+  container linux ubuntu:22.04
+  container windows debian:trixie
 
   # A copy of the commit alone. It carries the tag before the repository does,
   # so that the program calls itself a release and not a development build.
@@ -70,6 +74,8 @@ else
   git -C "$WORK/src" tag -f "$TAG" >/dev/null
 
   inside() {
+    local image=auriscope-release-linux:$RUST
+    [ "$1" != windows ] || image=auriscope-release-windows:$RUST
     docker run --rm --init --user "$(id -u):$(id -g)" -v "$WORK:/work" -w /work/src \
       -e HOME=/work -e CARGO_HOME=/work/cargo -e TAG="$TAG" \
       "$image" packaging/release/inside.sh "$1" >"$WORK/$1.log" 2>&1
@@ -97,7 +103,7 @@ else
   say "Trying both"
   try=$(mktemp -d)
   trap 'WINEPREFIX=$try/wine wineserver -k 2>/dev/null || true; rm -rf "$try"' EXIT
-  export WINEPREFIX=$try/wine WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+  export WINEPREFIX=$try/wine WINEDEBUG=-all WINEDLLOVERRIDES="winedbg.exe=d;mscoree,mshtml="
   mkdir "$try/linux" "$try/windows"
   tar -C "$try/linux" -xzf "$DIST/$LINUX"
   cp -r "$WORK/package-windows/auriscope" "$try/windows/"
@@ -105,7 +111,8 @@ else
   attempt() { # the system, the ending of its programs, what runs them
     local dir=$try/$1 end=$2 said; shift 2
     cd "$dir"
-    said=$(timeout 180 "$@" "auriscope/auriscope-cli$end" --version 2>/dev/null | tr -d '\r')
+    said=$(timeout 180 "$@" "auriscope/auriscope-cli$end" --version 2>/dev/null | tr -d '\r') \
+      || die "$dir: the program does not start"
     [ "$said" = "$VERSION" ] || die "$dir: the program says it is '$said', not $VERSION"
     timeout 60 "$@" "auriscope/auriscope$end" record --new Try --in . ../script.toml >/dev/null 2>&1 \
       || die "$dir: no project made"

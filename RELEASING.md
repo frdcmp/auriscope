@@ -30,7 +30,8 @@ this computer, from a clean copy of the last commit, in a container
 - **checks:** format, clippy for Linux and Windows, the tests, and the build
   without default features that distributions use;
 - **Linux:** built on Ubuntu 22.04, so that it runs on glibc 2.35 and newer;
-- **Windows:** cross-compiled with MinGW, and refused if it needs a library that
+- **Windows:** cross-compiled with the MinGW of a recent Debian (an old one makes programs
+  that stop at once), and refused if it needs a library that
   Windows does not have;
 - **tried:** both archives are unpacked and run, the Windows one with Wine: the
   version, making a project, opening it. The window itself is not tried.
