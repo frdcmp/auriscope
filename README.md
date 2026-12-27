@@ -28,7 +28,7 @@
 > An auriscope is the instrument a doctor uses to look inside the ear.
 > This one is for looking inside the audio.
 
-Two rooms in one window:
+Two rooms in one window. It opens in the Studio, and an audio file opens in the Player; a click on the name at the top left goes from one to the other:
 
 - the **Player** opens any audio file and shows it: the waveform, a spectrogram of the whole file, a live spectrum, and its loudness, levels and problems;
 - the **Studio** records, edits and mixes: tracks with their own effects, a marker for every file, and sessions made from a script in Excel or CSV.

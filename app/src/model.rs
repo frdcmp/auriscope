@@ -163,7 +163,7 @@ pub struct Player {
 impl Player {
     pub fn new(drawing: Drawing) -> Self {
         Self {
-            part: Part::Player,
+            part: Part::Studio,
             settings: false,
             panel: Panel::Overview,
             audio: None,
@@ -702,6 +702,7 @@ impl Player {
             gain_db: self.gain_db,
             redrawn: self.redrawn,
             pass: self.pass,
+            part: self.part,
             ..Self::new(self.drawing)
         };
         let params = self.drawing.stft;

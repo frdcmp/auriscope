@@ -237,7 +237,8 @@ its tracks go to its own output instead. Effects that need a whole sound can't b
 
 On top of each track are its markers, with the name and the text. What is not recorded yet has
 a dashed block under it: press it, and **R** records it. Drag a marker to another track and
-what is under it goes along (`ctl move_marker TRACK`).
+what is under it goes along (`ctl move_marker TRACK`). Markers over the same seconds are
+one above the other, and dashed lines go from the higher ones down to the clips.
 
 **Script**, at the top, opens the script's window (`ctl script_panel on`): the chosen line in large letters with how to
 say it, its reference to listen to, the button that records it, the line before and the one
@@ -262,7 +263,7 @@ other tracks are heard meanwhile, and what is recorded lands where it was said.
 | **Home** or **,**, **End**, **L** | the start, the end, the start of the selection or clip |
 | **1 2 3** | the tools: move, select, split. **Alt+X** splits at the playhead |
 | **Ctrl+X**, **Ctrl+C**, **Ctrl+V** | cut and copy the selection, or the clip; paste at the playhead, on the chosen track |
-| **Del**, **Shift+Del** | delete it and leave silence; delete it and close the gap |
+| **Del**, **Shift+Del** | delete it and leave silence; delete it and close the gap. A chosen marker with no clip under it is deleted by both |
 | **Ctrl+D**, **Shift+M** | duplicate, mute the clip |
 | **M**, **S**, **T** | mute, solo the track; add one |
 | **Insert**, **J** | a marker around the selection, or the clip; snap |

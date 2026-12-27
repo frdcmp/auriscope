@@ -734,6 +734,12 @@ impl Shell {
     pub fn let_go(&mut self, cx: &mut Context<Self>) {
         let b = self.track.get();
         // A click: the playhead goes there.
+        let pull = self.pull.take();
+        // The one that was pressed, and not another at the same time.
+        let marker = match &pull {
+            Some(Pull::Marker { of, .. }) => Some(*of),
+            _ => None,
+        };
         if let Some(
             Pull::Piece {
                 at, moved: false, ..
@@ -747,11 +753,14 @@ impl Shell {
             | Pull::Select {
                 at, moved: false, ..
             },
-        ) = self.pull.take()
+        ) = pull
         {
             self.studio.update(cx, |s, cx| {
                 s.selection = None;
                 s.seek(time_at(s.view, b, at.x));
+                if let Some(of) = marker {
+                    s.choose_marker(of);
+                }
                 cx.notify();
             });
         }
@@ -1168,12 +1177,14 @@ impl Shell {
     fn naming(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let typing = self.typing.as_ref()?;
         let (s, b) = (self.studio.read(cx), self.track.get());
-        let parts = |lane| track::parts(s, lane, lanes(s, f32::from(b.size.height)).high(lane));
+        let lanes = lanes(s, f32::from(b.size.height));
+        let parts = |lane| track::parts(s, &lanes, lane);
         let (lane, from, to, (down, tall)) = match typing.what {
             What::Marker => {
                 let m = s.marker()?;
                 let lane = s.project()?.track(&m.track)?;
-                (lane, m.start, m.end, parts(lane).flags)
+                let row = track::flag_row(&lanes, parts(lane), s.mark?);
+                (lane, m.start, m.end, row)
             }
             What::Clip => {
                 let c = s.clip()?;
@@ -1950,12 +1961,13 @@ impl Shell {
 
     fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let s = self.studio.read(cx);
-        let tool = |id, name, key, is: Tool| {
+        let tool = |id, icon, name, key, is: Tool| {
+            let on = s.tool == is;
+            let command = Command::Tool { name: is };
             lit(
-                act(&self.suite, id, name, key, Command::Tool { name: is })
-                    .ghost()
+                self.key(id, icon, keys::tip(name, key), on, command)
                     .small(),
-                s.tool == is,
+                on,
             )
         };
         let plain = |id, name, command| act(&self.suite, id, name, "", command).ghost().small();
@@ -1974,9 +1986,27 @@ impl Shell {
             .gap_1()
             .border_b_1()
             .border_color(theme::line())
-            .child(tool("move", text::MOVE, "tool_move", Tool::Move))
-            .child(tool("select", text::SELECT, "tool_select", Tool::Select))
-            .child(tool("split", text::SPLIT, "tool_split", Tool::Split))
+            .child(tool(
+                "move",
+                IconName::MousePointer2,
+                text::MOVE,
+                "tool_move",
+                Tool::Move,
+            ))
+            .child(tool(
+                "select",
+                IconName::TextCursor,
+                text::SELECT,
+                "tool_select",
+                Tool::Select,
+            ))
+            .child(tool(
+                "split",
+                IconName::Scissors,
+                text::SPLIT,
+                "tool_split",
+                Tool::Split,
+            ))
             .child(line())
             .child(plain("pauses", text::PAUSES, Command::Pauses))
             .child(lit(

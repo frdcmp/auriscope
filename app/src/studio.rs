@@ -1284,7 +1284,11 @@ impl Studio {
     }
 
     /// Takes out the selection, or the chosen piece, or the clip.
+    /// The clip, or what is chosen of it; a marker, when there is no clip.
     fn cut(&mut self, close: bool) -> Result<(), String> {
+        if self.cur.is_none() && self.mark.is_some() {
+            return self.remove_marker();
+        }
         let (range, piece) = (self.selection, self.piece);
         let clip = self.clip().ok_or(text::NO_RECORDING)?;
         let all = match range {
@@ -1339,6 +1343,15 @@ impl Studio {
         self.cur = None;
         self.change("", |s| {
             s.project.remove_clip(cur);
+            Ok(())
+        })
+    }
+
+    fn remove_marker(&mut self) -> Result<(), String> {
+        let mark = self.mark.ok_or(text::NO_MARKER)?;
+        self.mark = None;
+        self.change("", |s| {
+            s.project.markers.remove(mark);
             Ok(())
         })
     }
@@ -2648,12 +2661,7 @@ impl Studio {
                 })?;
             }
             RemoveMarker => {
-                let mark = self.mark.ok_or(text::NO_MARKER)?;
-                self.mark = None;
-                self.change("", |s| {
-                    s.project.markers.remove(mark);
-                    Ok(())
-                })?;
+                self.remove_marker()?;
             }
             self::Command::Take { number } => {
                 if self.sheet().is_none() {

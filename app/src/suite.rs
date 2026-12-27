@@ -39,7 +39,10 @@ impl Suite {
 
     pub fn run(&self, command: Command, cx: &mut App) -> Result<(), String> {
         match &command {
-            Command::Open { path } if studio::opens(path) => self.show(Part::Studio, cx)?,
+            Command::Open { path } if studio::opens(path) => {
+                self.show(Part::Studio, cx)?;
+            }
+            Command::Open { path } if path.is_file() => self.show(Part::Player, cx)?,
             Command::NewProject { .. } => self.show(Part::Studio, cx)?,
             Command::Show { part } => return self.show(*part, cx),
             Command::Template { path } => return self.template(path, cx),

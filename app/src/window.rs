@@ -16,7 +16,7 @@ use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
-use gpui_kit::component::{Icon, Sizable as _, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{Icon, Side, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, DragMoveEvent, Entity,
@@ -865,33 +865,74 @@ impl Shell {
             Part::Player => p.audio.as_ref().map(|a| a.info.file_name()),
             Part::Studio => self.studio.read(cx).name(),
         };
-        let suite = self.suite.clone();
+        let studio = part == Part::Studio;
         let newer = self.newer.clone();
+        let kept = studio && self.studio.read(cx).session.is_some();
+        let left = h_flex()
+            .gap_1()
+            .child(clicked(self.parts(part)))
+            .child(clicked(
+                press::button("open-other")
+                    .ghost()
+                    .small()
+                    .icon(IconName::FolderOpen)
+                    .label(text::OPEN)
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_file(cx))),
+            ))
+            .children(self.recent(cx).map(clicked))
+            .when(kept, |h| {
+                let suite = self.suite.clone();
+                let history = press::button("history-open")
+                    .ghost()
+                    .small()
+                    .label(text::HISTORY)
+                    .tooltip(text::HISTORY_TIP)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.run(Command::HistoryPanel { on: true }, cx);
+                    }));
+                h.child(clicked(history)).child(clicked(
+                    press::button("close-project")
+                        .ghost()
+                        .small()
+                        .label(text::CLOSE)
+                        .on_click(move |_, _, cx| suite.press(Command::Close, cx)),
+                ))
+            });
+        let right = h_flex()
+            .justify_end()
+            .gap_4()
+            .children(newer.map(|r| {
+                clicked(
+                    press::button("newer")
+                        .ghost()
+                        .small()
+                        .label(text::newer(&r.version))
+                        .text_color(theme::accent())
+                        .on_click(move |_, _, cx| cx.open_url(&r.url)),
+                )
+            }))
+            .when(studio, |h| {
+                h.children(self.studio_bar(cx).into_iter().map(clicked))
+            })
+            .child(clicked(
+                self.key(
+                    "settings-open",
+                    IconName::Settings,
+                    keys::tip(text::SETTINGS, "settings"),
+                    false,
+                    Command::Settings { on: true },
+                )
+                .small(),
+            ));
+        // As much at the left as at the right, and the name is in the middle; a
+        // long one is cut before the buttons are.
         TitleBar::new().child(
             h_flex()
                 .flex_1()
                 .min_w_0()
                 .gap_4()
                 .pr_3()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .flex_none()
-                        .child(Icon::new(IconName::AudioLines).text_color(theme::accent()))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(text::APP)),
-                )
-                .child(clicked(
-                    TabBar::new("part")
-                        .segmented()
-                        .small()
-                        .selected_index(usize::from(part == Part::Studio))
-                        .child(TabItem::new().label(text::PLAYER))
-                        .child(TabItem::new().label(text::STUDIO))
-                        .on_click(move |i, _, cx| {
-                            let part = [Part::Player, Part::Studio][*i];
-                            suite.press(Command::Show { part }, cx);
-                        }),
-                ))
+                .child(left.flex_1().flex_shrink_0())
                 .child(
                     div()
                         .min_w_0()
@@ -900,61 +941,30 @@ impl Shell {
                         .text_color(theme::soft())
                         .children(name),
                 )
-                .child(clicked(
-                    press::button("open-other")
-                        .ghost()
-                        .small()
-                        .icon(IconName::FolderOpen)
-                        .label(text::OPEN)
-                        .on_click(cx.listener(|this, _, _, cx| this.ask_file(cx))),
-                ))
-                .children(self.recent(cx).map(clicked))
-                .when(
-                    part == Part::Studio && self.studio.read(cx).session.is_some(),
-                    |h| {
-                        let suite = self.suite.clone();
-                        let history = press::button("history-open")
-                            .ghost()
-                            .small()
-                            .label(text::HISTORY)
-                            .tooltip(text::HISTORY_TIP)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.run(Command::HistoryPanel { on: true }, cx);
-                            }));
-                        h.child(clicked(history)).child(clicked(
-                            press::button("close-project")
-                                .ghost()
-                                .small()
-                                .label(text::CLOSE)
-                                .on_click(move |_, _, cx| suite.press(Command::Close, cx)),
-                        ))
-                    },
-                )
-                .child(div().flex_1())
-                .children(newer.map(|r| {
-                    clicked(
-                        press::button("newer")
-                            .ghost()
-                            .small()
-                            .label(text::newer(&r.version))
-                            .text_color(theme::accent())
-                            .on_click(move |_, _, cx| cx.open_url(&r.url)),
-                    )
-                }))
-                .when(part == Part::Studio, |h| {
-                    h.children(self.studio_bar(cx).into_iter().map(clicked))
-                })
-                .child(clicked(
-                    self.key(
-                        "settings-open",
-                        IconName::Settings,
-                        keys::tip(text::SETTINGS, "settings"),
-                        false,
-                        Command::Settings { on: true },
-                    )
-                    .small(),
-                )),
+                .child(right.flex_1().flex_shrink_0()),
         )
+    }
+
+    /// The name of the program: a press on it, and one goes to the other part.
+    fn parts(&self, now: Part) -> impl IntoElement + use<> {
+        let suite = self.suite.clone();
+        press::button("part")
+            .ghost()
+            .icon(Icon::new(IconName::AudioLines).text_color(theme::accent()))
+            .label(text::APP)
+            .font_weight(FontWeight::SEMIBOLD)
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                let all = [(Part::Studio, text::STUDIO), (Part::Player, text::PLAYER)];
+                let menu = menu.check_side(Side::Right);
+                all.into_iter().fold(menu, |menu, (part, name)| {
+                    let suite = suite.clone();
+                    let item = press::item(name, true).checked(part == now);
+                    menu.item(item.on_click(move |_, _, cx| {
+                        suite.press(Command::Show { part }, cx);
+                    }))
+                })
+            })
     }
 
     fn sound(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
