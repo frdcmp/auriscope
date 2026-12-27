@@ -13,11 +13,11 @@ use gpui_kit::component::tab::{Tab as TabItem, TabBar};
 use gpui_kit::component::{Icon, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
+    App, AppContext as _, AsyncApp, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable,
     FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point, Render, ScrollEvent,
     ScrollStrategy, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
-    Window, actions, div, px,
+    WeakEntity, Window, actions, div, px,
 };
 
 use crate::control::{Command, Part, Tool};
@@ -249,9 +249,12 @@ impl Shell {
             prompt: None,
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await
-                && let Some(path) = paths.into_iter().next()
-            {
+            let path = match paths.await {
+                Ok(Ok(paths)) => paths.and_then(|p| p.into_iter().next()),
+                Ok(Err(e)) => return no_dialog(&this, &e, cx),
+                Err(_) => None,
+            };
+            if let Some(path) = path {
                 this.update(cx, |this, cx| this.run(Command::Open { path }, cx))
                     .ok();
             }
@@ -435,7 +438,7 @@ impl Shell {
                         .child(Icon::new(IconName::AudioLines).text_color(theme::accent()))
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(text::APP)),
                 )
-                .child(
+                .child(clicked(
                     TabBar::new("part")
                         .segmented()
                         .small()
@@ -446,7 +449,7 @@ impl Shell {
                             let part = [Part::Player, Part::Studio][*i];
                             suite.press(Command::Show { part }, cx);
                         }),
-                )
+                ))
                 .child(
                     div()
                         .min_w_0()
@@ -455,37 +458,41 @@ impl Shell {
                         .text_color(theme::soft())
                         .children(name),
                 )
-                .child(
+                .child(clicked(
                     Button::new("open-other")
                         .ghost()
                         .small()
                         .icon(IconName::FolderOpen)
                         .label(text::OPEN)
                         .on_click(cx.listener(|this, _, _, cx| this.ask_file(cx))),
-                )
+                ))
                 .when(
                     part == Part::Studio && self.studio.read(cx).session.is_some(),
                     |h| {
                         let suite = self.suite.clone();
-                        h.child(
+                        h.child(clicked(
                             Button::new("close-project")
                                 .ghost()
                                 .small()
                                 .label(text::CLOSE)
                                 .on_click(move |_, _, cx| suite.press(Command::Close, cx)),
-                        )
+                        ))
                     },
                 )
                 .child(div().flex_1())
                 .children(newer.map(|r| {
-                    Button::new("newer")
-                        .ghost()
-                        .small()
-                        .label(text::newer(&r.version))
-                        .text_color(theme::accent())
-                        .on_click(move |_, _, cx| cx.open_url(&r.url))
+                    clicked(
+                        Button::new("newer")
+                            .ghost()
+                            .small()
+                            .label(text::newer(&r.version))
+                            .text_color(theme::accent())
+                            .on_click(move |_, _, cx| cx.open_url(&r.url)),
+                    )
                 }))
-                .when(part == Part::Studio, |h| h.children(self.studio_bar(cx))),
+                .when(part == Part::Studio, |h| {
+                    h.children(self.studio_bar(cx).into_iter().map(clicked))
+                }),
         )
     }
 
@@ -792,10 +799,12 @@ impl Shell {
         make: impl FnOnce(PathBuf) -> Command + 'static,
     ) {
         let path = cx.prompt_for_new_path(folder, Some(name));
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(path))) = path.await {
+        cx.spawn(async move |this, cx| match path.await {
+            Ok(Ok(Some(path))) => {
                 this.update(cx, |this, cx| this.run(make(path), cx)).ok();
             }
+            Ok(Err(e)) => no_dialog(&this, &e, cx),
+            _ => {}
         })
         .detach();
     }
@@ -850,6 +859,20 @@ fn look_for_newer(cx: &mut Context<Shell>) {
         .ok();
     })
     .detach();
+}
+
+/// Something to press in the title bar. Windows moves the window by all of the
+/// bar that nothing covers, and a button alone does not count as covering it.
+fn clicked(what: impl IntoElement) -> impl IntoElement {
+    div().flex_none().occlude().child(what)
+}
+
+/// The system's own window for files did not open.
+fn no_dialog(shell: &WeakEntity<Shell>, e: &anyhow::Error, cx: &mut AsyncApp) {
+    let e = format!("{}: {e:#}", text::NO_DIALOG);
+    shell
+        .update(cx, |this, cx| this.suite.complain(&e, cx))
+        .ok();
 }
 
 /// The Studio lives between one drawing and the next: the microphone's level,

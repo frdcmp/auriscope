@@ -24,6 +24,7 @@ pub const NO_RECORDING: &str = "Nothing is recorded here yet";
 pub const NO_PAUSES: &str = "No long pauses in it";
 pub const MIC_GONE: &str = "The microphone was unplugged";
 pub const NOTHING_OPEN: &str = "nothing is open in the Studio";
+pub const NO_DIALOG: &str = "The window to choose a file did not open";
 pub const NO_MIC: &str = "No microphone";
 pub const NEW_LINE: &str = "New recording";
 pub const NO_REFERENCE: &str = "The reference is not there";

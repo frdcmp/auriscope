@@ -63,9 +63,13 @@ impl Suite {
 
     /// From a key or a button: what is wrong is said in the window.
     pub fn press(&self, command: Command, cx: &mut App) {
-        let Err(e) = self.run(command, cx) else {
-            return;
-        };
+        if let Err(e) = self.run(command, cx) {
+            self.complain(&e, cx);
+        }
+    }
+
+    /// Says in the window what went wrong.
+    pub fn complain(&self, e: &str, cx: &mut App) {
         let mut letters = e.chars();
         let first = letters.next().into_iter().flat_map(char::to_uppercase);
         let e: String = first.chain(letters).collect();
