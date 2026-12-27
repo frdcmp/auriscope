@@ -90,6 +90,9 @@ pub struct Project {
     /// The spreadsheet its lines come from, from the project's own folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<PathBuf>,
+    /// What the track of the markers is called, when it is not the script's name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub script_track: String,
     /// A clip that gets longer moves the ones after it.
     #[serde(default)]
     pub ripple: bool,
@@ -347,6 +350,7 @@ impl Project {
             format: FORMAT,
             sample_rate: usual_rate(),
             script: None,
+            script_track: String::new(),
             ripple: false,
             export: Export::default(),
             master: master(),
@@ -436,6 +440,24 @@ impl Project {
     pub fn track_of(&self, clip: usize) -> Option<&Track> {
         self.track(&self.clips.get(clip)?.track)
             .map(|t| &self.tracks[t])
+    }
+
+    /// The name of the track the markers are on: its own, or the script's.
+    pub fn script_track(&self) -> String {
+        let file = self.script.as_ref().and_then(|s| s.file_stem());
+        match (self.script_track.as_str(), file) {
+            ("", Some(file)) => file.to_string_lossy().into_owned(),
+            ("", None) => "Markers".into(),
+            (own, _) => own.to_owned(),
+        }
+    }
+
+    /// Empty, it is called as the script again.
+    pub fn rename_script_track(&mut self, name: &str) {
+        self.script_track.clear();
+        if name.trim() != self.script_track() {
+            name.trim().clone_into(&mut self.script_track);
+        }
     }
 
     /// Adds a track; its number.
@@ -1493,6 +1515,12 @@ track = 'Orc'
         let tracks: Vec<_> = s.project.tracks.iter().map(|t| t.name.clone()).collect();
         assert_eq!(tracks, ["ORC", "ELF", FIRST_TRACK, REFERENCE]);
         assert!(s.project.tracks[3].mute);
+        assert_eq!(s.project.script_track(), "lines");
+        s.project.rename_script_track(" Orcs, day 2 ");
+        assert_eq!(s.project.script_track(), "Orcs, day 2");
+        s.project.rename_script_track("");
+        assert_eq!(s.project.script_track(), "lines");
+        assert_eq!(Project::new().script_track(), "Markers");
         assert_eq!(s.project.markers[1].file, "ELF/b.mp3");
         // As long as the reference, that is where the line will be.
         let a = &s.project.markers[0];

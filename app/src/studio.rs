@@ -1882,6 +1882,13 @@ impl Studio {
                 let track = self.track;
                 self.change("", |s| s.project.rename_track(track, &name))?;
             }
+            RenameScript { name } => {
+                let name = name.unwrap_or_default();
+                self.change("", |s| {
+                    s.project.rename_script_track(&name);
+                    Ok(())
+                })?;
+            }
             RemoveTrack => {
                 let track = self.track;
                 self.change("", |s| s.project.remove_track(track))?;
@@ -2208,6 +2215,7 @@ impl Studio {
         Some(StudioState {
             project: s.file.clone(),
             script: s.sheet.clone(),
+            script_track: p.script_track(),
             saved: self.dirty.is_none(),
             marker: self.marker().map(|m| m.file.clone()),
             clip: self.sheet().map(|c| c.name.clone()),

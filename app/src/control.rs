@@ -244,6 +244,10 @@ pub enum Command {
     RenameTrack {
         name: String,
     },
+    /// The track of the markers. No name: as the script is called.
+    RenameScript {
+        name: Option<String>,
+    },
     RemoveTrack,
     /// To another place of the list, from 1.
     MoveTrack {
@@ -433,6 +437,8 @@ pub struct StudioState {
     pub project: PathBuf,
     /// The spreadsheet it follows.
     pub script: Option<PathBuf>,
+    /// The name of the track its lines are on.
+    pub script_track: String,
     /// The file on disk is as it is here.
     pub saved: bool,
     pub marker: Option<String>,
@@ -541,6 +547,7 @@ Projects  new_project [NAME] [rate=HZ]                close | save
                                as they are. With none open, of the next ones
           template FILE.xlsx   import FILE [TRACK [SECONDS]]
 Tracks    track NAME|N         add_track [NAME]      rename_track NAME
+          rename_script [NAME] the track of the markers; none: as the script is
           remove_track         move_track N          fader DB [TRACK]
           pan -1..1 [TRACK]    solo on|off [TRACK]   mute_track on|off [TRACK]
           track_effects on|off [TRACK]               track_colour RRGGBB [TRACK]
@@ -760,6 +767,7 @@ pub fn parse(words: &[String]) -> Result<Command> {
         "rename_track" => Command::RenameTrack {
             name: word(1)?.into(),
         },
+        "rename_script" => Command::RenameScript { name: more(1) },
         "remove_track" => Command::RemoveTrack,
         "move_track" => Command::MoveTrack { to: count(1)? },
         "fader" => Command::Fader {

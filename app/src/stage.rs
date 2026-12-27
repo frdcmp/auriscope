@@ -75,6 +75,7 @@ pub enum What {
     Marker,
     Clip,
     Track,
+    Script,
     Preset,
     ExportName,
 }
@@ -511,6 +512,7 @@ impl Shell {
                     What::Marker => Command::RenameMarker { name },
                     What::Clip => Command::Rename { name },
                     What::Track => Command::RenameTrack { name },
+                    What::Script => Command::RenameScript { name: Some(name) },
                     What::Preset => Command::KeepPreset { name },
                     What::ExportName => Command::ExportOptions {
                         words: vec![format!("name={name}")],
@@ -878,11 +880,7 @@ impl Shell {
         let space = f32::from(self.track.get().size.height);
         let (high, _) = lanes(space, tracks.len());
         let (scroll, now) = (s.scroll, s.track);
-        let script = if s.has_script() {
-            text::SCRIPT
-        } else {
-            text::MARKERS
-        };
+        let script = s.project().map_or(String::new(), |p| p.script_track());
         let count = text::markers(s.project().map_or(0, |p| p.markers.len()));
         let each: Vec<_> = tracks
             .iter()
@@ -941,10 +939,10 @@ impl Shell {
                             .justify_between()
                             .child(
                                 div()
-                                    .px_1p5()
+                                    .min_w_0()
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(script),
+                                    .child(self.typed(What::Script, script, cx)),
                             )
                             .child(
                                 add("add-marker", Command::AddMarker { name: None })

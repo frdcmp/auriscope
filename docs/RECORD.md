@@ -80,6 +80,7 @@ said by name, by the window and by `project check`.
 format = 2
 sample_rate = 48000
 script = "../Orc voices.xlsx"   # left out: no script
+script_track = "Orcs, day 2"    # the name of its track; left out: the script's
 ripple = true                   # what gets longer moves what comes after
 
 [master]                        # volume_db, pan, [[master.effect]]
@@ -169,8 +170,9 @@ asked: too short to have a loudness, or held lower by its peaks.
 
 On the left the effects of the track, of the clip or of the master, each with its switch;
 drag one to another place, press it to open it under the tracks. In the middle the
-tracks. The first is **Script** (**Markers** in a project without one): a block for each marker,
-with its name and its text, and it stays in sight while the others scroll. On the right the list of the markers, with a green dot where
+tracks. The first is the script's, and has the name of its file (**Markers** in a project without one):
+a block for each marker, with its name and its text. It stays in sight while the others scroll.
+Press its name to change it. On the right the list of the markers, with a green dot where
 something is recorded. What the chosen marker says is above the tracks.
 
 **R** records, and **R** again stops: where the chosen marker is, on its track; with none, at the
