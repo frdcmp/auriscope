@@ -7,7 +7,7 @@ use auriscope::sheet;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use crate::control::{Command, Said};
 use crate::floating::{bar, shutter};
-use crate::stage::{What, start_or_stop};
+use crate::stage::{What, act, lit, start_or_stop};
 use crate::studio::Studio;
 use crate::suite::Suite;
 use crate::window::Shell;
@@ -53,7 +53,11 @@ pub fn inside(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
     });
     let notes: Vec<_> = notes.collect();
     let whose = whose(suite, s);
-    let done = text::done(kept, of);
+    // Said by the names under it, when they are there.
+    let done = match whose {
+        Some(_) => String::new(),
+        None => format!("{kept}/{of}"),
+    };
     let files = files(shell, cx);
     let words = says(shell, cx);
     let s = shell.studio.read(cx);
@@ -194,6 +198,7 @@ fn files(shell: &Shell, cx: &Context<Shell>) -> impl IntoElement + use<> {
             press::button("script-import")
                 .ghost()
                 .small()
+                .icon(Icon::new(IconName::Import).text_color(theme::soft()))
                 .label(text::IMPORT)
                 .tooltip(text::IMPORT_SCRIPT_HINT)
                 .on_click(cx.listener(|this, _, _, cx| this.ask_sounds(None, cx))),
@@ -202,6 +207,7 @@ fn files(shell: &Shell, cx: &Context<Shell>) -> impl IntoElement + use<> {
             press::button("script-export")
                 .ghost()
                 .small()
+                .icon(Icon::new(IconName::FileOutput).text_color(theme::soft()))
                 .label(text::EXPORT_SCRIPT)
                 .tooltip(text::EXPORT_SCRIPT_HINT)
                 .on_click(move |_, _, cx| {
@@ -421,6 +427,18 @@ fn controls(shell: &Shell, s: &Studio) -> impl IntoElement + use<> {
     } else {
         IconName::Play
     };
+    let mut refers = s.references.iter();
+    let heard = refers.any(|(m, c)| Some(*m) == s.mark && s.plays_alone(c.of));
+    let refer = match heard {
+        true => Command::Pause,
+        false => Command::PlayClip {
+            which: reference.clone(),
+        },
+    };
+    let refer = act(suite, "line-reference", text::REF, "", refer)
+        .small()
+        .tooltip(keys::tip(text::PLAY_REFERENCE, "play_reference"));
+    let refer = lit(refer, heard);
     let round = {
         let suite = suite.clone();
         let again = has && !recording;
@@ -514,18 +532,7 @@ fn controls(shell: &Shell, s: &Studio) -> impl IntoElement + use<> {
                     false,
                     line("previous"),
                 ))
-                .child(faint(
-                    shell.key(
-                        "line-reference",
-                        IconName::Ear,
-                        keys::tip(text::PLAY_REFERENCE, "play_reference"),
-                        false,
-                        Command::PlayClip {
-                            which: reference.clone(),
-                        },
-                    ),
-                    reference.is_some(),
-                ))
+                .child(faint(refer, reference.is_some()))
                 .child(round)
                 .child(faint(
                     shell.key(

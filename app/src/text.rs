@@ -44,10 +44,12 @@ pub const REDO: &str = "Redo";
 pub const CLOSER: &str = "Zoom in";
 pub const FURTHER: &str = "Zoom out";
 pub const TRIM_HINT: &str = "Trim silence: cuts what is before and after the voice";
-pub const SCRIPT_HINT: &str = "The script: what there is to say, and recording it";
+pub const SCRIPT_HINT: &str = "Script";
 pub const PREVIOUS: &str = "The line before";
 pub const NEXT: &str = "The line after";
-pub const PLAY_REFERENCE: &str = "Listen to the reference";
+/// The references of a track, and the one of a line.
+pub const REF: &str = "REF";
+pub const PLAY_REFERENCE: &str = "Play the reference";
 pub const NO_LINE: &str = "Choose a line";
 pub const CLOSE: &str = "Close";
 pub const STOP: &str = "Stop";
@@ -80,13 +82,13 @@ pub fn template_saved(name: &str) -> String {
     format!("{name}: fill it in, save it, then open it here")
 }
 
-/// `1.2 to 2.4 s`; `about` when nobody asked for it.
+/// `1.2-2.4 s`; `~` when nobody asked for it.
 pub fn length(min: Option<f64>, max: Option<f64>, guess: Option<f64>) -> Option<String> {
     Some(match (min, max, guess) {
-        (Some(a), Some(b), _) => format!("{a:.1} to {b:.1} s"),
-        (Some(a), None, _) => format!("at least {a:.1} s"),
-        (None, Some(b), _) => format!("up to {b:.1} s"),
-        (None, None, Some(g)) => format!("about {g:.1} s"),
+        (Some(a), Some(b), _) => format!("{a:.1}-{b:.1} s"),
+        (Some(a), None, _) => format!("min {a:.1} s"),
+        (None, Some(b), _) => format!("max {b:.1} s"),
+        (None, None, Some(g)) => format!("~{g:.1} s"),
         _ => return None,
     })
 }
@@ -467,7 +469,7 @@ pub fn or_open(key: &str) -> String {
 pub const TRACK_EDGE: &str = "Drag: taller or lower. Ctrl: all of them. Twice: as at first";
 
 pub fn refers(secs: f64) -> String {
-    format!("reference {secs:.1} s")
+    format!("{REF} {secs:.1} s")
 }
 pub const MONO: &str = "Mono: it records one channel. Press for stereo";
 pub const STEREO: &str = "Stereo: it records two channels. Press for mono";
@@ -569,10 +571,10 @@ pub const LINES_GONE: &str = "Not in this script. They stay";
 pub const REFERENCES_LOST: &str = "References that are not where it says";
 pub const LINES_KEPT: &str = "Recordings and names stay as they are. Undo puts it all back.";
 pub const EXPORT_SCRIPT: &str = "Export";
-pub const EXPORT_SCRIPT_HINT: &str = "Write the lines as they are now, as an Excel file";
-pub const IMPORT_SCRIPT_HINT: &str = "Lines from a spreadsheet: new ones, or this script changed";
-pub const NO_TEXT: &str = "Press to write what is said";
-pub const NO_DIRECTION: &str = "How it is said";
+pub const EXPORT_SCRIPT_HINT: &str = "Export the script to Excel";
+pub const IMPORT_SCRIPT_HINT: &str = "Import a script from Excel or CSV";
+pub const NO_TEXT: &str = "Write the line";
+pub const NO_DIRECTION: &str = "Direction";
 pub const NO_SECONDS: &str = "Seconds";
 
 pub fn heard_as_one(track: &str) -> String {

@@ -1904,7 +1904,7 @@ impl Shell {
                                     };
                                     let id = ("references", i);
                                     let accent = theme::accent();
-                                    h.child(switch(&suite, id, "REF", shown, accent, command))
+                                    h.child(switch(&suite, id, text::REF, shown, accent, command))
                                 }),
                         )
                         .child(div().flex_1())
