@@ -761,7 +761,7 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
                     if f.current {
                         // Where it is recorded.
                         let all = bar(f.from, f.to, (x, w), top(lane), high(lane));
-                        window.paint_quad(fill(all, f.colour.opacity(0.10)));
+                        window.paint_quad(fill(all, f.colour.opacity(0.04)));
                     }
                     let (from, tall) = parts.refers;
                     if tall > 0.0 {
@@ -887,10 +887,8 @@ fn waiting(
     cx: &mut App,
 ) {
     let all = bar(f.from, f.to, lane, y, h);
-    // Over another that is there as well, not mixed with it.
-    window.paint_quad(fill(all, theme::back()).corner_radii(px(5.0)));
-    window.paint_quad(fill(all, f.colour.opacity(0.05)).corner_radii(px(5.0)));
-    let edge = gpui_kit::outline(all, f.colour.opacity(0.4), gpui_kit::BorderStyle::Dashed);
+    // Hardly there, and of no colour: it is not a clip.
+    let edge = gpui_kit::outline(all, theme::line(), gpui_kit::BorderStyle::Dashed);
     window.paint_quad(edge.corner_radii(px(5.0)));
     if named {
         let name = bar(f.from, f.to, lane, y, NAME);
@@ -1013,10 +1011,14 @@ fn live(l: &Live, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx:
         name_tag(&l.name, theme::ink(), head, window, cx);
     } else {
         let all = bar(l.from, l.to, lane, y, h);
-        let edge = gpui_kit::outline(all, theme::dim(), gpui_kit::BorderStyle::Dashed);
+        let edge = gpui_kit::outline(
+            all,
+            theme::dim().opacity(0.45),
+            gpui_kit::BorderStyle::Dashed,
+        );
         window.paint_quad(edge.corner_radii(px(5.0)));
         let says = keys::first("record").map(|k| text::records_here(&k));
-        name_tag(&says.unwrap_or_default(), theme::soft(), head, window, cx);
+        name_tag(&says.unwrap_or_default(), theme::dim(), head, window, cx);
     }
 }
 

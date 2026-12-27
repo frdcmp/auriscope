@@ -7,16 +7,16 @@ use auriscope::project::{MASTER, Marker, Project, Rack, Track, VOLUME, bare};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Selectable as _, Side, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, CursorStyle, Entity, Focusable as _, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-    Pixels, Point, Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, Entity,
+    Focusable as _, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
 use crate::control::{Command, Page, Said, Tool};
@@ -199,16 +199,15 @@ fn route(suite: &Suite, p: &Project, track: usize) -> impl IntoElement + use<> {
                 .child(what),
         )
     };
-    let menu = press::button("track-output")
-        .small()
-        .flex_1()
-        .min_w_0()
-        .label(now)
-        .dropdown_caret(true)
-        .dropdown_menu(move |menu, _, _| match &outputs {
+    let menu = press::select(
+        "track-output",
+        now,
+        px(RACK - 24. - 56.),
+        move |menu, _, _| match &outputs {
             Some(o) => o.menu(&suite, menu),
             None => menu,
-        });
+        },
+    );
     v_flex()
         .gap_1p5()
         .when(t.group, |v| {
@@ -343,8 +342,8 @@ pub struct Typing {
 /// An effect that is being carried to another place of the list.
 #[derive(Clone)]
 struct Carried {
+    /// Its number, from 1.
     number: usize,
-    name: &'static str,
 }
 
 /// A track that is being carried up or down the list.
@@ -352,35 +351,15 @@ struct Carried {
 struct CarriedTrack {
     /// Its place, from 0.
     from: usize,
-    name: String,
-    colour: gpui_kit::Hsla,
 }
 
-impl Render for CarriedTrack {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .rounded(px(6.))
-            .bg(theme::raised())
-            .text_color(theme::ink())
-            .text_size(px(13.))
-            .child(div().w(px(4.)).h(px(14.)).rounded(px(2.)).bg(self.colour))
-            .child(self.name.clone())
-    }
-}
+/// Under the pointer while something is dragged there is nothing: where it goes is
+/// shown in the list itself.
+struct Unseen;
 
-impl Render for Carried {
+impl Render for Unseen {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .px_3()
-            .py_1()
-            .rounded(px(6.))
-            .bg(theme::raised())
-            .text_color(theme::ink())
-            .text_size(px(13.))
-            .child(self.name)
     }
 }
 
@@ -1128,7 +1107,10 @@ impl Shell {
             .icon(IconName::Mic)
             .label(mic)
             .max_w(px(260.))
-            .dropdown_menu(move |menu, _, cx| mic_menu(&suite, menu, cx));
+            .dropdown_caret(true);
+        let mic = press::menu(mic, Side::Right, move |menu, _, cx| {
+            mic_menu(&suite, menu, cx)
+        });
         let now = s.project().map_or(0, |p| p.sample_rate);
         let suite = self.suite.clone();
         let rate = press::button("sample-rate")
@@ -1136,9 +1118,10 @@ impl Shell {
             .small()
             .label(text::khz(now))
             .tooltip(text::RATE_HINT)
-            .dropdown_menu(move |menu, _, _| {
-                rate_menu(&suite, menu, now, |hz| Command::SampleRate { hz })
-            });
+            .dropdown_caret(true);
+        let rate = press::menu(rate, Side::Right, move |menu, _, _| {
+            rate_menu(&suite, menu, now, |hz| Command::SampleRate { hz })
+        });
         let export = Command::ExportPanel { on: true };
         let export = act(&self.suite, "export", text::EXPORT, "", export)
             .small()
@@ -1177,6 +1160,9 @@ impl Shell {
                             .flex_1()
                             .min_h_0()
                             .items_stretch()
+                            .relative()
+                            .on_drag_move(cx.listener(Self::carry))
+                            .on_drop(cx.listener(|this, _: &CarriedTrack, _, cx| this.put(cx)))
                             .child(self.names(cx))
                             .child(
                                 div()
@@ -1201,11 +1187,92 @@ impl Shell {
                                     .children(self.meters(cx))
                                     .children(self.naming(cx))
                                     .children(self.scroller(cx)),
-                            ),
+                            )
+                            .children(self.carried(cx)),
                     )
                     .children(self.master(cx)),
             )
             .into_any_element()
+    }
+
+    /// A track is dragged: which two it would go between.
+    fn carry(
+        &mut self,
+        e: &DragMoveEvent<CarriedTrack>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        const NEAR: f32 = 24.0;
+        cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
+        let from = e.drag(cx).from;
+        let down = f32::from(e.event.position.y - e.bounds.top()) - RULER;
+        let high = f32::from(e.bounds.size.height) - RULER;
+        // At the ends it goes on to those that are out of sight.
+        if down < NEAR {
+            self.scroll_tracks(NEAR - down.max(0.0), cx);
+        } else if down > high - NEAR {
+            self.scroll_tracks(high - NEAR - down.min(high), cx);
+        }
+        let s = self.studio.read(cx);
+        let lanes = lanes(s, high + RULER);
+        let at = down + s.scroll;
+        let over = |i: &usize| lanes.top(*i) + lanes.high(*i) / 2.0 < at;
+        let before = (0..lanes.len()).filter(over).count();
+        self.carrying = Some((from, before));
+        cx.notify();
+    }
+
+    /// And let go.
+    fn put(&mut self, cx: &mut Context<Self>) {
+        let Some((from, before)) = self.carrying.take() else {
+            return;
+        };
+        if before != from && before != from + 1 {
+            let which = (from + 1).to_string();
+            self.run(Command::Track { which }, cx);
+            // Its own place is free by then.
+            let to = if before > from { before } else { before + 1 };
+            self.run(Command::MoveTrack { to }, cx);
+        }
+        cx.notify();
+    }
+
+    /// The track that is dragged is faint, and a line is where it would go.
+    fn carried(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (from, before) = self.carrying.filter(|_| cx.has_active_drag())?;
+        let s = self.studio.read(cx);
+        let lanes = lanes(s, f32::from(self.track.get().size.height));
+        let moves = before != from && before != from + 1;
+        let y = (lanes.top(before) - s.scroll - 1.5).max(0.0);
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(RULER))
+                .bottom_0()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(lanes.top(from) - s.scroll))
+                        .h(px(lanes.high(from)))
+                        .bg(theme::back().opacity(0.6)),
+                )
+                .when(moves, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .w(px(NAMES))
+                            .top(px(y))
+                            .h(px(3.))
+                            .bg(theme::accent()),
+                    )
+                }),
+        )
     }
 
     /// The name of a marker or of a clip, while it is typed, where it is.
@@ -1567,8 +1634,10 @@ impl Shell {
             .ghost()
             .xsmall()
             .icon(IconName::Plus)
-            .tooltip(keys::tip(text::ADD_KIND, "add_track"))
-            .dropdown_menu(move |menu, _, _| menus::add(&suite, shell.clone(), menu));
+            .tooltip(keys::tip(text::ADD_KIND, "add_track"));
+        let add = press::menu(add, Side::Left, move |menu, _, _| {
+            menus::add(&suite, shell.clone(), menu)
+        });
         v_flex()
             .id("names")
             .w(px(NAMES))
@@ -1736,13 +1805,7 @@ impl Shell {
     ) -> AnyElement {
         let suite = self.suite.clone();
         let which = (i + 1).to_string();
-        let to = suite.clone();
         let typing = self.typing.as_ref().is_some_and(|t| t.what == What::Track);
-        let carried = CarriedTrack {
-            from: i,
-            name: t.name.clone(),
-            colour: track::colour(Some(t)),
-        };
         let name = match now {
             true => self.typed(What::Track, t.name.clone(), cx),
             false => div()
@@ -1859,21 +1922,7 @@ impl Shell {
             )
             // While its name is typed, the pointer chooses letters.
             .when(!typing, |d| {
-                d.on_drag(carried, |c, _, _, cx| cx.new(|_| c.clone()))
-            })
-            .drag_over::<CarriedTrack>(move |d, c, _, _| match c.from {
-                // Where it would be: under this one, or over it.
-                from if from < i => d.border_b_2().border_color(theme::accent()),
-                from if from > i => d.border_t_2().border_color(theme::accent()),
-                _ => d,
-            })
-            .on_drop(move |c: &CarriedTrack, _, cx| {
-                if c.from == i {
-                    return;
-                }
-                let which = (c.from + 1).to_string();
-                to.press(Command::Track { which }, cx);
-                to.press(Command::MoveTrack { to: i + 1 }, cx);
+                d.on_drag(CarriedTrack { from: i }, |_, _, _, cx| cx.new(|_| Unseen))
             })
             .on_click(move |_, _, cx| {
                 let which = which.clone();
@@ -2358,7 +2407,7 @@ impl Shell {
 }
 
 /// A place for an effect, still free: pressed, it asks which. The first says so.
-fn slot(number: usize, first: bool, master: bool, cx: &mut Context<Shell>) -> Button {
+fn slot(number: usize, first: bool, master: bool, cx: &mut Context<Shell>) -> Div {
     let free = press::button(("slot", number))
         .ghost()
         .small()
@@ -2394,10 +2443,6 @@ fn insert(
         }
     };
     let on = e.on && heard;
-    let carried = Carried {
-        number,
-        name: e.kind.label,
-    };
     let to = suite.clone();
     h_flex()
         .id(("insert", number))
@@ -2465,8 +2510,14 @@ fn insert(
             MouseButton::Right,
             cx.listener(move |this, e, window, cx| this.insert_menu(number, e, window, cx)),
         )
-        .on_drag(carried, |c, _, _, cx| cx.new(|_| c.clone()))
-        .drag_over::<Carried>(|d, _, _, _| d.border_color(theme::ink()))
+        .active(|d| d.opacity(0.5))
+        .on_drag(Carried { number }, |_, _, _, cx| cx.new(|_| Unseen))
+        .drag_over::<Carried>(move |d, c, _, _| match c.number {
+            // Where it would be: under this one, or over it.
+            from if from < number => d.border_b_2().border_color(theme::accent()),
+            from if from > number => d.border_t_2().border_color(theme::accent()),
+            _ => d,
+        })
         .on_drop(move |c: &Carried, _, cx| {
             let number_to = number;
             let command = Command::MoveEffect {
@@ -2507,11 +2558,12 @@ pub fn devices(
     wanted: Option<&str>,
     make: impl Fn(Option<String>) -> Command,
 ) -> Menu {
-    let menu = menu
-        .check_side(Side::Right)
-        .scrollable(true)
-        .max_h(px(460.))
-        .item(pick(suite, usual.into(), wanted.is_none(), make(None)));
+    let menu = menu.scrollable(true).max_h(px(460.)).item(pick(
+        suite,
+        usual.into(),
+        wanted.is_none(),
+        make(None),
+    ));
     all.into_iter().fold(menu, |menu, name| {
         let on = wanted.is_some_and(|w| name.contains(w));
         menu.item(pick(suite, name.clone(), on, make(Some(name))))
@@ -2531,7 +2583,7 @@ pub fn mic_inputs(suite: &Suite, menu: Menu, cx: &App) -> Menu {
     let s = suite.studio.read(cx);
     let chosen = s.prefs.channel;
     let auto = Command::MicChannel { number: None };
-    let menu = menu.check_side(Side::Right).item(pick(
+    let menu = menu.item(pick(
         suite,
         text::VOICE_INPUT.into(),
         chosen.is_none(),
@@ -2567,7 +2619,6 @@ fn mic_menu(suite: &Suite, menu: Menu, cx: &App) -> Menu {
 
 /// The sample rates, the one of `now` ticked.
 pub fn rate_menu(suite: &Suite, menu: Menu, now: u32, make: impl Fn(u32) -> Command) -> Menu {
-    let menu = menu.check_side(Side::Right);
     rates(now).into_iter().fold(menu, |menu, hz| {
         menu.item(pick(suite, text::khz(hz), hz == now, make(hz)))
     })

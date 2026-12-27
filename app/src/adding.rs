@@ -326,8 +326,7 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
                 ),
         );
     let near = anchored()
-        // Under what was pressed, that stays in sight.
-        .position(a.at + point(px(-12.), px(16.)))
+        .position(a.at + point(px(0.), px(4.)))
         .snap_to_window_with_margin(px(8.))
         .child(card);
     // Pressing beside it only closes it.

@@ -140,7 +140,6 @@ impl Outputs {
             item.on_click(move |_, _, cx| suite.press(command.clone(), cx))
         };
         let track = Some(self.track.clone());
-        let menu = menu.check_side(Side::Right);
         let menu = self.to.iter().fold(menu, |menu, (to, is)| {
             let (to, track) = (to.clone(), track.clone());
             let item = press::item(to.clone(), true).checked(*is);

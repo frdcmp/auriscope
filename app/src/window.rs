@@ -12,7 +12,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
@@ -117,6 +116,9 @@ pub struct Shell {
     pub adding: Option<Adding>,
     /// What the right button opened.
     pub menu: Option<menus::Open>,
+    /// The track that is dragged, from 0, and between which it would go: before
+    /// this one.
+    pub carrying: Option<(usize, usize)>,
     /// The track that is about to be removed: it is asked.
     pub removing: Option<String>,
     /// The text of a line, as it is written.
@@ -263,6 +265,7 @@ impl Shell {
             typing: None,
             adding: None,
             menu: None,
+            carrying: None,
             removing: None,
             wording: None,
             note,
@@ -852,8 +855,9 @@ impl Shell {
             .ghost()
             .small()
             .label(text::RECENT)
+            .dropdown_caret(true)
             .tooltip(text::RECENT_HINT);
-        Some(button.dropdown_menu(move |menu, _, _| {
+        Some(press::menu(button, Side::Left, move |menu, _, _| {
             all.iter().fold(menu, |menu, path| {
                 let (suite, path) = (suite.clone(), path.clone());
                 let item = press::item(text::project_in(&path), true);
@@ -957,23 +961,22 @@ impl Shell {
     /// The name of the program: a press on it, and one goes to the other part.
     fn parts(&self, now: Part) -> impl IntoElement + use<> {
         let suite = self.suite.clone();
-        press::button("part")
+        let logo = press::button("part")
             .ghost()
             .icon(Icon::new(IconName::AudioLines).text_color(theme::accent()))
             .label(text::APP)
             .font_weight(FontWeight::SEMIBOLD)
-            .dropdown_caret(true)
-            .dropdown_menu(move |menu, _, _| {
-                let all = [(Part::Studio, text::STUDIO), (Part::Player, text::PLAYER)];
-                let menu = menu.check_side(Side::Right);
-                all.into_iter().fold(menu, |menu, (part, name)| {
-                    let suite = suite.clone();
-                    let item = press::item(name, true).checked(part == now);
-                    menu.item(item.on_click(move |_, _, cx| {
-                        suite.press(Command::Show { part }, cx);
-                    }))
-                })
+            .dropdown_caret(true);
+        press::menu(logo, Side::Left, move |menu, _, _| {
+            let all = [(Part::Studio, text::STUDIO), (Part::Player, text::PLAYER)];
+            all.into_iter().fold(menu, |menu, (part, name)| {
+                let suite = suite.clone();
+                let item = press::item(name, true).checked(part == now);
+                menu.item(item.on_click(move |_, _, cx| {
+                    suite.press(Command::Show { part }, cx);
+                }))
             })
+        })
     }
 
     fn sound(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

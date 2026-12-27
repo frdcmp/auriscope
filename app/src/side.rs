@@ -1,5 +1,6 @@
 //! The panel at the side: what you want to know first, first.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use auriscope::analysis::colormap::{ColorMap, DEFAULT_CUSTOM};
@@ -11,13 +12,13 @@ use auriscope::effects::{self, BandKind, Effect, Known};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
-use gpui_kit::component::{IconName, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::{IconName, Selectable as _, Side, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, ScrollEvent, SharedString, StatefulInteractiveElement as _,
-    Styled, Window, div, px,
+    AnyElement, Bounds, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, ScrollEvent, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, canvas, div, px,
 };
 
 use crate::control::{Command, OVERLAPS, Panel};
@@ -677,20 +678,17 @@ fn equaliser(
     let kind = bands.get(chosen - 1).map(|b| {
         let menu = {
             let (suite, at) = (suite.clone(), at.clone());
-            press::button(SharedString::from(format!("kind-{number}")))
-                .small()
-                .label(b.kind.label())
-                .dropdown_caret(true)
-                .dropdown_menu(move |menu, _, _| {
-                    BandKind::ALL.into_iter().fold(menu, |menu, kind| {
-                        let (suite, at) = (suite.clone(), at.clone());
-                        let item = press::item(kind.label(), true);
-                        menu.item(item.on_click(move |_, _, cx| {
-                            let band = chosen;
-                            suite.press(at.command(Command::Band { number, band, kind }), cx);
-                        }))
-                    })
+            let (id, now) = (SharedString::from(format!("kind-{number}")), b.kind);
+            press::select(id, now.label(), px(140.), move |menu, _, _| {
+                BandKind::ALL.into_iter().fold(menu, |menu, kind| {
+                    let (suite, at) = (suite.clone(), at.clone());
+                    let item = press::item(kind.label(), true).checked(kind == now);
+                    menu.item(item.on_click(move |_, _, cx| {
+                        let band = chosen;
+                        suite.press(at.command(Command::Band { number, band, kind }), cx);
+                    }))
                 })
+            })
         };
         let gone = at.command(Command::RemoveBand {
             number,
@@ -818,71 +816,71 @@ pub fn chain_menu(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let (suite, shell) = (suite.clone(), cx.entity().downgrade());
-    press::button(id)
+    let dots = press::button(id)
         .ghost()
         .small()
         .icon(IconName::Ellipsis)
-        .tooltip(text::CHAINS)
-        .dropdown_menu(move |menu, window, cx| {
-            let (none, shell, asks) = (suite.clone(), shell.clone(), shell.clone());
-            let all = Rc::new(Chains {
-                suite: suite.clone(),
-                known: effects::known(),
-                master,
-            });
-            let menu = menu.submenu_with_icon(
-                Some(press::over(true)),
-                text::LOAD_CHAIN,
-                window,
-                cx,
-                move |menu, window, cx| {
-                    let mut menu = menu;
-                    for (own, title) in [(true, text::OWN_CHAINS), (false, text::FACTORY_CHAINS)] {
-                        if all.known.iter().any(|k| k.own == own) {
-                            menu = chain_items(
-                                &all,
-                                own,
-                                "",
-                                menu.item(press::item(title, false)),
-                                window,
-                                cx,
-                            );
-                        }
+        .tooltip(text::CHAINS);
+    press::menu(dots, Side::Left, move |menu, window, cx| {
+        let (none, shell, asks) = (suite.clone(), shell.clone(), shell.clone());
+        let all = Rc::new(Chains {
+            suite: suite.clone(),
+            known: effects::known(),
+            master,
+        });
+        let menu = menu.submenu_with_icon(
+            Some(press::over(true)),
+            text::LOAD_CHAIN,
+            window,
+            cx,
+            move |menu, window, cx| {
+                let mut menu = menu;
+                for (own, title) in [(true, text::OWN_CHAINS), (false, text::FACTORY_CHAINS)] {
+                    if all.known.iter().any(|k| k.own == own) {
+                        menu = chain_items(
+                            &all,
+                            own,
+                            "",
+                            menu.item(press::item(title, false)),
+                            window,
+                            cx,
+                        );
                     }
-                    menu
-                },
-            );
-            let save = press::item(text::SAVE_CHAIN, any);
-            let gone = press::item(text::NO_CHAIN, any);
-            let bring = press::item(text::IMPORT_CHAIN, true);
-            let folder = press::item(text::CHAINS_FOLDER, true);
-            menu.item(save.on_click(move |_, window, cx| {
-                let shell = shell.clone();
-                // Once the menu is gone, and has given the keys back.
-                window.defer(cx, move |window, cx| {
-                    let name = |this: &mut Shell, cx: &mut Context<Shell>| {
-                        this.start_typing(What::Preset, String::new(), window, cx);
-                    };
-                    shell.update(cx, name).ok();
-                });
-            }))
-            .separator()
-            .item(bring.on_click(move |_, _, cx| {
-                asks.update(cx, |this, cx| this.ask_presets(cx)).ok();
-            }))
-            .item(folder.on_click(|_, _, cx| {
-                if let Some(dir) = effects::user_dir() {
-                    std::fs::create_dir_all(&dir).ok();
-                    cx.open_with_system(&dir);
                 }
-            }))
-            .separator()
-            .item(gone.on_click(move |_, _, cx| {
-                let name = String::new();
-                none.press(Command::Preset { name }, cx);
-            }))
-        })
-        .into_any_element()
+                menu
+            },
+        );
+        let save = press::item(text::SAVE_CHAIN, any);
+        let gone = press::item(text::NO_CHAIN, any);
+        let bring = press::item(text::IMPORT_CHAIN, true);
+        let folder = press::item(text::CHAINS_FOLDER, true);
+        menu.item(save.on_click(move |_, window, cx| {
+            let shell = shell.clone();
+            // Once the menu is gone, and has given the keys back.
+            window.defer(cx, move |window, cx| {
+                let name = |this: &mut Shell, cx: &mut Context<Shell>| {
+                    this.start_typing(What::Preset, String::new(), window, cx);
+                };
+                shell.update(cx, name).ok();
+            });
+        }))
+        .separator()
+        .item(bring.on_click(move |_, _, cx| {
+            asks.update(cx, |this, cx| this.ask_presets(cx)).ok();
+        }))
+        .item(folder.on_click(|_, _, cx| {
+            if let Some(dir) = effects::user_dir() {
+                std::fs::create_dir_all(&dir).ok();
+                cx.open_with_system(&dir);
+            }
+        }))
+        .separator()
+        .item(gone.on_click(move |_, _, cx| {
+            let name = String::new();
+            none.press(Command::Preset { name }, cx);
+        }))
+    })
+    .into_any_element()
 }
 
 /// The name of a new FX chain preset, while it is typed.
@@ -892,12 +890,21 @@ pub fn chain_name(shell: &Shell) -> Option<AnyElement> {
 }
 
 /// A button that asks which effect to add.
-pub fn adds(button: Button, master: bool, cx: &mut Context<Shell>) -> Button {
-    button.on_click(
-        cx.listener(move |this, e: &gpui_kit::ClickEvent, window, cx| {
-            this.ask_effect(e.position(), master, window, cx);
-        }),
-    )
+pub fn adds(button: Button, master: bool, cx: &mut Context<Shell>) -> gpui_kit::Div {
+    // Where the button is: the list opens under it, wherever it is pressed.
+    let place = Rc::new(Cell::new(Bounds::default()));
+    let seen = place.clone();
+    let button = button.on_click(cx.listener(move |this, _, window, cx| {
+        this.ask_effect(place.get().bottom_left(), master, window, cx);
+    }));
+    div()
+        .relative()
+        .child(
+            canvas(move |b, _, _| seen.set(b), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(button)
 }
 
 /// The effects, one under the other, and the knobs of each.

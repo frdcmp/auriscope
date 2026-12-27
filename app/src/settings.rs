@@ -4,16 +4,15 @@
 use auriscope::audio::engine;
 use auriscope::project::MASTER;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, KeystrokeEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px, relative,
+    IntoElement, KeystrokeEvent, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
 };
 
 use crate::control::{Command, Page, Part};
@@ -282,21 +281,18 @@ fn switch(suite: &Suite, id: &'static str, on: bool, make: fn(bool) -> Command) 
         .on_click(move |on, _, cx| suite.press(make(*on), cx))
 }
 
-/// What is chosen, and a press shows the others.
-fn chosen(id: &'static str, now: String) -> Button {
-    press::button(id)
-        .small()
-        .max_w(px(300.))
-        .label(now)
-        .dropdown_caret(true)
-}
+/// How wide what is chosen from a list is, on every page.
+const WIDE: Pixels = px(280.);
 
 fn audio(suite: &Suite, cx: &App) -> AnyElement {
     let s = suite.studio.read(cx);
     let prefs = &s.prefs;
     let to = suite.clone();
     let out = prefs.speakers.clone();
-    let out = chosen("speakers", out.unwrap_or(text::SYSTEM_OUTPUT.into())).dropdown_menu(
+    let out = press::select(
+        "speakers",
+        out.unwrap_or(text::SYSTEM_OUTPUT.into()),
+        WIDE,
         move |menu, _, cx| {
             let wanted = to.studio.read(cx).prefs.speakers.as_deref();
             let all = engine::devices().unwrap_or_default();
@@ -306,14 +302,15 @@ fn audio(suite: &Suite, cx: &App) -> AnyElement {
         },
     );
     let test = Command::SpeakersTest;
-    let out = h_flex().gap_2().child(out).child(
-        act(suite, "speakers-test", text::TEST, "", test)
-            .small()
-            .tooltip(text::TEST_OUTPUT_HINT),
-    );
+    let test = act(suite, "speakers-test", text::TEST, "", test)
+        .small()
+        .tooltip(text::TEST_OUTPUT_HINT);
+    let out = h_flex().gap_2().child(test).child(out);
     let to = suite.clone();
     let mic = prefs.mic.clone().unwrap_or(text::SYSTEM_MIC.into());
-    let mic = chosen("settings-mic", mic).dropdown_menu(move |menu, _, cx| mics(&to, menu, cx));
+    let mic = press::select("settings-mic", mic, WIDE, move |menu, _, cx| {
+        mics(&to, menu, cx)
+    });
     let (about, open) = match &s.mic {
         Ok(m) => (text::mic_is(m.sample_rate, m.channels), true),
         Err(e) => (e.clone(), false),
@@ -328,8 +325,9 @@ fn audio(suite: &Suite, cx: &App) -> AnyElement {
             Some(n) => text::mic_input(n + 1),
             None => text::VOICE_INPUT.into(),
         };
-        let menu = chosen("settings-channel", now)
-            .dropdown_menu(move |menu, _, cx| mic_inputs(&to, menu, cx));
+        let menu = press::select("settings-channel", now, WIDE, move |menu, _, cx| {
+            mic_inputs(&to, menu, cx)
+        });
         rows.push(setting(text::MIC_CHANNEL, text::MIC_CHANNEL_HINT, menu));
     }
     rows.push(match open {
@@ -340,14 +338,14 @@ fn audio(suite: &Suite, cx: &App) -> AnyElement {
                 false => text::MIC_LEVEL_HINT,
             };
             let level = div()
-                .w(px(160.))
+                .w(WIDE)
                 .h(px(13.))
                 .child(views::meter([s.level, s.level]));
             let test = act(suite, "settings-mic-test", text::TEST, "", Command::MicTest);
             let by = h_flex()
-                .gap_3()
-                .child(level)
-                .child(lit(test.small(), testing));
+                .gap_2()
+                .child(lit(test.small(), testing))
+                .child(level);
             setting(text::MIC_LEVEL, hint, by)
         }
         false => setting(text::MIC_LEVEL, text::MIC_CLOSED, div()),
@@ -397,8 +395,9 @@ fn new_projects(suite: &Suite, cx: &mut Context<Shell>) -> AnyElement {
                 })),
         );
     let to = suite.clone();
-    let rates = chosen("new-rate", text::khz(rate))
-        .dropdown_menu(move |menu, _, _| rate_menu(&to, menu, rate, |hz| Command::NewRate { hz }));
+    let rates = press::select("new-rate", text::khz(rate), WIDE, move |menu, _, _| {
+        rate_menu(&to, menu, rate, |hz| Command::NewRate { hz })
+    });
     let rows = vec![
         setting(text::PROJECTS_FOLDER, place.display().to_string(), folder),
         setting(text::PROJECT_RATE, text::NEW_RATE_HINT, rates),
@@ -451,7 +450,7 @@ fn project_page(suite: &Suite, cx: &App) -> AnyElement {
             .on_click(move |_, _, cx| cx.reveal_path(&file))
     };
     let (to, now) = (suite.clone(), p.sample_rate);
-    let rate = chosen("project-rate", text::khz(now)).dropdown_menu(move |menu, _, _| {
+    let rate = press::select("project-rate", text::khz(now), WIDE, move |menu, _, _| {
         rate_menu(&to, menu, now, |hz| Command::SampleRate { hz })
     });
     let out = |id, label, on: bool| {
