@@ -15,6 +15,8 @@ use crate::views::{GUTTER, Lane, flat, frame_x, label, rect, times, x_frame};
 
 use crate::{keys, text, theme};
 
+/// The name of a reference, over its sound.
+const TITLE: f32 = 16.0;
 pub const RULER: f32 = 28.0;
 /// The strip of a track's markers, over its clips.
 const FLAGS: f32 = 20.0;
@@ -208,6 +210,8 @@ struct Flag {
     empty: bool,
     /// What it is to sound like, and whether that is heard with the rest.
     reference: Vec<Drawn>,
+    /// The file it is.
+    refers_to: String,
     heard: bool,
 }
 
@@ -493,6 +497,10 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
         seen(from, to).then(|| Flag {
             empty,
             reference: reference(),
+            refers_to: m.reference.as_ref().map_or(String::new(), |r| {
+                let name = r.file.file_name().unwrap_or_default();
+                name.to_string_lossy().into_owned()
+            }),
             heard: project.hears_reference(i),
             from,
             to,
@@ -608,7 +616,7 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
                     }
                     let (from, tall) = parts.refers;
                     if tall > 0.0 {
-                        reference(f, (x, w), (top(lane) + from, tall), window);
+                        reference(f, (x, w), (top(lane) + from, tall), window, cx);
                     }
                     let (from, tall) = parts.flags;
                     let named = tall > 0.0;
@@ -679,13 +687,17 @@ fn flag(f: &Flag, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx:
 }
 
 /// What a line is to sound like, fainter when it is not heard with the rest.
-fn reference(f: &Flag, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window) {
+fn reference(f: &Flag, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
     let much = if f.heard { 1.0 } else { 0.45 };
     let (top, tall) = (y + AIR, h - AIR * 2.0);
-    let (mid, half) = (top + tall / 2.0, tall / 2.0 - 2.0);
+    // Its name, and the sound under it.
+    let half = (tall - TITLE) / 2.0;
+    let mid = top + TITLE + half - 1.0;
     for p in &f.reference {
         let all = bar(p.from, p.to, lane, top, tall);
         window.paint_quad(fill(all, f.colour.opacity(0.10 * much)).corner_radii(px(4.0)));
+        let name = bar(p.from, p.to, lane, top, TITLE);
+        name_tag(&f.refers_to, theme::dim(), name, window, cx);
         for (i, (min, max, _)) in p.bins.iter().enumerate() {
             let (up, down) = (max.min(1.0) * half, min.max(-1.0) * half);
             let all = rect(p.at + i as f32, mid - up, 1.0, (up - down).max(1.0));
