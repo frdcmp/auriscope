@@ -92,11 +92,24 @@ pub fn length(min: Option<f64>, max: Option<f64>, guess: Option<f64>) -> Option<
 pub const EFFECTS: &str = "Effects";
 pub const EFFECTS_ON: &str = "On";
 pub const EFFECTS_OFF: &str = "Original";
-pub const PRESETS: &str = "Presets";
 pub const NONE: &str = "None";
+pub const CHAINS: &str = "FX chain presets";
+pub const LOAD_CHAIN: &str = "Load FX chain preset";
+pub const SAVE_CHAIN: &str = "Save FX chain preset…";
+pub const NO_CHAIN: &str = "Remove all effects";
+pub const OWN_CHAINS: &str = "Your presets";
+pub const FACTORY_CHAINS: &str = "Factory";
+pub const CHAIN_NAME: &str = "Name of the preset, then Enter";
+
+pub fn preset_saved(name: &str, again: bool) -> String {
+    match again {
+        true => format!("FX chain preset replaced: {name}"),
+        false => format!("FX chain preset saved: {name}"),
+    }
+}
+
 pub const ADD_EFFECT: &str = "Add an effect";
 pub const REMOVE_EFFECT: &str = "Remove";
-pub const SAVE_PRESET: &str = "Save preset…";
 pub const SAVE_SOUND: &str = "Save sound…";
 pub const PICTURE: &str = "Save a picture of the view";
 pub const LISTEN_TO: &str = "Listen to";
@@ -228,7 +241,6 @@ pub const NOT_MASTER: &str = "the master can't do this: name a track";
 pub const NO_UNDO: &str = "nothing to undo";
 pub const NO_REDO: &str = "nothing to redo";
 pub const NO_SELECTION: &str = "nothing is selected";
-pub const NO_EFFECTS: &str = "there are no effects to save, or the preset has no name";
 pub const NOTHING_LEFT: &str = "nothing would be left of it";
 
 pub fn effects_there(of: usize) -> String {
@@ -247,7 +259,6 @@ pub const CHANNEL: &str = "Channel";
 pub const PAN: &str = "Pan";
 pub const ON: &str = "On";
 pub const OFF: &str = "Off";
-pub const KEEP_PRESET: &str = "Save as a preset of this project";
 pub const EARLIER: &str = "Earlier in the list";
 pub const STARTS: &str = "Starts at";
 pub const MUTED: &str = "Mute";

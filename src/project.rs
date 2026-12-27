@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use crate::audio::decoder::write_wav_i24;
 use crate::audio::{Format, decode_file};
 use crate::edit::{Edit, Piece};
-use crate::effects::{self, Effect, Preset};
+use crate::effects::{self, Effect};
 use crate::export::Export;
 use crate::sheet::{self, Line};
 use crate::take::check_id;
@@ -48,7 +48,7 @@ const SCRIPTS: &str = "data/imported/scripts";
 pub const EXTRACTED: &str = "data/extracted/audio";
 const EXTRACTED_SCRIPTS: &str = "data/extracted/scripts";
 /// Of the file. A project with another number is not opened.
-const FORMAT: u32 = 4;
+const FORMAT: u32 = 5;
 /// Between one clip and the next, when they are put one after the other.
 pub const GAP: f64 = 0.4;
 pub const FIRST_TRACK: &str = "Track 1";
@@ -118,8 +118,6 @@ pub struct Project {
     #[serde(default = "master")]
     pub master: Track,
 
-    #[serde(default, rename = "preset", skip_serializing_if = "Vec::is_empty")]
-    pub presets: Vec<Preset>,
     #[serde(default, rename = "track")]
     pub tracks: Vec<Track>,
     #[serde(default, rename = "clip")]
@@ -196,9 +194,6 @@ pub struct Track {
     /// And is not seen under its clips.
     #[serde(default, skip_serializing_if = "is_false")]
     pub references_folded: bool,
-    /// The preset its effects came from. The effects are what counts.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub preset: String,
     #[serde(default, rename = "effect", skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<Effect>,
 }
@@ -217,7 +212,6 @@ impl Track {
             height: None,
             hear_references: false,
             references_folded: false,
-            preset: String::new(),
             effects: Vec::new(),
         }
     }
@@ -260,8 +254,6 @@ pub struct Clip {
     /// Effects of its own, before the track's.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub effects_on: bool,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub preset: String,
     #[serde(default, rename = "effect", skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<Effect>,
     #[serde(default, rename = "recording", skip_serializing_if = "Vec::is_empty")]
@@ -423,10 +415,8 @@ pub enum Rack {
     Master,
 }
 
-/// A list of effects as it is changed: the preset it came from, whether it is
-/// heard, and the effects.
+/// A list of effects as it is changed, and whether it is heard.
 pub struct Chain<'a> {
-    pub preset: &'a mut String,
     pub on: &'a mut bool,
     pub effects: &'a mut Vec<Effect>,
 }
@@ -435,7 +425,6 @@ macro_rules! chain_of {
     ($of:expr) => {{
         let of = $of;
         Chain {
-            preset: &mut of.preset,
             on: &mut of.effects_on,
             effects: &mut of.effects,
         }
@@ -458,7 +447,6 @@ impl Project {
             ripple: false,
             export: Export::default(),
             master: master(),
-            presets: Vec::new(),
             tracks: Vec::new(),
             clips: Vec::new(),
             markers: Vec::new(),
@@ -630,27 +618,6 @@ impl Project {
 
             Rack::Master => chain_of!(&mut self.master),
         })
-    }
-
-    /// A preset by its name: the project's own first, then the person's and
-    /// Auriscope's.
-    pub fn preset(&self, name: &str) -> Result<Preset> {
-        match self.presets.iter().find(|p| same(&p.name, name)) {
-            Some(p) => Ok(p.clone()),
-            None => Preset::find(name, Path::new("")),
-        }
-    }
-
-    /// Puts a preset in the project, in place of one with the same name.
-    pub fn keep_preset(&mut self, preset: Preset) {
-        match self
-            .presets
-            .iter_mut()
-            .find(|p| same(&p.name, &preset.name))
-        {
-            Some(old) => *old = preset,
-            None => self.presets.push(preset),
-        }
     }
 
     // ---- clips -------------------------------------------------------------
@@ -2015,11 +1982,7 @@ mod tests {
 
     #[test]
     fn what_an_agent_writes_is_read_and_a_mistake_is_named() {
-        let text = "format = 4
-[[preset]]
-name = 'Mine'
-[[preset.effect]]
-type = 'normalize'
+        let text = "format = 5
 [[track]]
 name = 'Orc'
 [[track.effect]]
@@ -2037,14 +2000,13 @@ track = 'Orc'
         let p = Project::parse(text).unwrap();
         assert_eq!(p.tracks[0].effects[0].get("semitones"), -5.0);
         assert!(p.tracks[0].effects_on && p.clips[0].effects_on);
-        assert_eq!(p.preset("mine").unwrap().effects.len(), 1);
         let again = Project::parse(&toml::to_string(&p).unwrap()).unwrap();
         assert_eq!(again, p);
         let says = |from: &str, to: &str| {
             let e = Project::parse(&text.replace(from, to)).unwrap_err();
             format!("{e:#}")
         };
-        assert!(says("format = 4", "").contains("not made with this version"));
+        assert!(says("format = 5", "").contains("not made with this version"));
         assert!(says("track = 'orc'", "track = 'elf'").contains("no track “elf”"));
         assert!(says("track = 'orc'", "trak = 'orc'").contains("trak"));
         assert!(says("ORC/Halt.wav", "../Halt.wav").contains("marker"));
@@ -2434,7 +2396,7 @@ track = 'Orc'
         p.ripple = true;
         let before = p.clone();
         let slow = "[[effect]]\ntype='stretch'\ntimes=2";
-        p.clips[0].effects = Preset::parse(slow).unwrap().effects;
+        p.clips[0].effects = effects::Preset::parse(slow).unwrap().effects;
         p.follow_change(&before);
         assert!((p.clips[1].start - 1.0).abs() < 1e-9);
         p.rename_track(0, "Voice").unwrap();

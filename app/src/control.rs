@@ -160,8 +160,8 @@ pub enum Command {
     Channel {
         number: Option<usize>,
     },
-    /// Effects on what is open in the Player: a preset's name, or a file.
-    /// Empty: none.
+    /// An FX chain preset in place of the effects: its name, or a file. Empty:
+    /// none.
     Preset {
         name: String,
     },
@@ -203,9 +203,10 @@ pub enum Command {
         band: usize,
         kind: BandKind,
     },
-    /// The effects as they are, as a preset of one's own.
+    /// The effects as they are, as an FX chain preset of one's own, or a file
+    /// when it ends in `.toml`.
     SavePreset {
-        path: PathBuf,
+        name: String,
     },
     /// The sound with its effects, as a new WAV file.
     SaveSound {
@@ -322,10 +323,6 @@ pub enum Command {
     Of {
         whose: Whose,
         command: Box<Command>,
-    },
-    /// The effects as they are, as a preset of the project.
-    KeepPreset {
-        name: String,
     },
     /// Starts; `Pause` ends it. `again`: a new take of the same clip.
     Record {
@@ -596,7 +593,6 @@ pub struct StudioState {
     pub master: Track,
 
     pub tracks: Vec<Track>,
-    pub presets: Vec<String>,
     pub markers: Vec<MarkerReport>,
     pub clips: Vec<ClipReport>,
     pub sample_rate: u32,
@@ -650,7 +646,7 @@ pub struct State {
     pub true_peak_dbtp: Option<f32>,
     pub underruns: u32,
     pub channel: Option<usize>,
-    pub preset: String,
+    pub effects: Vec<auriscope::effects::Effect>,
     pub effects_on: bool,
     pub error: Option<String>,
     /// What is open in the Studio.
@@ -674,7 +670,7 @@ Control the open Auriscope window; it answers with its state, as JSON
   remove_effect N      switch_effect N on|off     move_effect N TO
   knob N KEY VALUE     add_band N KIND            remove_band N BAND
   band N BAND KIND
-  save_preset FILE     save_sound FILE            picture FILE.png
+  save_preset NAME     save_sound FILE            picture FILE.png
 
 A knob of an equaliser is a band's: `knob 1 3.hz 2500`, `3.db`, `3.q`. The kinds
 of band: low_cut, low_shelf, bell, high_shelf, high_cut.
@@ -697,7 +693,7 @@ Tracks    track NAME|N         add_track [NAME] [mono|stereo]
           track_height PIXELS|auto [TRACK|all]       tracks_taller FACTOR
           track_alone          the chosen one tall, the others low; again: as before
 Effects   rack track|clip|master, then the commands for effects above
-          keep_preset NAME     show_effect N|none    hide_effect N
+          show_effect N|none   hide_effect N
 Markers   marker FILE|N|next|previous                add_marker [FILE]
                     rename_marker FILE   remove_marker         place_marker FROM TO [carry]
           move_marker TRACK    with what is under it
@@ -904,7 +900,12 @@ pub fn parse(words: &[String]) -> Result<Command> {
             band: count(2)?,
             kind: kind(3)?,
         },
-        "save_preset" => Command::SavePreset { path: path(1)? },
+        "save_preset" => Command::SavePreset {
+            name: match word(1)? {
+                file if file.ends_with(".toml") => path(1)?.to_string_lossy().into_owned(),
+                _ => words[1..].join(" "),
+            },
+        },
         "save_sound" => Command::SaveSound { path: path(1)? },
         "picture" => Command::Picture { path: path(1)? },
         "new_project" => {
@@ -1004,9 +1005,6 @@ pub fn parse(words: &[String]) -> Result<Command> {
         "hide_effect" => Command::HideEffect { number: count(1)? },
         "show_effect" => Command::ShowEffect {
             number: unless("none")?,
-        },
-        "keep_preset" => Command::KeepPreset {
-            name: word(1)?.into(),
         },
         "record" => Command::Record {
             again: match words.get(1).map(String::as_str) {

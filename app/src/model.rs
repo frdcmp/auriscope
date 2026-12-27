@@ -17,7 +17,7 @@ use auriscope::analysis::window::WindowKind;
 use auriscope::audio::{
     Bits, DecodedAudio, Engine, Quality, decode_file, decoder::write_wav_i16, encode,
 };
-use auriscope::effects::Preset;
+use auriscope::effects::{self, Effect};
 use auriscope::project::Chain;
 use gpui_kit::{App, AppContext as _, Context, RenderImage};
 
@@ -144,7 +144,7 @@ pub struct Player {
     pub channel: Option<usize>,
     /// The file as it is on disk; `audio` has the effects on.
     original: Option<Arc<DecodedAudio>>,
-    pub preset: Preset,
+    pub effects: Vec<Effect>,
     pub effects_on: bool,
     /// Counts the changes to the effects.
     touched: u64,
@@ -187,7 +187,7 @@ impl Player {
             said: None,
             channel: None,
             original: None,
-            preset: Preset::default(),
+            effects: Vec::new(),
             effects_on: false,
             touched: 0,
             wearing: false,
@@ -224,17 +224,11 @@ impl Player {
 
     pub fn run(&mut self, command: Command, cx: &mut Context<Self>) -> Result<(), String> {
         let chain = Chain {
-            preset: &mut self.preset.name,
             on: &mut self.effects_on,
-            effects: &mut self.preset.effects,
+            effects: &mut self.effects,
         };
-        let find = |name: &str| self::Preset::find(name, Path::new(""));
-        if let Some(done) = rack::change(&command, chain, find) {
+        if let Some(done) = rack::change(&command, chain) {
             if done.is_ok() {
-                if let Command::Preset { name } = &command {
-                    let found = self::Preset::find(name, Path::new(""));
-                    self.preset.description = found.map_or(String::new(), |p| p.description);
-                }
                 self.touch(cx);
             }
             return done;
@@ -385,16 +379,10 @@ impl Player {
                 };
                 self.set_channel();
             }
-            SavePreset { path } => {
-                let mut own = self.preset.clone();
-                own.name = path
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into();
-                own.save(&path.with_extension("toml"))
-                    .map_err(|e| format!("{e:#}"))?;
-                self.said = Some(format!("{}: {}", text::SAVED, own.name));
+            SavePreset { name } => {
+                let kept = effects::keep(&name, self.effects.clone());
+                let (name, again) = kept.map_err(|e| format!("{e:#}"))?;
+                self.said = Some(text::preset_saved(&name, again));
             }
             SaveSound { path } => self.save_sound(path, cx)?,
             Command::Picture { path } => self.picture(path, cx)?,
@@ -474,11 +462,11 @@ impl Player {
         self.detail_cancel.store(true, Ordering::Relaxed);
         self.detail_for = None;
         self.wearing = true;
-        let preset = self.effects_on.then(|| self.preset.clone());
+        let effects = self.effects_on.then(|| self.effects.clone());
         let params = self.drawing.stft;
         self.work("Effects", cx, move |tx, stop| {
-            let audio = match preset {
-                Some(p) if !p.effects.is_empty() => match processed(&original, &p) {
+            let audio = match effects {
+                Some(p) if !p.is_empty() => match processed(&original, &p) {
                     Ok(a) => a,
                     Err(e) => return tx(Msg::Failed(format!("{e:#}"))),
                 },
@@ -498,9 +486,9 @@ impl Player {
         if path.exists() && same(&path, &original.info.path) {
             return Err("that is the original: choose another name".into());
         }
-        let preset = self.effects_on.then(|| self.preset.clone());
+        let effects = self.effects_on.then(|| self.effects.clone());
         self.beside(cx, move || {
-            let a = match preset {
+            let a = match effects {
                 Some(p) => processed(&original, &p)?,
                 None => original,
             };
@@ -627,7 +615,7 @@ impl Player {
                 .as_ref()
                 .map_or(0, |e| e.shared.underruns.load(Ordering::Relaxed)),
             channel: self.channel.map(|c| c + 1),
-            preset: self.preset.name.clone(),
+            effects: self.effects.clone(),
             effects_on: self.effects_on,
             error: self.error.clone(),
             studio: None,
@@ -1033,8 +1021,8 @@ pub fn true_peak(s: &FileStats) -> f32 {
         .fold(f32::NEG_INFINITY, f32::max)
 }
 
-fn processed(original: &DecodedAudio, preset: &Preset) -> anyhow::Result<Arc<DecodedAudio>> {
-    let channels = preset.apply(&original.channels, original.sample_rate())?;
+fn processed(original: &DecodedAudio, chain: &[Effect]) -> anyhow::Result<Arc<DecodedAudio>> {
+    let channels = effects::apply(chain, original.channels.to_vec(), original.sample_rate())?;
     let mut info = original.info.clone();
     info.frames = channels[0].len();
     Ok(Arc::new(DecodedAudio { info, channels }))

@@ -8,8 +8,9 @@ use auriscope::audio::riff::WavHeader;
 use auriscope::effects::{self, BandKind, Effect, TABLE};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::ColorPicker;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{IconName, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton,
@@ -21,6 +22,7 @@ use crate::control::{Command, OVERLAPS, Panel, Part};
 use crate::model::{Player, Slide, true_peak};
 use crate::prefs::WAVE;
 use crate::rack::{Knob, knobs};
+use crate::stage::What;
 use crate::suite::Suite;
 use crate::window::{At, Held, Shell};
 use crate::{text, theme, views};
@@ -753,31 +755,68 @@ pub fn editor(
     .into_any_element()
 }
 
-/// Every preset there is, the project's own first.
-pub fn preset_menu(suite: &Suite, id: &'static str, label: String, own: Vec<String>) -> AnyElement {
-    let suite = suite.clone();
+/// The FX chain presets: one in place of the effects there are, or these as a new
+/// one.
+pub fn chain_menu(
+    suite: &Suite,
+    id: &'static str,
+    any: bool,
+    master: bool,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let (suite, shell) = (suite.clone(), cx.entity().downgrade());
     Button::new(id)
+        .ghost()
         .small()
-        .label(label)
-        .dropdown_caret(true)
-        .dropdown_menu(move |menu, _, _| {
-            let known = effects::known().into_iter().map(|(key, _)| key);
-            let all = std::iter::once(String::new())
-                .chain(own.clone())
-                .chain(known);
-            all.fold(menu.scrollable(true).max_h(px(420.)), |menu, key| {
-                let suite = suite.clone();
-                let label = match key.as_str() {
-                    "" => text::NONE.to_owned(),
-                    key => key.to_owned(),
+        .icon(IconName::Ellipsis)
+        .tooltip(text::CHAINS)
+        .dropdown_menu(move |menu, window, cx| {
+            let (load, none, shell) = (suite.clone(), suite.clone(), shell.clone());
+            let menu = menu.submenu(text::LOAD_CHAIN, window, cx, move |menu, _, _| {
+                let known = effects::known();
+                let part = |menu: PopupMenu, own: bool, title: &'static str| {
+                    let mut all = known.iter().filter(|k| k.own == own).peekable();
+                    if all.peek().is_none() {
+                        return menu;
+                    }
+                    all.fold(menu.label(title), |menu, k| {
+                        let (suite, name) = (load.clone(), k.key.clone());
+                        let item = PopupMenuItem::new(k.name.clone()).disabled(master && k.whole);
+                        menu.item(item.on_click(move |_, _, cx| {
+                            let name = name.clone();
+                            suite.press(Command::Preset { name }, cx);
+                        }))
+                    })
                 };
-                menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                    let name = key.clone();
-                    suite.press(Command::Preset { name }, cx);
-                }))
-            })
+                let menu = menu.scrollable(true).max_h(px(460.));
+                let menu = part(menu, true, text::OWN_CHAINS);
+                part(menu, false, text::FACTORY_CHAINS)
+            });
+            let save = PopupMenuItem::new(text::SAVE_CHAIN).disabled(!any);
+            let gone = PopupMenuItem::new(text::NO_CHAIN).disabled(!any);
+            menu.item(save.on_click(move |_, window, cx| {
+                let shell = shell.clone();
+                // Once the menu is gone, and has given the keys back.
+                window.defer(cx, move |window, cx| {
+                    let name = |this: &mut Shell, cx: &mut Context<Shell>| {
+                        this.start_typing(What::Preset, String::new(), window, cx);
+                    };
+                    shell.update(cx, name).ok();
+                });
+            }))
+            .separator()
+            .item(gone.on_click(move |_, _, cx| {
+                let name = String::new();
+                none.press(Command::Preset { name }, cx);
+            }))
         })
         .into_any_element()
+}
+
+/// The name of a new FX chain preset, while it is typed.
+pub fn chain_name(shell: &Shell) -> Option<AnyElement> {
+    let typing = shell.typing.as_ref().filter(|t| t.what == What::Preset)?;
+    Some(Input::new(&typing.input).small().into_any_element())
 }
 
 pub fn add_menu(suite: &Suite, id: &'static str, master: bool) -> AnyElement {
@@ -798,7 +837,7 @@ pub fn add_menu(suite: &Suite, id: &'static str, master: bool) -> AnyElement {
                         Err(e) => suite.complain(&e, cx),
                         // By hand it is to be turned at once.
                         Ok(()) if suite.part(cx) == Part::Studio => {
-                            let last = suite.studio.read(cx).racked().map(|r| r.2.len());
+                            let last = suite.studio.read(cx).racked().map(|r| r.1.len());
                             suite.press(Command::ShowEffect { number: last }, cx);
                         }
                         Ok(()) => {}
@@ -809,21 +848,16 @@ pub fn add_menu(suite: &Suite, id: &'static str, master: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// The preset, its effects one under the other, and the knobs of each.
+/// The effects, one under the other, and the knobs of each.
 fn effects(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
     let suite = &shell.suite;
     let rate = suite.player.read(cx).rate();
     let p = suite.player.read(cx);
-    let (preset, on) = (p.preset.clone(), p.effects_on);
-    let name = match preset.name.as_str() {
-        "" => text::PRESETS.to_owned(),
-        name => name.to_owned(),
-    };
-    let menu = preset_menu(suite, "presets", name, Vec::new());
+    let (all, on) = (p.effects.clone(), p.effects_on);
+    let any = !all.is_empty();
+    let menu = chain_menu(suite, "chains", any, false, cx);
     let add = add_menu(suite, "add-effect", false);
-    let any = !preset.effects.is_empty();
-    let cards: Vec<_> = preset
-        .effects
+    let cards: Vec<_> = all
         .iter()
         .enumerate()
         .map(|(i, e)| {
@@ -873,50 +907,25 @@ fn effects(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         .gap_2()
         .child(
             card()
-                .child(h_flex().gap_1p5().child(menu).child(add))
+                .child(h_flex().justify_between().child(add).child(menu))
+                .children(chain_name(shell))
                 .child(h_flex().gap_1p5().children(
                     [(true, text::EFFECTS_ON), (false, text::EFFECTS_OFF)].map(|(is, name)| {
                         choice(suite, name, name, on == is, Command::EffectsOn { on: is })
                     }),
-                ))
-                .when(!preset.description.is_empty(), |c| {
-                    c.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme::dim())
-                            .child(preset.description.clone()),
-                    )
-                }),
+                )),
         )
         .children(cards)
         .when(any, |v| {
-            let name = match preset.name.as_str() {
-                "" => "my preset.toml".to_owned(),
-                name => format!("{} 2.toml", name.to_lowercase()),
-            };
             v.child(
-                h_flex()
-                    .gap_1p5()
-                    .child(
-                        Button::new("save-preset")
-                            .small()
-                            .label(text::SAVE_PRESET)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let folder = effects::user_dir().unwrap_or_default();
-                                std::fs::create_dir_all(&folder).ok();
-                                this.ask_path(&folder, &name, cx, |path| Command::SavePreset {
-                                    path,
-                                });
-                            })),
-                    )
-                    .child(
-                        Button::new("save-sound")
-                            .small()
-                            .label(text::SAVE_SOUND)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.ask_new("_fx.wav", cx, |path| Command::SaveSound { path });
-                            })),
-                    ),
+                h_flex().child(
+                    Button::new("save-sound")
+                        .small()
+                        .label(text::SAVE_SOUND)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.ask_new("_fx.wav", cx, |path| Command::SaveSound { path });
+                        })),
+                ),
             )
         })
 }

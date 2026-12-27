@@ -1,8 +1,20 @@
-# Effects and presets
+# Effects and FX chain presets
 
-An effects chain is a TOML file, a *preset*. The Player (the **Effects** tab), the Studio
-and the command line all use the same ones. In a project of the Studio each track and clip has
-its own copy: changing a preset later changes no project. See [RECORD.md](RECORD.md).
+An **FX chain preset** is a list of effects, in their order, with their values: a TOML file. The
+Player (the **Effects** tab), the Studio and the command line all use the same ones.
+
+In the window they are under the **…** beside *Effects*, of a track, a clip or the master:
+
+- *Load FX chain preset* puts one in place of the effects that are there: your own, and under
+  *Factory* those that come with Auriscope. In the Studio, Undo brings back what there was.
+- *Save FX chain preset…* saves the effects as they are, for every project. With the name of
+  one of yours, it takes its place.
+- *Remove all effects*.
+
+The master takes only those with no effect that needs a whole sound, like Pitch or Normalise.
+
+From outside: `ctl preset NAME`, `ctl save_preset NAME`, `ctl preset none`. Loading copies the
+effects: changing a preset later changes no project. See [RECORD.md](RECORD.md).
 
 ```bash
 auriscope-cli fx voice.wav --preset orc -o voice_orc.wav
@@ -17,7 +29,7 @@ One line of JSON for each file: `output`, `duration_secs`, `peak_dbfs`. The resu
 
 ## Where a preset is looked for
 
-`orc` is looked for among the presets of the project, when one is open, then in
+`orc`, in capitals or not, is looked for in
 `effects/orc.toml` in the current folder, then among the person's own, then among the built-in ones. A name ending in `.toml` is a file.
 The person's own are where the window saves them: `~/.config/auriscope/effects` on Linux,
 `%APPDATA%\auriscope\effects` on Windows.

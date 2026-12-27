@@ -11,7 +11,7 @@ use gpui_kit::{
 use crate::control::rgb;
 use crate::model::View;
 use crate::studio::{BIN_SECS, Clip, Grip, Phase, RATE, Studio};
-use crate::views::{GUTTER, Lane, flat, frame_x, label, rect, times, x_frame};
+use crate::views::{GUTTER, Lane, SMALL, flat, frame_x, label, rect, times, x_frame};
 
 use crate::{keys, text, theme};
 
@@ -195,16 +195,32 @@ pub fn flag_at(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<(usiz
     hits.max_by_key(|(i, _)| (Some(*i) == s.mark, *i))
 }
 
-/// The marker whose reference is under the pointer.
+/// The marker whose reference has its name under the pointer.
 pub fn reference_at(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<usize> {
     let lane = lane_at(s, b, at.y)?;
     let (from, tall) = parts(s, lane, lanes(s, flat(b).3).high(lane)).refers;
     let down = f32::from(at.y - b.origin.y) - lane_top(s, b, lane);
-    let t = time_at(s.view, b, at.x);
-    let on = |c: &Clip| c.lane == lane && t >= c.start() && t <= c.end();
+    let (x, _, w, _) = flat(b);
+    let place = |t: f64| frame_x(s.view, x, w - GUTTER, t * RATE);
+    let on = |(marker, c): &&(usize, Clip)| {
+        let m = s.project().and_then(|p| p.markers.get(*marker));
+        let letters = m.map_or(0, |m| refers_to(m).chars().count());
+        // As wide as it is written, and cut where the sound is.
+        let from = place(c.start()).max(x);
+        let to = place(c.end()).min(from + 14.0 + letters as f32 * SMALL * 0.6);
+        c.lane == lane && (from..to).contains(&f32::from(at.x))
+    };
+    let named = tall > 0.0 && (from..from + AIR + TITLE).contains(&down);
     let mut all = s.references.iter().rev();
-    all.find(|r| (from..from + tall).contains(&down) && on(&r.1))
-        .map(|r| r.0)
+    all.find(|r| named && on(r)).map(|r| r.0)
+}
+
+/// The name of its reference's file.
+fn refers_to(m: &auriscope::project::Marker) -> String {
+    m.reference.as_ref().map_or(String::new(), |r| {
+        let name = r.file.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    })
 }
 
 /// A marker on its strip.
@@ -509,10 +525,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
         seen(from, to).then(|| Flag {
             empty,
             reference: reference(),
-            refers_to: m.reference.as_ref().map_or(String::new(), |r| {
-                let name = r.file.file_name().unwrap_or_default();
-                name.to_string_lossy().into_owned()
-            }),
+            refers_to: refers_to(m),
             heard: project.hears_reference(i),
             from,
             to,
@@ -643,6 +656,12 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
                 }
                 for l in &scene.landing {
                     landed(l, (x, w), inner(l.lane), window, cx);
+                }
+                // Before the start there is only room.
+                let start = frame_x(scene.view, x, w, 0.0) - x;
+                if start > 0.0 {
+                    let before = rect(x, y + above, start, h - above);
+                    window.paint_quad(fill(before, theme::back().opacity(0.8)));
                 }
                 if let Some(l) = &scene.live {
                     live(l, (x, w), inner(l.lane), window, cx);

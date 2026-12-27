@@ -438,8 +438,8 @@ impl Shell {
         }
         let i = at.number.checked_sub(1)?;
         match self.suite.part(cx) {
-            Part::Player => self.player.read(cx).preset.effects.get(i).cloned(),
-            Part::Studio => self.studio.read(cx).racked()?.2.get(i).cloned(),
+            Part::Player => self.player.read(cx).effects.get(i).cloned(),
+            Part::Studio => self.studio.read(cx).racked()?.1.get(i).cloned(),
         }
     }
 

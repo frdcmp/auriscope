@@ -467,7 +467,9 @@ mod tests {
     #[test]
     fn an_echo_rings_after_the_end_and_a_jump_stops_it() {
         let mut p = project();
-        p.tracks[1].effects = p.preset("echo").unwrap().effects;
+        p.tracks[1].effects = crate::effects::Preset::find("echo", "".as_ref())
+            .unwrap()
+            .effects;
         p.tracks[1].effects.retain(|e| !e.whole());
         let out = heard(&p);
         assert!(out[0].len() > RATE * 2);
@@ -485,7 +487,9 @@ mod tests {
     #[test]
     fn only_what_needs_the_whole_sound_is_done_ahead() {
         let mut p = project();
-        p.tracks[0].effects = p.preset("orc").unwrap().effects;
+        p.tracks[0].effects = crate::effects::Preset::find("orc", "".as_ref())
+            .unwrap()
+            .effects;
         let all = p.tracks[0].effects.len();
         assert_eq!(p.tracks[0].effects.last().unwrap().kind.key, "normalize");
         assert_eq!(Recipe::of(&p, 0, false).unwrap().chain.len(), all);

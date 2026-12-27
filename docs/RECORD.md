@@ -52,7 +52,7 @@ opens that project.
   left by itself, so the lines of two characters are at the same time: solo one to hear it alone;
 - a reference goes with its line. It is copied into the project, once however many lines have
   it. It is seen under the clips of the track, where the line is,
-  and pressing it twice, or **Shift+R**, plays it (`ctl play_clip Reference/ORC/Fight_1`). It is muted at first: the
+  and pressing its name, or **Shift+R**, plays it (`ctl play_clip Reference/ORC/Fight_1`). It is muted at first: the
   **M** beside it (`ctl hear_references on [TRACK]`) lets it be heard with the rest, and then
   it is in the mix that is exported too. The track's effects and volume don't touch it. The
   ear by the track's name folds it away (`ctl show_references off`).
@@ -120,19 +120,13 @@ the window open too, which follows at once, and Undo goes back to how it was. A 
 said by name, by the window and by `project check`.
 
 ```toml
-format = 4
+format = 5
 sample_rate = 48000
 scripts = ["data/imported/scripts/Orc voices.xlsx"]   # that came in
 ripple = true                   # what gets longer moves what comes after
 
 [master]                        # volume_db, pan, [[master.effect]]
 volume_db = 0.0
-
-[[preset]]                      # the project's own; see EFFECTS.md
-name = "Big orc"
-[[preset.effect]]
-type = "pitch"
-semitones = -5
 
 [[track]]
 name = "Orc"
@@ -143,7 +137,6 @@ volume_db = -1.5                # -60 to 12
 pan = 0.0                       # -1 left, 1 right
 mute = false
 solo = false
-preset = "Big orc"              # only where the effects came from: these count
 [[track.effect]]
 type = "pitch"
 semitones = -5
@@ -247,7 +240,7 @@ other tracks are heard meanwhile, and what is recorded lands where it was said.
 | :--- | :--- |
 | **R** or **\*** | record, and stop (Space stops too) |
 | **Space**, **0** | play from the playhead, or the selection, and stop; stop. **Shift+Space**: the clip, by itself |
-| **Shift+R** | the reference of the line; or press it twice |
+| **Shift+R** | the reference of the line; or press its name |
 | **O**, **/** | the clip without effects; over and over |
 | **↑ ↓** or **Shift+B**, **Shift+N** | the marker before, after. **B**, **N**: the clip |
 | **Home** or **,**, **End**, **L** | the start, the end, the start of the selection or clip |
@@ -257,7 +250,7 @@ other tracks are heard meanwhile, and what is recorded lands where it was said.
 | **Ctrl+D**, **Shift+M** | duplicate, mute the clip |
 | **M**, **S**, **T** | mute, solo the track; add one |
 | **Insert**, **J** | a marker around the selection, or the clip; snap |
-| **G**, **H**, the wheel | zoom out, in. **F**: everything. **Alt+S**, **Shift+E**: the selection, the clip |
+| **G**, **H**, the wheel | zoom out, in, also further out than all there is. **F**: everything. **Alt+S**, **Shift+E**: the selection, the clip |
 | **Shift+H**, **Shift+G**, **Z** | taller, lower tracks; the chosen one tall and the others low, and back |
 | Ctrl and the wheel, Alt and the wheel | along; up and down the tracks |
 | **Ctrl+Z**, **Ctrl+Shift+Z** | undo, redo |

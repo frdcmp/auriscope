@@ -335,7 +335,7 @@ work in it while you look: everything in the window is a command too.
 3. **Record, edit, put effects, export.**
 
 - **Effects are the project's:** each track and each clip has its own, in the order you
-  like, with switches and presets; you hear them as you turn them.
+  like, with switches and FX chain presets; you hear them as you turn them.
 - **References are under the line** they belong to, to compare with what is recorded.
 - **Edit on the tracks:** drag the edges, the fades and the pieces; select, cut, split;
   shorten every pause in one go; undo.

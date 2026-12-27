@@ -25,26 +25,14 @@ pub fn about(command: &Command) -> bool {
 }
 
 /// Does what the command says to the list. `None`: it is not about effects.
-/// `find` looks for a preset by its name.
-pub fn change(
-    command: &Command,
-    chain: Chain<'_>,
-    find: impl FnOnce(&str) -> anyhow::Result<effects::Preset>,
-) -> Option<Result<(), String>> {
-    let Chain {
-        preset,
-        on: heard,
-        effects,
-    } = chain;
-    let done = || -> Result<bool, String> {
+pub fn change(command: &Command, chain: Chain<'_>) -> Option<Result<(), String>> {
+    let Chain { on: heard, effects } = chain;
+    let mut done = || -> Result<bool, String> {
         match command {
-            Command::Preset { name } if name.is_empty() => {
-                preset.clear();
-                effects.clear();
-            }
+            Command::Preset { name } if name.is_empty() => effects.clear(),
             Command::Preset { name } => {
-                let found = find(name).map_err(|e| format!("{e:#}"))?;
-                *preset = found.name;
+                let found =
+                    effects::Preset::find(name, "".as_ref()).map_err(|e| format!("{e:#}"))?;
                 *effects = found.effects;
                 *heard = true;
             }

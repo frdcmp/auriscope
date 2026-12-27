@@ -568,21 +568,78 @@ built_in!(
     "clean-voice",
 );
 
-/// Every preset there is, with what it does: the built-in ones, then the
-/// person's own.
-pub fn known() -> Vec<(String, String)> {
-    let built_in = BUILT_IN
-        .iter()
-        .filter_map(|(k, text)| Some((k.to_string(), Preset::parse(text).ok()?.description)));
-    let mut all: Vec<_> = built_in.collect();
-    for (key, path) in user_dir().map(|d| in_folder(&d)).unwrap_or_default() {
-        if let Ok(p) = Preset::load(&path)
-            && all.iter().all(|(k, _)| *k != key)
+/// A preset there is.
+pub struct Known {
+    /// What finds it: the name of its file.
+    pub key: String,
+    pub name: String,
+    /// Saved by the person; else it comes with Auriscope.
+    pub own: bool,
+    /// One of its effects needs the whole sound: not for the master.
+    pub whole: bool,
+}
+
+/// Every preset there is, the person's own first. One of theirs with the name of
+/// a built-in one is in its place.
+pub fn known() -> Vec<Known> {
+    let own = user_dir().map(|d| in_folder(&d)).unwrap_or_default();
+    let whole = |p: &Preset| p.effects.iter().any(Effect::whole);
+    let mut all: Vec<_> = own
+        .into_iter()
+        .map(|(key, file)| Known {
+            name: key.clone(),
+            key,
+            own: true,
+            whole: Preset::load(&file).is_ok_and(|p| whole(&p)),
+        })
+        .collect();
+    for (key, text) in BUILT_IN {
+        if all.iter().all(|k| !k.key.eq_ignore_ascii_case(key))
+            && let Ok(p) = Preset::parse(text)
         {
-            all.push((key, p.description));
+            all.push(Known {
+                key: (*key).into(),
+                whole: whole(&p),
+                name: p.name,
+                own: false,
+            });
         }
     }
     all
+}
+
+/// Saves effects as one of the person's own presets, or as the file when the name
+/// ends in `.toml`. Its name, and whether it took the place of another.
+pub fn keep(name: &str, effects: Vec<Effect>) -> Result<(String, bool)> {
+    let name = name.trim();
+    if name.ends_with(".toml") {
+        let path = Path::new(name);
+        let folder = path.parent().unwrap_or(Path::new(""));
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        return keep_in(folder, &stem, effects);
+    }
+    keep_in(&user_dir().context("no folder for presets")?, name, effects)
+}
+
+fn keep_in(folder: &Path, name: &str, effects: Vec<Effect>) -> Result<(String, bool)> {
+    let bad = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
+    if name.is_empty() || name.contains(bad) || name.starts_with('.') || name.ends_with('.') {
+        bail!("“{name}” can't be the name of a preset");
+    }
+    if effects.is_empty() {
+        bail!("there are no effects to save");
+    }
+    let old = in_folder(folder);
+    let old = old.into_iter().find(|(k, _)| k.eq_ignore_ascii_case(name));
+    let replaced = old.is_some();
+    let path = old.map_or_else(|| folder.join(format!("{name}.toml")), |o| o.1);
+    let preset = Preset {
+        name: name.into(),
+        effects,
+        ..Preset::default()
+    };
+    preset.save(&path)?;
+    Ok((name.into(), replaced))
 }
 
 /// Where a person's own presets are.
@@ -635,16 +692,19 @@ impl Preset {
         if wanted.is_empty() || wanted.contains(['/', '\\']) {
             bail!("“{wanted}” is not a preset's name; a file ends in .toml");
         }
-        let file = format!("{wanted}.toml");
         for dir in [Some(folder.join("effects")), user_dir()]
             .into_iter()
             .flatten()
         {
-            if dir.join(&file).exists() {
-                return Self::load(&dir.join(&file));
+            let all = in_folder(&dir);
+            if let Some((_, file)) = all.iter().find(|f| f.0.eq_ignore_ascii_case(wanted)) {
+                return Self::load(file);
             }
         }
-        match BUILT_IN.iter().find(|(name, _)| *name == wanted) {
+        match BUILT_IN
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(&wanted.replace(' ', "-")))
+        {
             Some((_, text)) => Self::parse(text),
             None => {
                 let all: Vec<_> = BUILT_IN.iter().map(|b| b.0).collect();
@@ -748,6 +808,21 @@ mod tests {
         let mid = &x[x.len() / 4..x.len() * 3 / 4];
         let ups = mid.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
         ups as f64 / (mid.len() as f64 / f64::from(RATE))
+    }
+
+    #[test]
+    fn a_preset_is_saved_and_found_again() {
+        let dir = std::env::temp_dir().join(format!("auriscope-chain-{}", std::process::id()));
+        let folder = dir.join("effects");
+        let orc = Preset::find("Orc", &dir).unwrap().effects;
+        let keep = |name: &str, e: &[Effect]| keep_in(&folder, name, e.to_vec());
+        assert_eq!(keep("My guard", &orc).unwrap(), ("My guard".into(), false));
+        assert_eq!(Preset::find("my guard", &dir).unwrap().effects, orc);
+        assert!(keep("my guard", &orc[..1]).unwrap().1);
+        assert_eq!(in_folder(&folder).len(), 1);
+        assert_eq!(Preset::find("My guard", &dir).unwrap().effects.len(), 1);
+        assert!(keep("a/b", &orc).is_err() && keep("", &orc).is_err() && keep("c", &[]).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -877,6 +952,8 @@ mod tests {
         assert!(
             says("[[effect]]\ntype='eq'\n[[effect.band]]\nkind='bell'\nhz=5\ndb=1").contains("20")
         );
+        // As the menu writes it, too.
+        assert!(Preset::find("Clean voice", Path::new(".")).is_ok());
         assert!(Preset::find("../x", Path::new(".")).is_err());
         assert!(format!("{:#}", Preset::find("nope", Path::new(".")).unwrap_err()).contains("orc"));
         assert_eq!(Preset::find("orc", Path::new(".")).unwrap().name, "Orc");

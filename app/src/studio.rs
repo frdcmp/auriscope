@@ -44,6 +44,12 @@ pub const BIN_SECS: f64 = 0.004;
 const LONGEST: Duration = Duration::from_secs(3600);
 const TEST: Duration = Duration::from_secs(3);
 /// How often the files are looked at.
+/// Of what is seen, how much may be before the start, where nothing goes.
+const LEAD: f64 = 0.05;
+/// How far out one can go: this many times all there is.
+const WIDEST: f64 = 3.0;
+/// The closest one can go, in frames.
+const CLOSEST: f64 = 32.0;
 /// Between one backup and the next, while something changes.
 const BACKUP: Duration = Duration::from_secs(600);
 const WATCH: Duration = Duration::from_millis(800);
@@ -482,24 +488,24 @@ impl Studio {
         self.project()?.tracks.get(self.track)
     }
 
-    /// The effects that are shown: whose, the preset, whether they are heard.
-    pub fn racked(&self) -> Option<(&str, bool, &[effects::Effect])> {
+    /// The effects that are shown, and whether they are heard.
+    pub fn racked(&self) -> Option<(bool, &[effects::Effect])> {
         self.list(&self.here())
     }
 
-    fn list(&self, (rack, i): &(Rack, usize)) -> Option<(&str, bool, &[effects::Effect])> {
+    fn list(&self, (rack, i): &(Rack, usize)) -> Option<(bool, &[effects::Effect])> {
         let p = self.project()?;
         Some(match rack {
             Rack::Track => {
                 let t = p.tracks.get(*i)?;
-                (&t.preset, t.effects_on, &t.effects)
+                (t.effects_on, &t.effects)
             }
             Rack::Clip => {
                 let c = p.clips.get(*i)?;
-                (&c.preset, c.effects_on, &c.effects)
+                (c.effects_on, &c.effects)
             }
 
-            Rack::Master => (&p.master.preset, p.master.effects_on, &p.master.effects),
+            Rack::Master => (p.master.effects_on, &p.master.effects),
         })
     }
 
@@ -535,7 +541,7 @@ impl Studio {
 
     pub fn effect_of(&self, whose: &Whose, number: usize) -> Option<&effects::Effect> {
         let list = self.list(&self.place(whose)?)?;
-        list.2.get(number.checked_sub(1)?)
+        list.1.get(number.checked_sub(1)?)
     }
 
     // ---- the windows of the effects --------------------------------------------
@@ -583,7 +589,7 @@ impl Studio {
 
     fn show_window(&mut self, whose: Whose, number: usize) -> Result<(), String> {
         let list = self.place(&whose).and_then(|p| self.list(&p));
-        let list = list.map_or(&[][..], |l| l.2);
+        let list = list.map_or(&[][..], |l| l.1);
         let effect = number.checked_sub(1).and_then(|i| list.get(i));
         let kind = effect.ok_or_else(|| text::effects_there(list.len()))?.kind;
         let known = |f: &Floating| f.number == number && f.whose == whose;
@@ -976,7 +982,9 @@ impl Studio {
     /// Where everything is seen.
     fn arrange(&mut self) {
         // Seeing everything, one goes on seeing everything.
-        let all = self.view.len() >= self.total * RATE - 1.0;
+        let was = self.whole();
+        let all =
+            (self.view.start - was.start).abs() < 1.0 && (self.view.end - was.end).abs() < 1.0;
         let recording = !self.idle() && !matches!(self.phase, Phase::Testing(_));
         let live = self.live_secs();
         let Some(session) = &self.session else { return };
@@ -1045,29 +1053,57 @@ impl Studio {
         self.total = (end + (end * 0.08).clamp(1.0, 20.0)).max(8.0);
         match all {
             true => self.fit(),
-            false => self.view = self.view.moved(0.0, self.total * RATE),
+            false => self.along(0.0),
         }
         self.head = self.head.clamp(0.0, self.total);
         let pieces = self.clip().map_or(0, |c| c.edit.pieces.len());
         self.piece = self.piece.min(pieces.saturating_sub(1));
     }
 
+    /// All there is, with a little before it.
+    fn whole(&self) -> View {
+        let end = self.total * RATE;
+        View {
+            start: -end * LEAD / (1.0 - LEAD),
+            end,
+        }
+    }
+
     pub fn fit(&mut self) {
+        self.view = self.whole();
+    }
+
+    /// Looks from here on, at this much, as far as one can go.
+    fn look(&mut self, start: f64, len: f64) {
+        let total = self.total * RATE;
+        let len = len.clamp(CLOSEST, total * WIDEST);
+        let low = -len * LEAD;
+        let start = start.clamp(low, (total - len).max(low));
         self.view = View {
-            start: 0.0,
-            end: self.total * RATE,
+            start,
+            end: start + len,
         };
+    }
+
+    /// Along the time, by these frames.
+    pub fn along(&mut self, by: f64) {
+        self.look(self.view.start + by, self.view.len());
+    }
+
+    /// Closer or further, with the point at `at` (0 to 1) staying where it is.
+    pub fn zoom(&mut self, by: f64, at: f64) {
+        let len = (self.view.len() * by).clamp(CLOSEST, self.total * RATE * WIDEST);
+        self.look(self.view.start + (self.view.len() - len) * at, len);
     }
 
     /// Brings a stretch into view, moving as little as it takes.
     fn show(&mut self, a: f64, b: f64) {
         let (a, b) = (a * RATE, b * RATE);
-        let total = self.total * RATE;
         let v = self.view;
         if (b - a) > v.len() * 0.9 {
-            self.view = View::placed(a - (b - a) * 0.1, (b - a) * 1.2, total);
+            self.look(a - (b - a) * 0.1, (b - a) * 1.2);
         } else if a < v.start || b > v.end {
-            self.view = View::placed(a - (v.len() - (b - a)) * 0.35, v.len(), total);
+            self.look(a - (v.len() - (b - a)) * 0.35, v.len());
         }
     }
 
@@ -1393,9 +1429,8 @@ impl Studio {
             return None;
         }
         let done = self.change(&key, |s| {
-            let known = s.project.clone();
             let chain = s.project.chain(of, *i).context(text::NO_CLIP)?;
-            if let Some(Err(e)) = rack::change(command, chain, |name| known.preset(name)) {
+            if let Some(Err(e)) = rack::change(command, chain) {
                 bail!(e);
             }
             let whole = s.project.master.effects.iter().find(|e| e.whole());
@@ -1948,7 +1983,7 @@ impl Studio {
             self.head = t;
             let (a, b) = (self.view.start / RATE, self.view.end / RATE);
             if t > b || t < a {
-                self.view = self.view.moved((t - a) * RATE, self.total * RATE);
+                self.along((t - a) * RATE);
             }
         }
     }
@@ -1978,7 +2013,7 @@ impl Studio {
                         self.head = r.at + self.live_secs();
                         if self.head * RATE > self.view.end - self.view.len() * 0.05 {
                             let by = self.view.len() * 0.3;
-                            self.view = self.view.moved(by, self.total * RATE);
+                            self.along(by);
                         }
                     }
                 }
@@ -2224,7 +2259,7 @@ impl Studio {
         }
         let (command, at) = match command {
             Of { whose, command } => {
-                let at = self.place(&whose).ok_or(text::NO_EFFECTS)?;
+                let at = self.place(&whose).ok_or(text::NO_CLIP)?;
                 (*command, at)
             }
             command => (command, self.here()),
@@ -2370,23 +2405,10 @@ impl Studio {
                     f.shown = false;
                 }
             }
-            KeepPreset { name } => {
-                let name = name.trim().to_owned();
-                let effects = self.racked().map_or(Vec::new(), |r| r.2.to_vec());
-                if name.is_empty() || effects.is_empty() {
-                    return Err(text::NO_EFFECTS.into());
-                }
-                self.change("", |s| {
-                    s.project.keep_preset(effects::Preset {
-                        name: name.clone(),
-                        effects,
-                        ..effects::Preset::default()
-                    });
-                    if let Some(c) = s.project.chain(&at.0, at.1) {
-                        c.preset.clone_from(&name);
-                    }
-                    Ok(())
-                })?;
+            SavePreset { name } => {
+                let effects = self.racked().map_or(Vec::new(), |r| r.1.to_vec());
+                let (name, again) = effects::keep(&name, effects).map_err(said)?;
+                self.say(text::preset_saved(&name, again));
             }
 
             Record { again } => self.record(again)?,
@@ -2607,13 +2629,12 @@ impl Studio {
                 if to <= from {
                     return Err("the end is before the start".into());
                 }
-                let total = self.total * RATE;
-                self.view = self::View::placed(from * RATE, (to - from) * RATE, total);
+                self.look(from * RATE, (to - from) * RATE);
             }
             Zoom { by } => {
                 let at = (self.head * RATE - self.view.start) / self.view.len();
                 let at = if (0.0..=1.0).contains(&at) { at } else { 0.5 };
-                self.view = self.view.zoomed(by.max(0.001), at, self.total * RATE);
+                self.zoom(by.max(0.001), at);
             }
             Fit => self.fit(),
             self::Command::Gain { db } => self.set_gain(db),
@@ -2741,7 +2762,6 @@ impl Studio {
             error: self.error.clone().or(self.trouble.clone()),
             master: p.master.clone(),
             tracks: p.tracks.clone(),
-            presets: p.presets.iter().map(|p| p.name.clone()).collect(),
             markers,
             clips,
             sample_rate: p.sample_rate,

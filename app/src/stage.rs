@@ -20,7 +20,7 @@ use gpui_kit::{
 use crate::control::{Command, Said, Tool};
 use crate::floating::power;
 use crate::rack::Knob;
-use crate::side::{add_menu, choice, heading, preset_menu, slid};
+use crate::side::{add_menu, chain_menu, chain_name, choice, heading, slid};
 use crate::studio::{Clip, Grip, Phase, RATE, Studio, pulled};
 use crate::suite::Suite;
 use crate::track::{
@@ -306,7 +306,7 @@ impl Shell {
             });
             return;
         }
-        if e.click_count == 2
+        if e.button == MouseButton::Left
             && let Some(of) = reference_at(s, b, e.position)
         {
             let which = s.project().and_then(|p| p.reference(of));
@@ -445,7 +445,7 @@ impl Shell {
                         let to = settled(t - *into, &[0.0, z - a], &stops, near).max(0.0);
                         ((to, to + z - a), true)
                     }
-                    Edge::From => ((settled(t, &[0.0], &stops, near), z), false),
+                    Edge::From => ((settled(t, &[0.0], &stops, near).max(0.0), z), false),
                     Edge::To => ((a, settled(t, &[0.0], &stops, near)), false),
                 };
                 // By its body, to another track as well.
@@ -494,7 +494,7 @@ impl Shell {
                 *last = e.position.x;
                 self.studio.update(cx, |s, cx| {
                     let by = secs(s.view, b, by.into()) * RATE;
-                    s.view = s.view.moved(by, s.total * RATE);
+                    s.along(by);
                     cx.notify();
                 });
             }
@@ -563,15 +563,14 @@ impl Shell {
             return self.scroll_tracks(dy, cx);
         }
         self.studio.update(cx, |s, cx| {
-            let total = s.total * RATE;
             // Sideways, it goes along by itself.
             if !e.modifiers.secondary(cx) && dy.abs() >= dx.abs() {
                 let t = time_at(s.view, b, e.position.x) * RATE;
                 let at = ((t - s.view.start) / s.view.len()).clamp(0.0, 1.0);
-                s.view = s.view.zoomed(f64::from(-dy * 0.005).exp(), at, total);
+                s.zoom(f64::from(-dy * 0.005).exp(), at);
             } else {
                 let by = if dx.abs() > dy.abs() { dx } else { dy };
-                s.view = s.view.moved(secs(s.view, b, -by) * RATE, total);
+                s.along(secs(s.view, b, -by) * RATE);
             }
             cx.notify();
         });
@@ -602,6 +601,12 @@ impl Shell {
             Some(_) => return CursorStyle::ResizeLeftRight,
             None => {}
         }
+        let name = self
+            .hover
+            .and_then(|at| reference_at(s, self.track.get(), at));
+        if name.is_some() {
+            return CursorStyle::PointingHand;
+        }
         match (held, s.tool) {
             (Some(Hold::Piece(_, Grip::From | Grip::To)), _) => CursorStyle::ResizeLeftRight,
             (Some(Hold::Piece(_, Grip::FadeIn | Grip::FadeOut)), _) => CursorStyle::PointingHand,
@@ -621,7 +626,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(now));
+        let input = cx.new(|cx| {
+            let new = InputState::new(window, cx).default_value(now);
+            match what {
+                What::Preset => new.placeholder(text::CHAIN_NAME),
+                _ => new,
+            }
+        });
         input.update(cx, |i, cx| i.select_all(window, cx));
         input.focus_handle(cx).focus(window, cx);
         let heard = cx.subscribe_in(&input, window, |this, input, e: &InputEvent, window, cx| {
@@ -639,7 +650,7 @@ impl Shell {
                     What::Marker => Command::RenameMarker { name },
                     What::Clip => Command::Rename { name },
                     What::Track => Command::RenameTrack { name },
-                    What::Preset => Command::KeepPreset { name },
+                    What::Preset => Command::SavePreset { name },
                     What::ExportName => Command::ExportOptions {
                         words: vec![format!("name={name}")],
                     },
@@ -824,14 +835,11 @@ impl Shell {
         let s = self.studio.read(cx);
         let suite = &self.suite;
         let rack = s.rack.clone();
-        let (preset, on, effects) = match s.racked() {
-            Some((p, on, e)) => (p.to_owned(), on, e.to_vec()),
-            None => (String::new(), true, Vec::new()),
+        let (on, effects) = match s.racked() {
+            Some((on, e)) => (on, e.to_vec()),
+            None => (true, Vec::new()),
         };
         let project = s.project();
-        let own = project.map_or(Vec::new(), |p| {
-            p.presets.iter().map(|p| p.name.clone()).collect()
-        });
         let there = s.racked().is_some();
         let open: Vec<_> = (1..=effects.len()).map(|n| s.floats(n)).collect();
         let channel: Option<Track> = match rack {
@@ -864,10 +872,6 @@ impl Shell {
             )
             .flex_1()
         });
-        let label = match preset.as_str() {
-            "" => text::PRESETS.to_owned(),
-            name => name.to_owned(),
-        };
         let any = !effects.is_empty();
         let master = rack == Rack::Master;
         let inserts: Vec<_> = effects
@@ -882,15 +886,7 @@ impl Shell {
                 .child(slid(&fader(t.volume_db), Held::Fader(who.clone()), cx))
                 .child(slid(&pan(t.pan), Held::Pan(who), cx))
         });
-        let typing = self.typing.as_ref().filter(|t| t.what == What::Preset);
-        let typing = typing.map(|t| Input::new(&t.input).small());
-        let save = Button::new("keep-preset")
-            .small()
-            .icon(IconName::Save)
-            .tooltip(text::KEEP_PRESET)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.start_typing(What::Preset, preset.clone(), window, cx);
-            }));
+        let chains = chain_menu(suite, "rack-chains", any, master, cx);
         let part = || {
             v_flex()
                 .px_3()
@@ -929,15 +925,14 @@ impl Shell {
                             h_flex()
                                 .justify_between()
                                 .child(heading(text::EFFECTS))
-                                .child(power(suite, "rack-on", on, Command::EffectsOn { on: !on })),
+                                .child(h_flex().child(chains).child(power(
+                                    suite,
+                                    "rack-on",
+                                    on,
+                                    Command::EffectsOn { on: !on },
+                                ))),
                         )
-                        .child(
-                            h_flex()
-                                .gap_1p5()
-                                .child(preset_menu(suite, "rack-presets", label, own))
-                                .when(any, |h| h.child(save)),
-                        )
-                        .children(typing)
+                        .children(chain_name(self))
                         .children(inserts)
                         .child(add_menu(suite, "rack-add", master)),
                 )
