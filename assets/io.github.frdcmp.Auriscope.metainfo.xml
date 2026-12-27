@@ -11,7 +11,7 @@
 
   <description>
     <p>
-      Auriscope is a read-only audio player and analyser. Open a file and it
+      Auriscope is an audio player and analyser, and a voice recorder. Open a file and it
       shows the waveform, a whole-file spectrogram and a live spectrum, with
       loudness and level measurements alongside.
     </p>
@@ -28,7 +28,7 @@
       <li>Decodes WAV, AIFF, CAF, FLAC, ALAC, APE, MP3, AAC, Vorbis, Opus in Ogg, MP4 and Matroska containers</li>
     </ul>
     <p>
-      Auriscope never writes to your files.
+      Auriscope never changes your recordings: edits are kept beside them.
     </p>
   </description>
 
@@ -77,6 +77,17 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.3.1" date="2026-12-27">
+      <description>
+        <p>
+          Recording and editing in projects. A project is one folder with the
+          recordings, the edits and the finished files; it can be moved
+          anywhere. Takes are edited like in a DAW: trim, fades, volume, cut,
+          split, move, join, remove pauses, undo. The microphone is chosen in
+          the window. Recordings are never changed.
+        </p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-26">
       <description>
         <p>Record a person from a script, line by line, with checks on every take. Effects, a parametric equaliser and voice presets, in the window and on the command line.</p>

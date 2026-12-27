@@ -7,6 +7,10 @@
 //! or a program — can pick up from there, and send some lines back with a
 //! reason. There is no window in here: this is everything that can be tested
 //! without one.
+//!
+//! A project (`NAME.auri`) is a script that keeps its own results: whoever
+//! writes it writes the lines, and Auriscope writes under them which takes
+//! there are, which one was kept and how it was edited. See [`crate::project`].
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,8 +19,11 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::stats::CLIP_THRESHOLD;
-use crate::audio::decoder::write_wav_i16;
+use crate::audio::DecodedAudio;
+use crate::audio::decoder::{write_wav_i16, write_wav_i24};
+use crate::edit::{Edit, Piece};
 use crate::effects::Preset;
+use crate::project;
 
 /// The report's file name, in the output folder.
 pub const REPORT: &str = "session.json";
@@ -28,6 +35,8 @@ const EFFECTS: &str = "fx";
 /// voice starts at once and fades out.
 const BEFORE_SECS: f64 = 0.06;
 const AFTER_SECS: f64 = 0.12;
+/// So that the ends don't click.
+const EDGE_FADE: f64 = 0.005;
 /// How far under its loudest instant a voice still counts as one. Further
 /// down there are breaths, chairs and the key being pressed.
 const VOICE_RANGE_DB: f32 = 25.0;
@@ -40,8 +49,8 @@ pub struct Script {
     /// Who is to record it.
     #[serde(default)]
     pub speaker: String,
-    /// The language of the window: `en` or `it`.
-    #[serde(default = "english")]
+    /// The language of the lines; the window is in English.
+    #[serde(default)]
     pub language: String,
     /// The folder for the recordings, from the script's own folder.
     #[serde(default = "recordings")]
@@ -50,24 +59,29 @@ pub struct Script {
     pub mic: Option<String>,
     /// The effects for every line without its own: a preset's name, or a file.
     pub preset: Option<String>,
+    /// A project made from a sound, to edit it: there is nothing to read.
+    #[serde(default)]
+    pub sound: bool,
     #[serde(default)]
     pub checks: Checks,
     #[serde(rename = "line", default)]
     pub lines: Vec<Line>,
+    /// A project's: what was recorded so far.
+    #[serde(rename = "recording", default)]
+    pub recordings: Vec<project::Recording>,
     /// The script's own folder.
     #[serde(skip)]
-    folder: PathBuf,
-}
-
-fn english() -> String {
-    "en".into()
+    pub folder: PathBuf,
+    /// The project's file, when it is one.
+    #[serde(skip)]
+    pub project: Option<PathBuf>,
 }
 
 fn recordings() -> PathBuf {
     "recordings".into()
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Line {
     /// The name of its file, without `.wav`; `/` makes folders.
@@ -75,19 +89,25 @@ pub struct Line {
     /// What is read, or done.
     pub text: String,
     /// How: the mood, the situation.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub direction: String,
     /// How long it should last, silence around it not counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target_secs: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub min_secs: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_secs: Option<f64>,
     /// How many different versions are wanted: `id_1`, `id_2`… Left out: one,
     /// called `id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub variants: Option<usize>,
     /// Its effects, instead of the script's; empty for none.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
     /// Asks for a line already recorded to be done again, and says why. The
     /// same reason asks only once.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub retake: Option<String>,
 }
 
@@ -123,8 +143,21 @@ pub struct Slot {
     pub max_secs: Option<f64>,
     /// Which variant, of how many.
     pub variant: Option<(usize, usize)>,
+    /// Its name in the script, or the file's.
+    pub preset_name: String,
     pub preset: Option<Preset>,
     pub retake: Option<String>,
+}
+
+impl Slot {
+    fn wear(&mut self, name: &str, folder: &Path) -> Result<()> {
+        self.preset = match name {
+            "" => None,
+            _ => Some(Preset::find(name, folder)?),
+        };
+        self.preset_name = name.to_owned();
+        Ok(())
+    }
 }
 
 fn check_id(id: &str) -> Result<()> {
@@ -147,8 +180,13 @@ impl Script {
         let mut script: Script =
             toml::from_str(&text).with_context(|| format!("in {}", path.display()))?;
         let base = path.parent().unwrap_or(Path::new(""));
-        script.out = base.join(&script.out);
         script.folder = base.to_path_buf();
+        if path.extension().is_some_and(|e| e == project::EXTENSION) {
+            script.out = base.to_path_buf();
+            script.project = Some(path.to_path_buf());
+        } else {
+            script.out = base.join(&script.out);
+        }
         script.slots()?;
         Ok(script)
     }
@@ -192,6 +230,7 @@ impl Script {
                     min_secs: line.min_secs.or(around(1.0 - self.checks.tolerance)),
                     max_secs: line.max_secs.or(around(1.0 + self.checks.tolerance)),
                     variant: (n > 1).then_some((i, n)),
+                    preset_name: wanted.cloned().unwrap_or_default(),
                     preset: preset.clone(),
                     retake: line.retake.clone(),
                 });
@@ -225,7 +264,7 @@ pub enum Problem {
 }
 
 /// What a take measures.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Measure {
     /// The whole recording.
     pub recorded_secs: f64,
@@ -361,23 +400,15 @@ pub fn measure(samples: &[f32], rate: u32, slot: &Slot, checks: &Checks) -> Meas
     out
 }
 
-/// The voice alone, with a little air around it and no click at the ends.
-pub fn trimmed(samples: &[f32], rate: u32, m: &Measure) -> Vec<f32> {
+/// The voice alone, with a little air around it and no click at the ends: what
+/// a take is until somebody edits it.
+pub fn automatic(m: &Measure) -> Edit {
     if m.voice_secs <= 0.0 {
-        return samples.to_vec();
+        return Edit::span(0.0, m.recorded_secs, 0.0);
     }
-    let frame = |s: f64| ((s.max(0.0) * f64::from(rate)) as usize).min(samples.len());
-    let from = frame(m.voice_start_secs - BEFORE_SECS);
-    let to = frame(m.voice_start_secs + m.voice_secs + AFTER_SECS);
-    let mut out = samples[from..to].to_vec();
-    let fade = (rate as usize / 200).min(out.len() / 2);
-    let len = out.len();
-    for i in 0..fade {
-        let k = i as f32 / fade as f32;
-        out[i] *= k;
-        out[len - 1 - i] *= k;
-    }
-    out
+    let from = (m.voice_start_secs - BEFORE_SECS).max(0.0);
+    let to = (m.voice_start_secs + m.voice_secs + AFTER_SECS).min(m.recorded_secs);
+    Edit::span(from, to, EDGE_FADE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,8 +423,20 @@ pub enum Status {
 pub struct Take {
     /// From the output folder.
     pub file: PathBuf,
+    /// How it was edited; left out, it is cut around the voice.
+    #[serde(default, rename = "piece", skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<Vec<Piece>>,
     #[serde(flatten)]
     pub measure: Measure,
+}
+
+impl Take {
+    pub fn edit(&self) -> Edit {
+        match &self.pieces {
+            Some(p) => Edit::checked(p.clone(), self.measure.recorded_secs),
+            None => automatic(&self.measure),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -409,6 +452,9 @@ pub struct Entry {
     /// Which of the takes it came from, counting from 0.
     pub kept_take: Option<usize>,
     pub takes: Vec<Take>,
+    /// The effects chosen in the window instead of the script's; empty for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     /// The last reason for a retake that was answered.
     pub retake_done: Option<String>,
 }
@@ -434,19 +480,25 @@ pub struct Session {
 impl Session {
     /// Starts, or goes on from where the same folder was left.
     pub fn open(script: Script) -> Result<Self> {
-        let slots = script.slots()?;
+        let mut slots = script.slots()?;
         let path = script.out.join(REPORT);
-        let mut before: BTreeMap<String, Entry> = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<Report>(&bytes)
-                .with_context(|| format!("{} is not a session's report", path.display()))?
-                .lines
-                .into_iter()
-                .map(|e| (e.id.clone(), e))
-                .collect(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+        let mut microphone = String::new();
+        let mut before: BTreeMap<String, Entry> = if script.project.is_some() {
+            let known = script.recordings.iter();
+            known.map(|r| (r.id.clone(), r.entry())).collect()
+        } else {
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let old = serde_json::from_slice::<Report>(&bytes)
+                        .with_context(|| format!("{} is not a session's report", path.display()))?;
+                    microphone = old.microphone;
+                    old.lines.into_iter().map(|e| (e.id.clone(), e)).collect()
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+                Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+            }
         };
-        let lines = slots
+        let lines: Vec<Entry> = slots
             .iter()
             .map(|slot| {
                 let mut e = before.remove(&slot.id).unwrap_or(Entry {
@@ -457,15 +509,18 @@ impl Session {
                     processed: None,
                     kept_take: None,
                     takes: Vec::new(),
+                    preset: None,
                     retake_done: None,
                 });
                 // Another text is another recording.
-                let changed = e.text != slot.text;
+                let changed = !e.text.is_empty() && e.text != slot.text;
                 let again = slot.retake.is_some() && slot.retake != e.retake_done;
                 let gone = e
                     .file
                     .as_ref()
                     .is_some_and(|f| !script.out.join(f).exists());
+                // A project makes its files again by itself.
+                let gone = gone && script.project.is_none();
                 if changed || again || (e.status == Status::Kept && gone) {
                     e.status = Status::Waiting;
                 }
@@ -473,10 +528,21 @@ impl Session {
                 e
             })
             .collect();
+        for (slot, entry) in slots.iter_mut().zip(&lines) {
+            if let Some(name) = &entry.preset {
+                slot.wear(name, &script.folder)
+                    .with_context(|| format!("line “{}”", slot.id))?;
+            }
+        }
+        if script.project.is_some() {
+            for slot in &slots {
+                project::bring_preset(&script.folder, &slot.preset_name)?;
+            }
+        }
         let report = Report {
             title: script.title.clone(),
             speaker: script.speaker.clone(),
-            microphone: String::new(),
+            microphone,
             sample_rate: 0,
             complete: false,
             lines,
@@ -492,20 +558,23 @@ impl Session {
             let moved = session.measure_again(slot);
             let entry = &session.report.lines[slot];
             match (entry.status, entry.kept_take) {
-                (Status::Kept, Some(take)) if moved => session.cut(slot, take)?,
-                (Status::Kept, _) => session.process(slot)?,
+                (Status::Kept, Some(take)) if moved || session.lost(slot) => {
+                    session.cut(slot, take)?
+                }
+                (Status::Kept, _) if session.script.project.is_none() => session.process(slot)?,
                 _ => {}
             }
         }
-        if session
-            .report
-            .lines
-            .iter()
-            .any(|l| l.status == Status::Kept)
-        {
+        let kept = |l: &Entry| l.status == Status::Kept;
+        if session.script.project.is_none() && session.report.lines.iter().any(kept) {
             session.save()?;
         }
         Ok(session)
+    }
+
+    fn lost(&self, slot: usize) -> bool {
+        let file = self.report.lines[slot].file.as_ref();
+        self.script.project.is_some() && file.is_none_or(|f| !self.script.out.join(f).exists())
     }
 
     /// The first line still to do, from `from` on and then from the top.
@@ -521,13 +590,21 @@ impl Session {
         let measure = measure(samples, rate, &self.slots[slot], &self.script.checks);
         let entry = &mut self.report.lines[slot];
         let out = &self.script.out;
+        let folder = match self.script.project {
+            Some(_) => project::AUDIO,
+            None => TAKES,
+        };
         // A number never used, whatever the report remembers.
         let file = (1..)
-            .map(|n| PathBuf::from(TAKES).join(format!("{}.take{n}.wav", entry.id)))
+            .map(|n| PathBuf::from(folder).join(format!("{}.take{n}.wav", entry.id)))
             .find(|f| !out.join(f).exists())
             .context("no free name for the take")?;
-        write(&out.join(&file), samples, rate)?;
-        entry.takes.push(Take { file, measure });
+        write(&out.join(&file), &[samples.to_vec()], rate, write_wav_i24)?;
+        entry.takes.push(Take {
+            file,
+            pieces: None,
+            measure,
+        });
         self.report.sample_rate = rate;
         self.save()?;
         let takes = &self.report.lines[slot].takes;
@@ -540,18 +617,74 @@ impl Session {
         self.settle(slot, Status::Kept)
     }
 
+    /// Puts a take's edit away; `None` goes back to the automatic one. The
+    /// line's files are made by [`Session::remake`].
+    pub fn set_edit(&mut self, slot: usize, take: usize, edit: Option<&Edit>) -> Result<()> {
+        let takes = &mut self.report.lines[slot].takes;
+        takes.get_mut(take).context("no such take")?.pieces = edit.map(|e| e.pieces.clone());
+        self.save()
+    }
+
+    /// Changes a line's effects; empty for none.
+    pub fn set_preset(&mut self, slot: usize, name: &str) -> Result<()> {
+        self.slots[slot].wear(name, &self.script.folder)?;
+        if self.script.project.is_some() {
+            project::bring_preset(&self.script.folder, name)?;
+        }
+        self.report.lines[slot].preset = Some(name.to_owned());
+        self.save()
+    }
+
+    /// Makes a kept line's files again, after its edit or its effects changed.
+    pub fn remake(&mut self, slot: usize) -> Result<()> {
+        let entry = &self.report.lines[slot];
+        match (entry.status, entry.kept_take) {
+            (Status::Kept, Some(take)) => {
+                self.cut(slot, take)?;
+                self.save()
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// A take as it is heard: its edit, and the line's effects on it.
+    pub fn finished(
+        &self,
+        slot: usize,
+        audio: &DecodedAudio,
+        edit: &Edit,
+        dry: bool,
+    ) -> Result<Vec<Vec<f32>>> {
+        let sound = edit.render(&audio.channels, audio.sample_rate());
+        if sound.first().is_none_or(Vec::is_empty) {
+            bail!("nothing is left of this take");
+        }
+        match &self.slots[slot].preset {
+            Some(p) if !dry => p.apply(&sound, audio.sample_rate()),
+            _ => Ok(sound),
+        }
+    }
+
     /// Makes a line's files from one of its takes.
     fn cut(&mut self, slot: usize, take: usize) -> Result<()> {
         let entry = &self.report.lines[slot];
         let chosen = entry.takes.get(take).context("no such take")?;
         let audio = crate::audio::decode_file(&self.script.out.join(&chosen.file), &|_| {})?;
-        let samples = trimmed(&audio.channels[0], audio.sample_rate(), &chosen.measure);
-        let file = PathBuf::from(format!("{}.wav", entry.id));
-        write(&self.script.out.join(&file), &samples, audio.sample_rate())?;
+        let name = format!("{}.wav", entry.id);
+        // A project's file is the finished one; a script's comes both ways.
+        let project = self.script.project.is_some();
+        let sound = self.finished(slot, &audio, &chosen.edit(), !project)?;
+        let file = if project {
+            Path::new(project::EXPORT).join(name)
+        } else {
+            name.into()
+        };
+        let rate = audio.sample_rate();
+        write(&self.script.out.join(&file), &sound, rate, write_wav_i16)?;
         let entry = &mut self.report.lines[slot];
         entry.file = Some(file);
         entry.kept_take = Some(take);
-        self.process(slot)
+        if project { Ok(()) } else { self.process(slot) }
     }
 
     /// Measures again the takes there already are: the lengths asked for may
@@ -566,11 +699,12 @@ impl Session {
                 continue;
             };
             let rate = audio.sample_rate();
+            self.report.sample_rate = rate;
             let checks = &self.script.checks;
             let now = measure(&audio.channels[0], rate, &self.slots[slot], checks);
             let before = std::mem::replace(&mut take.measure, now);
             let far = |a: f64, b: f64| (a - b).abs() > 1e-3;
-            if entry.kept_take == Some(i) {
+            if entry.kept_take == Some(i) && take.pieces.is_none() {
                 moved = far(before.voice_start_secs, take.measure.voice_start_secs)
                     || far(before.voice_secs, take.measure.voice_secs);
             }
@@ -588,7 +722,12 @@ impl Session {
         let audio = crate::audio::decode_file(&self.script.out.join(file), &|_| {})?;
         let out = preset.apply(&audio.channels, audio.sample_rate())?;
         let to = PathBuf::from(EFFECTS).join(file);
-        write(&self.script.out.join(&to), &out[0], audio.sample_rate())?;
+        write(
+            &self.script.out.join(&to),
+            &out,
+            audio.sample_rate(),
+            write_wav_i16,
+        )?;
         entry.processed = Some(to);
         Ok(())
     }
@@ -607,6 +746,9 @@ impl Session {
     }
 
     pub fn save(&self) -> Result<()> {
+        if let Some(file) = &self.script.project {
+            return project::save(file, &self.report);
+        }
         std::fs::create_dir_all(&self.script.out)
             .with_context(|| format!("create {}", self.script.out.display()))?;
         let path = self.script.out.join(REPORT);
@@ -617,12 +759,13 @@ impl Session {
     }
 }
 
-fn write(path: &Path, samples: &[f32], rate: u32) -> Result<()> {
+type Writer = fn(&Path, u32, &[Vec<f32>]) -> Result<()>;
+
+fn write(path: &Path, sound: &[Vec<f32>], rate: u32, writer: Writer) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
-    write_wav_i16(path, rate, &[samples.to_vec()])
-        .with_context(|| format!("write {}", path.display()))
+    writer(path, rate, sound).with_context(|| format!("write {}", path.display()))
 }
 
 #[cfg(test)]
@@ -768,7 +911,14 @@ mod tests {
         let kept = crate::audio::decode_file(&dir.join("o/a.wav"), &|_| {}).unwrap();
         assert!((kept.info.duration_secs() - 0.98).abs() < 0.04);
 
-        assert!(open("").report.complete, "nothing is asked twice");
+        s.report.microphone = "Mine".into();
+        s.save().unwrap();
+        let again = open("").report;
+        assert!(again.complete, "nothing is asked twice");
+        assert_eq!(
+            (again.microphone.as_str(), again.sample_rate),
+            ("Mine", RATE)
+        );
         let mut s = open("retake='more angry'");
         assert_eq!(s.next_waiting(0), Some(0));
         s.add_take(0, &sound, RATE).unwrap();

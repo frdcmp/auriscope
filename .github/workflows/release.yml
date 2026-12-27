@@ -48,7 +48,8 @@ jobs:
           cp target/${{ matrix.target }}/release/auriscope-cli dist/auriscope/
           cp LICENSE README.md dist/auriscope/
           cp assets/io.github.frdcmp.Auriscope.desktop assets/io.github.frdcmp.Auriscope.svg \
-             assets/io.github.frdcmp.Auriscope.metainfo.xml dist/auriscope/
+             assets/io.github.frdcmp.Auriscope.metainfo.xml \
+             assets/io.github.frdcmp.Auriscope.mime.xml dist/auriscope/
           cp assets/fonts/OFL.txt dist/auriscope/OFL-fonts.txt
           # The Claude Code skill, assembled rather than copied: in the
           # repository its references are symlinks into docs/, and a symlink

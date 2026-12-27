@@ -174,9 +174,11 @@ if [ "$MODE" = uninstall ]; then
   rm -f "$BIN" "$CLI_BIN" \
     "$SHARE/applications/$APP_ID.desktop" \
     "$SHARE/metainfo/$APP_ID.metainfo.xml" \
+    "$SHARE/mime/packages/$APP_ID.xml" \
     "$SHARE/icons/hicolor/scalable/apps/$APP_ID.svg" \
     "$SHARE"/icons/hicolor/*/apps/"$APP_ID".png
   command -v update-desktop-database >/dev/null && update-desktop-database "$SHARE/applications" || true
+  command -v update-mime-database >/dev/null && [ -d "$SHARE/mime" ] && update-mime-database "$SHARE/mime" || true
   if [ -d "$SKILL_DIR" ]; then
     rm -rf "${SKILL_DIR:?}"
     say "Claude Code skill removed from $SKILL_DIR"
@@ -197,7 +199,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 # Where the binary, the desktop entry, the SVG and the metainfo end up before
 # installing. Both modes fill these four, and `cli` when there is one.
-binary=""; cli=""; desktop=""; svg=""; metainfo=""; skill=""
+binary=""; cli=""; desktop=""; svg=""; metainfo=""; mime=""; skill=""
 
 if [ "$MODE" = release ]; then
   need curl; need tar; need sha256sum
@@ -230,6 +232,7 @@ if [ "$MODE" = release ]; then
   desktop="$WORK/auriscope/$APP_ID.desktop"
   svg="$WORK/auriscope/$APP_ID.svg"
   metainfo="$WORK/auriscope/$APP_ID.metainfo.xml"
+  mime="$WORK/auriscope/$APP_ID.mime.xml"
   # Releases before the skill existed simply do not carry this directory.
   skill="$WORK/auriscope/skills/auriscope-cli"
 else
@@ -270,6 +273,7 @@ HINT
   desktop="$src/assets/$APP_ID.desktop"
   svg="$src/assets/$APP_ID.svg"
   metainfo="$src/assets/$APP_ID.metainfo.xml"
+  mime="$src/assets/$APP_ID.mime.xml"
   skill="$src/skills/auriscope-cli"
 fi
 
@@ -290,6 +294,11 @@ mkdir -p "$SHARE/applications"
 sed "s|^Exec=.*|Exec=$BIN %f|" "$desktop" > "$SHARE/applications/$APP_ID.desktop"
 install -Dm644 "$svg" "$SHARE/icons/hicolor/scalable/apps/$APP_ID.svg"
 install -Dm644 "$metainfo" "$SHARE/metainfo/$APP_ID.metainfo.xml"
+# What a .auri file is, so that a double click opens it. Not in older releases.
+if [ -f "$mime" ]; then
+  install -Dm644 "$mime" "$SHARE/mime/packages/$APP_ID.xml"
+  command -v update-mime-database >/dev/null 2>&1 && update-mime-database "$SHARE/mime" || true
+fi
 if command -v rsvg-convert >/dev/null 2>&1; then
   for s in 16 24 32 48 64 128 256 512; do
     mkdir -p "$SHARE/icons/hicolor/${s}x${s}/apps"

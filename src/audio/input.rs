@@ -34,12 +34,26 @@ fn name_of(device: &cpal::Device) -> String {
         .unwrap_or_else(|_| "unknown device".into())
 }
 
+/// ALSA lists its plugins among the devices; none of them is a microphone.
+fn is_plugin(name: &str) -> bool {
+    const NOT: [&str; 6] = [
+        "Discard all",
+        "Rate Converter",
+        "Plugin ",
+        "Open Sound System",
+        "JACK Audio",
+        " Sound Server",
+    ];
+    cfg!(target_os = "linux") && NOT.iter().any(|n| name.contains(n))
+}
+
 /// Every microphone the system offers, by the name `--mic` takes.
 pub fn devices() -> Result<Vec<String>> {
     let mut names: Vec<String> = cpal::default_host()
         .input_devices()
         .context("list the microphones")?
         .map(|d| name_of(&d))
+        .filter(|n| !is_plugin(n))
         .collect();
     names.sort();
     names.dedup();
@@ -61,7 +75,9 @@ impl Input {
         };
         let candidates = match wanted {
             Some(w) => {
-                let found = named(w)?;
+                let mut found = named(w)?;
+                // The very name first: another's may contain it.
+                found.sort_by_key(|d| name_of(d) != w);
                 if found.is_empty() {
                     bail!("no microphone called “{w}”");
                 }

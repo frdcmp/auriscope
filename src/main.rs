@@ -18,6 +18,14 @@ fn main() -> ExitCode {
             .collect();
         return ui::record::main(&args);
     }
+    // A double click on a project.
+    if let Some(file) = arg.as_ref().map(PathBuf::from)
+        && file
+            .extension()
+            .is_some_and(|e| e == auriscope::project::EXTENSION)
+    {
+        return ui::record::main(&[file.to_string_lossy().into_owned()]);
+    }
     // `--version` is what the installer reads to decide whether an update is
     // due, so it prints the bare number and nothing else. On Windows the
     // release build has no console attached; these still work when run from
@@ -31,7 +39,8 @@ fn main() -> ExitCode {
             println!(
                 "Auriscope {} — audio player and analyser\n\n\
                  Usage: auriscope [FILE]\n       \
-                 auriscope record SCRIPT.toml   record a script, line by line\n\n\
+                 auriscope PROJECT.auri         open a recording project\n       \
+                 auriscope record --help        record and edit, line by line\n\n\
                  Options:\n  \
                  -V, --version  print the version and exit\n  \
                  -h, --help     print this help and exit\n\n\

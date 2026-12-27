@@ -1,6 +1,6 @@
 ---
 name: auriscope-cli
-description: Measure and look at audio files with auriscope-cli — loudness (LUFS), true peak, clipping, DC offset, WAV/Broadcast-Wave headers and cue markers as JSON, plus annotated spectrogram and waveform PNGs that you can actually read, with time, frequency and decibel axes drawn on. Use this whenever a question touches an audio file's levels, loudness, noise floor, silence, breaths, pauses, clicks, spikes, edits, gaps, hum, crosstalk or codec artefacts; whenever you need to *see* what is inside a .wav/.mp3/.flac/.aiff; and for batch QC of a whole folder tree against a delivery spec — including writing or editing that spec, which is a TOML file this skill documents. Reach for it even when the user only says "check these takes", "what's wrong with this recording", "is this clipped", "how loud is this", or points at a folder of audio. Also use it to have a person record voice lines from a script you write (`auriscope record`: text to read, mood, target length, checks, retakes), and to put effects, an equaliser or a voice preset (orc, guardian, demon, ghost, robot, radio, cave…) on audio files.
+description: Measure and look at audio files with auriscope-cli — loudness (LUFS), true peak, clipping, DC offset, WAV/Broadcast-Wave headers and cue markers as JSON, plus annotated spectrogram and waveform PNGs that you can actually read, with time, frequency and decibel axes drawn on. Use this whenever a question touches an audio file's levels, loudness, noise floor, silence, breaths, pauses, clicks, spikes, edits, gaps, hum, crosstalk or codec artefacts; whenever you need to *see* what is inside a .wav/.mp3/.flac/.aiff; and for batch QC of a whole folder tree against a delivery spec — including writing or editing that spec, which is a TOML file this skill documents. Reach for it even when the user only says "check these takes", "what's wrong with this recording", "is this clipped", "how loud is this", or points at a folder of audio. Also use it to have a person record voice lines from lines you write (`auriscope record`: a project, `.auri`, with the text to read, mood, target length, checks, retakes and a DAW-like editor), and to put effects, an equaliser or a voice preset (orc, guardian, demon, ghost, robot, radio, cave…) on audio files.
 ---
 
 # Auriscope CLI
@@ -37,7 +37,7 @@ what you need:
 | `reference/CLI.md` | every option, the full JSON shape, exit codes |
 | `reference/QC_SPECS.md` | **how to write a QC spec** — every key, and how to choose its number |
 | `reference/starter.toml` | a commented spec to copy |
-| `reference/RECORD.md` | **having a person record a script**, line by line: read it before asking anyone for a recording |
+| `reference/RECORD.md` | **recording and editing**: projects (`.auri`), having a person record lines you write, trimming and cutting a take: read it before asking anyone for a recording |
 | `reference/EFFECTS.md` | **effects, EQ and presets** (orc, guardian, cave…): `auriscope-cli fx`, and how to write a preset |
 
 `auriscope-cli --help` is the other source of truth, and it is always the installed

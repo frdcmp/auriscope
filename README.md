@@ -308,12 +308,24 @@ same way the window does, so a short span is as sharp as the window length allow
 
 ---
 
-## 🎙️ Recording from a script
+## 🎙️ Recording and editing
 
-`auriscope record script.toml` opens a window that takes a person through a script: the
-line to say, how to say it, how long it should last, a meter, and four keys. Each take is
-measured at once, and what is kept is trimmed to the voice. The results are WAV files and
-a JSON report. See [docs/RECORD.md](docs/RECORD.md).
+`auriscope record` (or **Record…** in the window) opens a second window that works in
+projects: the lines to say, the microphone, and an editor for every take.
+
+![The recording window](docs/record.png)
+
+- **Record:** choose the microphone and see its level; each take is measured at once and cut
+  around the voice.
+- **Edit as in a DAW:** drag the edges, the fades and the volume; select, cut, silence,
+  split, move and join; shorten every pause in one go; zoom to the single sample; undo.
+- **Nothing is lost:** a project is one folder with the recordings as they were made in
+  `audio/`, the finished files in `export/`, and the edits in a text file, `NAME.auri`. Copy
+  the folder anywhere and it opens.
+- **Made for programs too:** a `.auri` file is TOML, so a script or a language model can
+  write the lines, and read what was recorded.
+
+**Edit…** with a file open does the same to any sound. See [docs/RECORD.md](docs/RECORD.md).
 
 ## 🎛️ Effects
 
@@ -332,7 +344,7 @@ What is left to do.
 | 🧠 | **Large files.** The streaming fallback above the PCM cache cap is not implemented, so every file is decoded fully into RAM. |
 | 🎮 | **Spectrogram on the GPU.** It uploads as a texture, but the log-frequency mapping and resampling still happen on the CPU into a viewport-sized image. A shader is the intended end state. |
 | 🧵 | **Live spectrum thread.** The realtime FFT runs on the UI thread. One 4096-point real FFT per frame has not been a problem, and it moves off if it ever becomes one. |
-| 🪟 | **Windows.** It compiles there in CI, but nobody has heard it. It also still wants an icon resource on the `.exe`, file associations for double-click open, and a winget manifest. |
+| 🪟 | **Windows.** It compiles there in CI, but nobody has heard it. It also still wants an icon resource on the `.exe`, file associations for audio files, and a winget manifest. |
 | 📦 | **Distribution.** The AUR package is written but not published. |
 | 🔖 | **A/B markers.** Drop two marks and jump between them. |
 
@@ -431,7 +443,7 @@ Everything a distribution needs is in the repo: the desktop entry and AppStream 
 
 **Arch.** `packaging/arch/auriscope/PKGBUILD` builds the tagged release. `packaging/arch/auriscope-git/PKGBUILD` builds `main` and needs no release and no AUR account. To publish: `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, then push to `ssh://aur@aur.archlinux.org/auriscope.git`.
 
-**Windows.** `#![windows_subsystem = "windows"]` hides the console, and the workflow ships a zip. The window and taskbar icon are set at runtime. Still missing: an icon resource on the `.exe`, file associations for double-click open, and a winget manifest.
+**Windows.** `#![windows_subsystem = "windows"]` hides the console, and the workflow ships a zip. The window and taskbar icon are set at runtime. Still missing: an icon resource on the `.exe`, file associations for audio files, and a winget manifest.
 
 </details>
 

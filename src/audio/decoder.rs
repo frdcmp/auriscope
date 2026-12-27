@@ -254,29 +254,42 @@ fn raw_value_to_string(v: &RawValue) -> Option<String> {
 /// Write a 16-bit PCM WAV. Only used by tests and tools; kept here so the
 /// decoder tests have no extra dependency.
 pub fn write_wav_i16(path: &Path, sample_rate: u32, channels: &[Vec<f32>]) -> Result<()> {
+    write_wav(path, sample_rate, channels, 2)
+}
+
+/// The same in 24 bits: for what comes straight from a microphone.
+pub fn write_wav_i24(path: &Path, sample_rate: u32, channels: &[Vec<f32>]) -> Result<()> {
+    write_wav(path, sample_rate, channels, 3)
+}
+
+fn write_wav(path: &Path, sample_rate: u32, channels: &[Vec<f32>], bytes: u16) -> Result<()> {
     use std::io::Write;
     let nch = channels.len() as u16;
     let frames = channels.first().map_or(0, Vec::len);
-    let data_len = (frames * nch as usize * 2) as u32;
-    let mut out = Vec::with_capacity(44 + data_len as usize);
+    let data_len = (frames * usize::from(nch * bytes)) as u32;
+    // A chunk of an odd length has a byte of padding after it.
+    let pad = data_len % 2;
+    let mut out = Vec::with_capacity(45 + data_len as usize);
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(&(36 + data_len + pad).to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
     out.extend_from_slice(&nch.to_le_bytes());
     out.extend_from_slice(&sample_rate.to_le_bytes());
-    out.extend_from_slice(&(sample_rate * nch as u32 * 2).to_le_bytes());
-    out.extend_from_slice(&(nch * 2).to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(&(sample_rate * u32::from(nch * bytes)).to_le_bytes());
+    out.extend_from_slice(&(nch * bytes).to_le_bytes());
+    out.extend_from_slice(&(bytes * 8).to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
+    let top = f64::from((1i32 << (bytes * 8 - 1)) - 1);
     for i in 0..frames {
         for ch in channels {
-            let s = (ch[i].clamp(-1.0, 1.0) * 32767.0).round() as i16;
-            out.extend_from_slice(&s.to_le_bytes());
+            let s = (f64::from(ch[i].clamp(-1.0, 1.0)) * top).round() as i32;
+            out.extend_from_slice(&s.to_le_bytes()[..usize::from(bytes)]);
         }
     }
+    out.extend(std::iter::repeat_n(0, pad as usize));
     File::create(path)?.write_all(&out)?;
     Ok(())
 }

@@ -164,6 +164,7 @@ pub fn top_bar(app: &mut App, root: &mut egui::Ui) {
             }
             recent_menu(app, ui);
             super::effects::button(app, ui);
+            record_button(app, ui);
             ui.separator();
 
             let has = app.engine.is_some();
@@ -619,6 +620,25 @@ fn out_meter(app: &App, ui: &mut egui::Ui, width: f32) {
 /// Width the history menu opens at, so a run of file names reads as a column
 /// rather than a ragged edge.
 const RECENT_MENU_W: f32 = 260.0;
+
+/// Opens the other window: recording and editing, in projects.
+fn record_button(app: &mut App, ui: &mut egui::Ui) {
+    let file = app.audio.as_ref().map(|a| a.info.path.clone());
+    let tip = match file {
+        Some(_) => "Edit this file in a new project; the file itself is not changed",
+        None => "Record, or open a project",
+    };
+    let text = if file.is_some() {
+        "Edit…"
+    } else {
+        "Record…"
+    };
+    if ui.button(text).on_hover_text(tip).clicked()
+        && let Err(e) = crate::ui::record::launch(file.as_deref())
+    {
+        log::error!("the recording window: {e}");
+    }
+}
 
 /// The history menu beside "Open…": every file opened before, newest first.
 ///

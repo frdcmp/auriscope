@@ -52,6 +52,22 @@ $Shortcut = Join-Path ([Environment]::GetFolderPath('StartMenu')) "Programs\$App
 $ClaudeDir = Join-Path $env:USERPROFILE '.claude'
 $SkillDir  = Join-Path $ClaudeDir 'skills\auriscope-cli'
 
+# A double click on a project opens it.
+$Classes  = 'HKCU:\Software\Classes'
+$TypeName = 'Auriscope.Project'
+
+function Add-FileType {
+    New-Item -Force "$Classes\.auri" -Value $TypeName | Out-Null
+    New-Item -Force "$Classes\$TypeName" -Value 'Auriscope project' | Out-Null
+    New-Item -Force "$Classes\$TypeName\shell\open\command" -Value "`"$Exe`" `"%1`"" | Out-Null
+}
+
+function Remove-FileType {
+    foreach ($key in "$Classes\.auri", "$Classes\$TypeName") {
+        if (Test-Path $key) { Remove-Item -Recurse -Force $key }
+    }
+}
+
 function Say($msg) { Write-Host $msg -ForegroundColor Cyan }
 function Die($msg) { Write-Host "error: $msg" -ForegroundColor Red; exit 1 }
 
@@ -82,6 +98,7 @@ if ($Uninstall) {
     if (Test-Path $Root)     { Remove-Item -Recurse -Force $Root }
     if (Test-Path $Shortcut) { Remove-Item -Force $Shortcut }
     if (Test-Path $SkillDir) { Remove-Item -Recurse -Force $SkillDir }
+    Remove-FileType
     Remove-FromUserPath $Root
     Say "$AppName removed."
     exit 0
@@ -194,8 +211,9 @@ try {
     $lnk = $shell.CreateShortcut($Shortcut)
     $lnk.TargetPath = $Exe
     $lnk.WorkingDirectory = $Root
-    $lnk.Description = 'Audio player and analyser'
+    $lnk.Description = 'Audio player, analyser and recorder'
     $lnk.Save()
+    Add-FileType
 
     Add-ToUserPath $Root
     $now = Get-InstalledVersion
