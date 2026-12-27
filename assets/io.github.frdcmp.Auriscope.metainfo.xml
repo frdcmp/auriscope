@@ -77,6 +77,15 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.6.0" date="2026-12-28">
+      <description>
+        <p>Audio tracks, mono or stereo, each with its own input, markers and references. Group tracks, and a Master with its own channel and meter. Tracks and clips are moved by dragging, and the right button has a menu everywhere.</p>
+        <p>Effects have windows of their own, are chosen from a list with a search, and chains of them are saved as .aurifx presets.</p>
+        <p>A project keeps everything in its folder, with versions and backups to go back to.</p>
+        <p>Settings in pages: audio output, microphone, new projects, and key commands, which can be changed and start out like Cubase's.</p>
+        <p>Projects made with earlier versions do not open in this one: finish them there first.</p>
+      </description>
+    </release>
     <release version="0.5.1" date="2026-12-27">
       <description>
         <p>The script is a track: its lines, with what they say, over the others. It has the name of the spreadsheet, or the one you give it.</p>
