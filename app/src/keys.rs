@@ -179,12 +179,6 @@ pub const ALL: &[Shortcut] = {
         key(Tracks, "add_track", "Add a track", &["t"]),
         key(Tracks, "mute_track", "Mute the track", &["m"]),
         key(Tracks, "solo_track", "Solo the track", &["s"]),
-        key(
-            Tracks,
-            "hear_references",
-            "Hear the references of the track",
-            &[],
-        ),
         key(Tracks, "track_effects", "The track's effects on, off", &[]),
         key(Zoom, "zoom_in", "Closer", &["h"]),
         key(Zoom, "zoom_out", "Further", &["g"]),
@@ -313,10 +307,6 @@ pub fn does(id: &str, suite: &Suite, cx: &App) -> Does {
         }),
         "solo_track" => s.track_now().map(|t| Solo {
             on: !t.solo,
-            track: None,
-        }),
-        "hear_references" => s.track_now().map(|t| HearReferences {
-            on: !t.hear_references,
             track: None,
         }),
         "track_effects" => s.track_now().map(|t| TrackEffects {

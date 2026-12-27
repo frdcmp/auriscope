@@ -252,12 +252,7 @@ pub enum Command {
         on: bool,
         track: Option<String>,
     },
-    /// What the lines of a track are to sound like, heard with the rest.
-    HearReferences {
-        on: bool,
-        track: Option<String>,
-    },
-    /// And seen under its clips.
+    /// What the lines of a track are to sound like, seen under its clips.
     ShowReferences {
         on: bool,
         track: Option<String>,
@@ -415,6 +410,10 @@ pub enum Command {
     },
     ScriptPanel {
         on: bool,
+    },
+    /// Only the lines of a track in the script's window; none: all of them.
+    ScriptOf {
+        track: Option<String>,
     },
     Undo,
     Redo,
@@ -579,6 +578,8 @@ pub struct StudioState {
     pub track: String,
     pub rack: Rack,
     pub script_window: bool,
+    /// Whose lines are in it, when not everybody's.
+    pub script_of: Option<String>,
     /// The windows of effects, the one in front last.
     pub effect_windows: Vec<Shown>,
     /// idle, playing, recording or testing.
@@ -691,7 +692,7 @@ Projects  new_project [NAME] [rate=HZ]                close | save
           save_version [NOTE]  go_back NAME           (`history` in the state)
 Tracks    track NAME|N         add_track [NAME] [mono|stereo]
           rename_track NAME    track_channels mono|stereo [TRACK]
-          hear_references on|off [TRACK]             show_references on|off [TRACK]
+          show_references on|off [TRACK]
           remove_track         move_track N          fader DB [TRACK]
           pan -1..1 [TRACK]    solo on|off [TRACK]   mute_track on|off [TRACK]
           track_effects on|off [TRACK]               track_colour RRGGBB [TRACK]
@@ -714,7 +715,8 @@ Recording record [again]       stop                  wait
           mic NAME|default     mic_channel N|auto    mic_test
 Listening play | pause         play_clip [NAME]      play_dry | escape
 Window    tool move|select|split                     snap on|off
-                    script_panel on|off  export_panel on|off   settings on|off
+                    script_panel on|off  script_of TRACK|all
+                    export_panel on|off  settings on|off
                     history_panel on|off
 Keys      key COMMAND KEY...|none|default            key all default
 Export    export [OPTIONS]     export_options OPTIONS                stop_export
@@ -731,7 +733,7 @@ A track is an audio track, of one channel or two. A marker is a stretch of it wi
 the name of a file: exporting makes that file of the tracks that are chosen. The lines of a script are markers, with
 their text, and `clip` is null until one is recorded. What a line is to
 sound like is its `reference`: `play_clip Reference/ORC/Halt` plays it. It is seen
-under the clips of its track, and heard with the rest after `hear_references on`.
+under the clips of its track, and is not in the mix.
 
 TRACK is a name; left out, the selected one; `master` is the master. OPTIONS:
 
@@ -955,10 +957,6 @@ pub fn parse(words: &[String]) -> Result<Command> {
             },
             track: more(2),
         },
-        "hear_references" => Command::HearReferences {
-            on: on(1)?,
-            track: more(2),
-        },
         "show_references" => Command::ShowReferences {
             on: on(1)?,
             track: more(2),
@@ -1082,6 +1080,9 @@ pub fn parse(words: &[String]) -> Result<Command> {
         "snap" => Command::Snap { on: on(1)? },
         "ripple" => Command::Ripple { on: on(1)? },
         "script_panel" => Command::ScriptPanel { on: on(1)? },
+        "script_of" => Command::ScriptOf {
+            track: Some(word(1)?.to_owned()).filter(|t| !t.eq_ignore_ascii_case("all")),
+        },
         "undo" => Command::Undo,
         "redo" => Command::Redo,
         "split" => Command::Split,

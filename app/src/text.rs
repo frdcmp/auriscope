@@ -70,6 +70,8 @@ pub fn take(n: usize, of: usize) -> String {
     format!("Take {n} of {of}")
 }
 
+pub const EVERYBODY: &str = "All";
+
 pub fn done(n: usize, of: usize) -> String {
     format!("{n} of {of}")
 }
@@ -411,7 +413,6 @@ pub const TRACK_EDGE: &str = "Drag: taller or lower. Ctrl: all of them. Twice: a
 pub fn refers(secs: f64) -> String {
     format!("reference {secs:.1} s")
 }
-pub const REFERENCE: &str = "Reference";
 pub const SHOW_REFERENCES: &str = "Show what its lines are to sound like, or fold it away";
 pub const MONO: &str = "Mono: it records one channel. Press for stereo";
 pub const STEREO: &str = "Stereo: it records two channels. Press for mono";

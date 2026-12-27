@@ -2,6 +2,7 @@
 //! be read from the microphone and pressed to be written, what records it and goes
 //! to the next, and the list of them all.
 
+use auriscope::project::bare;
 use auriscope::sheet;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants as _;
@@ -17,10 +18,10 @@ use gpui_kit::{
 use crate::control::{Command, Said};
 use crate::floating::{bar, shutter};
 use crate::stage::{What, start_or_stop};
-use crate::studio::{Phase, Studio};
+use crate::studio::Studio;
 use crate::suite::Suite;
 use crate::window::Shell;
-use crate::{keys, press, text, theme, views};
+use crate::{keys, press, text, theme, track, views};
 
 const ROW: f32 = 46.0;
 
@@ -30,11 +31,28 @@ pub fn inside(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
     let project = s.project()?;
     let name = s.name().unwrap_or_default();
     window.set_window_title(&name);
-    let of = project.markers.len();
-    let kept = (0..of).filter(|i| project.clip_of(*i).is_some()).count();
+    let lines = s.lines();
+    let of = lines.len();
+    let kept = lines
+        .iter()
+        .filter(|i| project.clip_of(**i).is_some())
+        .count();
     let part = kept as f32 / of.max(1) as f32;
     let shut = shutter(suite, Command::ScriptPanel { on: false });
-    let trouble = s.trouble.clone();
+    let trouble = s.trouble.clone().map(|t| (t, theme::warn()));
+    let wrong = s.error.clone().map(|e| (e, theme::red()));
+    let notes = trouble.into_iter().chain(wrong).map(|(t, ink)| {
+        div()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(theme::line())
+            .text_size(px(12.))
+            .text_color(ink)
+            .child(t)
+    });
+    let notes: Vec<_> = notes.collect();
+    let whose = whose(suite, s);
     let done = text::done(kept, of);
     let files = files(shell, cx);
     let words = says(shell, cx);
@@ -52,22 +70,109 @@ pub fn inside(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
             .child(progress)
             .child(words)
             .child(controls(shell, s))
-            .children(trouble.map(|t| {
-                div()
-                    .px_4()
-                    .py_2()
-                    .text_size(px(12.))
-                    .text_color(theme::warn())
-                    .child(t)
-            }))
+            .children(notes)
+            .children(whose)
             .child(
                 uniform_list("lines", of, move |range, _, cx| {
-                    range.filter_map(|i| row(&studio, &to, i, cx)).collect()
+                    let lines = lines.get(range).unwrap_or_default();
+                    let each = lines.iter().filter_map(|i| row(&studio, &to, *i, cx));
+                    each.collect()
                 })
                 .track_scroll(&shell.list)
                 .flex_1()
                 .min_h_0(),
             )
+            .into_any_element(),
+    )
+}
+
+/// Whose lines to see, when there are more to choose from: with how many of each are
+/// recorded.
+fn whose(suite: &Suite, s: &Studio) -> Option<AnyElement> {
+    let project = s.project()?;
+    let count = |of: Option<&str>| {
+        let here = |t: &str| of.is_none_or(|o| o.eq_ignore_ascii_case(t));
+        let all = project.markers.iter().enumerate();
+        let all = all.filter(|(_, m)| here(&m.track));
+        all.fold((0, 0), |(kept, of), (i, _)| {
+            (kept + usize::from(project.clip_of(i).is_some()), of + 1)
+        })
+    };
+    let tracks = project.tracks.iter();
+    let have: Vec<_> = tracks
+        .map(|t| (t, count(Some(&t.name))))
+        .filter(|(_, (_, of))| *of > 0)
+        .collect();
+    if have.len() < 2 {
+        return None;
+    }
+    let now = s.whose_lines();
+    let chip = |i: usize, name: &str, colour, (kept, of), on, track: Option<String>| {
+        let suite = suite.clone();
+        h_flex()
+            .id(("whose", i))
+            .h(px(24.))
+            .px_2()
+            .gap_1p5()
+            .flex_none()
+            .rounded(px(12.))
+            .border_1()
+            .cursor_pointer()
+            .text_size(px(12.))
+            .map(|d| match on {
+                true => d
+                    .border_color(colour)
+                    .bg(gpui_kit::Hsla::opacity(&colour, 0.22)),
+                false => d
+                    .border_color(theme::line())
+                    .hover(|d| d.bg(theme::raised())),
+            })
+            .child(div().size(px(7.)).rounded_full().bg(colour))
+            .child(name.to_owned())
+            .child(
+                div()
+                    .font_family(theme::MONO)
+                    .text_size(px(10.5))
+                    .text_color(if kept == of {
+                        theme::good()
+                    } else {
+                        theme::dim()
+                    })
+                    .child(format!("{kept}/{of}")),
+            )
+            .on_click(move |_, _, cx| {
+                let track = track.clone();
+                suite.press(Command::ScriptOf { track }, cx);
+            })
+    };
+    let all = chip(
+        0,
+        text::EVERYBODY,
+        theme::soft(),
+        count(None),
+        now.is_none(),
+        None,
+    );
+    let each = have.into_iter().enumerate().map(|(i, (t, of))| {
+        let on = now.is_some_and(|n| n.eq_ignore_ascii_case(&t.name));
+        let colour = track::colour(Some(t));
+        chip(i + 1, &t.name, colour, of, on, Some(t.name.clone()))
+    });
+    let each: Vec<_> = each.collect();
+    Some(
+        h_flex()
+            .id("whose-lines")
+            .flex_none()
+            .max_h(px(96.))
+            .overflow_y_scroll()
+            .flex_wrap()
+            .gap_1p5()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(theme::line())
+            .child(all)
+            .children(each)
             .into_any_element(),
     )
 }
@@ -175,9 +280,9 @@ fn says(shell: &Shell, cx: &Context<Shell>) -> AnyElement {
     let all = v_flex()
         .h(px(150.))
         .flex_none()
-        .px_4()
-        .py_3()
-        .gap_1p5()
+        .px_3()
+        .py_2()
+        .gap_1()
         .bg(theme::card());
     let Some(line) = s.marker() else {
         return all
@@ -230,9 +335,7 @@ fn says(shell: &Shell, cx: &Context<Shell>) -> AnyElement {
             .into_any_element(),
         None => v_flex()
             .id("say")
-            .flex_1()
             .min_h_0()
-            .justify_center()
             .overflow_y_scroll()
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(size))
@@ -271,7 +374,7 @@ fn says(shell: &Shell, cx: &Context<Shell>) -> AnyElement {
             .gap_3()
             .text_size(px(12.5))
             .text_color(theme::dim())
-            .child(file_name(&line.file).text_color(theme::ink()))
+            .child(called(s, line, true).flex_1())
             .child(length)
             .children(
                 line.reference
@@ -279,14 +382,21 @@ fn says(shell: &Shell, cx: &Context<Shell>) -> AnyElement {
                     .map(|r| div().flex_none().child(text::refers(r.secs))),
             ),
     )
-    .child(words)
     .child(
-        div()
-            .h(px(24.))
-            .flex_none()
-            .text_size(px(14.))
-            .text_color(theme::warn())
-            .child(direction),
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .justify_center()
+            .gap_1()
+            .child(words)
+            .child(
+                div()
+                    .min_h(px(24.))
+                    .flex_none()
+                    .text_size(px(14.))
+                    .text_color(theme::warn())
+                    .child(direction),
+            ),
     )
     .into_any_element()
 }
@@ -340,13 +450,6 @@ fn controls(shell: &Shell, s: &Studio) -> impl IntoElement + use<> {
                 suite.press(command, cx);
             })
     };
-    let (note, colour) = match (&s.phase, &s.error, &s.said) {
-        (Phase::Recording { .. }, _, _) => (views::clock(s.live_secs()), theme::red()),
-        (_, Some(e), _) => (e.clone(), theme::red()),
-        (_, _, Some((said, _))) => (said.clone(), theme::soft()),
-        _ if takes > 0 => (text::take(take, takes), theme::dim()),
-        _ => (String::new(), theme::dim()),
-    };
     let other = |id, icon, tip, number: usize| {
         faint(
             shell
@@ -355,18 +458,55 @@ fn controls(shell: &Shell, s: &Studio) -> impl IntoElement + use<> {
             (1..=takes).contains(&number),
         )
     };
-    v_flex()
+    let side = || h_flex().flex_1().min_w_0().gap_1();
+    let takes_or_time = side()
+        .justify_end()
+        .text_size(px(12.5))
+        .when(recording, |h| {
+            h.font_family(theme::MONO)
+                .text_color(theme::red())
+                .child(views::clock(s.live_secs()))
+        })
+        .when(!recording && takes > 1, |h| {
+            h.child(other(
+                "line-take-before",
+                IconName::ChevronLeft,
+                text::PREVIOUS_TAKE,
+                take.wrapping_sub(1),
+            ))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme::soft())
+                    .child(format!("{take}/{takes}")),
+            )
+            .child(other(
+                "line-take-after",
+                IconName::ChevronRight,
+                text::NEXT_TAKE,
+                take + 1,
+            ))
+        });
+    h_flex()
         .flex_none()
-        .px_4()
-        .py_3()
+        .px_3()
+        .py_2()
         .gap_2()
         .border_t_1()
         .border_b_1()
         .border_color(theme::line())
         .child(
+            side().child(
+                div()
+                    .w(px(80.))
+                    .h(px(13.))
+                    .child(views::meter([s.level, s.level])),
+            ),
+        )
+        .child(
             h_flex()
-                .justify_center()
-                .gap_3()
+                .flex_none()
+                .gap_2()
                 .child(shell.key(
                     "line-before",
                     IconName::SkipBack,
@@ -408,67 +548,38 @@ fn controls(shell: &Shell, s: &Studio) -> impl IntoElement + use<> {
                     line("next"),
                 )),
         )
-        .child(
-            h_flex()
-                .h(px(24.))
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(90.))
-                        .h(px(13.))
-                        .flex_none()
-                        .child(views::meter([s.level, s.level])),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(13.))
-                        .text_color(colour)
-                        .child(note),
-                )
-                .when(!recording && takes > 1, |h| {
-                    h.child(other(
-                        "line-take-before",
-                        IconName::ChevronLeft,
-                        text::PREVIOUS_TAKE,
-                        take.wrapping_sub(1),
-                    ))
-                    .child(other(
-                        "line-take-after",
-                        IconName::ChevronRight,
-                        text::NEXT_TAKE,
-                        take + 1,
-                    ))
-                }),
-        )
+        .child(takes_or_time)
 }
 
-/// The file a line becomes. In a narrow place its folder gives way first.
-fn file_name(whole: &str) -> gpui_kit::Div {
-    let (folder, name) = match whole.rfind('/') {
-        Some(at) => whole.split_at(at + 1),
-        None => ("", whole),
-    };
+/// Who says a line, when that is not known already, and the file it becomes.
+fn called(s: &Studio, line: &auriscope::project::Marker, who: bool) -> gpui_kit::Div {
+    let track = s
+        .project()
+        .and_then(|p| p.tracks.get(p.track(&line.track)?));
     h_flex()
         .min_w_0()
+        .gap_1p5()
         .font_family(theme::MONO)
+        .when(who, |h| {
+            h.child(
+                div()
+                    .flex_none()
+                    .text_color(track::colour(track))
+                    .child(line.track.clone()),
+            )
+        })
         .child(
             div()
                 .min_w_0()
                 .truncate()
-                .text_color(theme::dim())
-                .child(folder.to_owned()),
+                .child(bare(&line.track, &line.file).to_owned()),
         )
-        .child(div().flex_none().child(name.to_owned()))
 }
 
 fn dot(recorded: bool) -> impl IntoElement {
     let colour = recorded.then(theme::good);
     div()
         .size(px(9.))
-        .mt(px(5.))
         .flex_none()
         .rounded_full()
         .border_1()
@@ -489,10 +600,10 @@ fn row(studio: &Entity<Studio>, suite: &Suite, i: usize, cx: &App) -> Option<Any
         .id(i)
         .h(px(ROW))
         .w_full()
-        .items_start()
-        .gap_2()
-        .px_3()
-        .pt(px(5.))
+        .items_center()
+        .gap_3()
+        .pl(px(10.))
+        .pr_3()
         .border_l_2()
         .border_color(if on {
             theme::accent()
@@ -507,14 +618,8 @@ fn row(studio: &Entity<Studio>, suite: &Suite, i: usize, cx: &App) -> Option<Any
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(file_name(&line.file).text_size(px(13.)))
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(theme::soft())
-                        .child(line.text.clone()),
-                ),
+                .child(div().truncate().text_size(px(13.)).child(line.text.clone()))
+                .child(called(s, line).text_size(px(11.)).text_color(theme::dim())),
         )
         .child(
             div()

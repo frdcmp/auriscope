@@ -200,7 +200,10 @@ impl Shell {
                 let cur = studio.read(cx).mark;
                 if let Some(cur) = cur.filter(|c| *c != this.listed) {
                     this.listed = cur;
-                    this.list.scroll_to_item(cur, ScrollStrategy::Center);
+                    let lines = studio.read(cx).lines();
+                    if let Some(at) = lines.iter().position(|l| *l == cur) {
+                        this.list.scroll_to_item(at, ScrollStrategy::Center);
+                    }
                 }
                 this.retitle(window, cx);
                 floating::follow(cx);

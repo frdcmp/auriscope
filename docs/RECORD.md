@@ -52,9 +52,7 @@ opens that project.
   left by itself, so the lines of two characters are at the same time: solo one to hear it alone;
 - a reference goes with its line. It is copied into the project, once however many lines have
   it. It is seen under the clips of the track, where the line is,
-  and pressing its name, or **Shift+R**, plays it (`ctl play_clip Reference/ORC/Fight_1`). It is muted at first: the
-  **M** beside it (`ctl hear_references on [TRACK]`) lets it be heard with the rest, and then
-  it is in the mix that is exported too. The track's effects and volume don't touch it. The
+  and pressing its name, or **Shift+R**, plays it (`ctl play_clip Reference/ORC/Fight_1`). It is never in the mix. The
   ear by the track's name folds it away (`ctl show_references off`).
 
 **The name of a marker is its own on its track**: *IT* and *FR* can both have a `Halt.wav`. A
@@ -132,7 +130,6 @@ volume_db = 0.0
 name = "Orc"
 colour = "#62d08c"
 stereo = false                  # one channel; true: two
-hear_references = false         # with the rest
 volume_db = -1.5                # -60 to 12
 pan = 0.0                       # -1 left, 1 right
 mute = false
@@ -227,7 +224,9 @@ what is under it goes along (`ctl move_marker TRACK`).
 
 **Script**, at the top, opens the script's window (`ctl script_panel on`): the chosen line in large letters with how to
 say it, its reference to listen to, the button that records it, the line before and the one
-after, its takes, and the list of all the lines, with a green dot where something is recorded.
+after, its takes, and the list of all the lines, with a green dot where something is recorded. Press a
+name over the list to have only the lines of that track (`ctl script_of TRACK`, `ctl script_of all`): the
+count, the line before and the one after go by them too.
 
 **R** records, and **R** again stops: where the chosen marker is, on its track; with none, at the
 playhead on the chosen track, and it gets a marker of its own. What comes is put on the

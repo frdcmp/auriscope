@@ -1317,7 +1317,6 @@ impl Shell {
         let s = self.studio.read(cx);
         let only = s.project().is_none_or(|p| p.tracks.len() < 2);
         let has = s.references.iter().any(|r| r.1.lane == i);
-        let (from, tall) = track::parts(s, i, high).refers;
         let track = Some(t.name.clone());
         let two = Command::TrackStereo {
             on: !t.stereo,
@@ -1395,36 +1394,6 @@ impl Shell {
                                 .text_size(px(11.))
                                 .text_color(theme::dim())
                                 .child(format!("{:+.1}", t.volume_db).replace('-', "−")),
-                        ),
-                )
-            })
-            .when(tall > 0.0, |v| {
-                let on = t.hear_references;
-                let hear = Command::HearReferences {
-                    on: !on,
-                    track: track.clone(),
-                };
-                v.child(
-                    h_flex()
-                        .absolute()
-                        .left_3()
-                        .right_2()
-                        .top(px(from))
-                        .h(px(tall))
-                        .gap_1()
-                        .child(switch(
-                            &self.suite,
-                            ("hear-references", i),
-                            "M",
-                            !on,
-                            theme::warn(),
-                            hear,
-                        ))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme::dim())
-                                .child(text::REFERENCE),
                         ),
                 )
             })

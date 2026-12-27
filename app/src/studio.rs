@@ -246,6 +246,8 @@ pub struct Studio {
     pub looping: bool,
     pub snap: bool,
     pub script_open: bool,
+    /// The track whose lines alone are in the script's window.
+    script_of: Option<String>,
     pub export_open: bool,
     /// Lines that were read and wait for a yes.
     pub incoming: Option<Incoming>,
@@ -444,6 +446,7 @@ impl Studio {
             looping: false,
             snap: true,
             script_open: false,
+            script_of: None,
             export_open: false,
             incoming: None,
             history_open: false,
@@ -741,7 +744,7 @@ impl Studio {
     fn start_with(&mut self, cx: &mut Context<Self>) {
         let Some(s) = &self.session else { return };
         self.prefs.opened(&s.file);
-        self.script_open = false;
+        (self.script_open, self.script_of) = (false, None);
         let markers = 0..s.project.markers.len();
         let first = markers.clone().find(|i| s.project.clip_of(*i).is_none());
         let first = first.or(markers.clone().next());
@@ -1152,6 +1155,23 @@ impl Studio {
     }
 
     /// Chooses a marker, and its recording, without moving anything.
+    /// Whose lines alone the script's window has.
+    pub fn whose_lines(&self) -> Option<&str> {
+        let of = self.script_of.as_deref().filter(|_| self.script_open)?;
+        self.project()?.track(of).map(|_| of)
+    }
+
+    /// The lines one goes through: all, or those of the one that was asked for.
+    pub fn lines(&self) -> Vec<usize> {
+        let markers = self.project().map_or(&[][..], |p| &p.markers);
+        let of = self.whose_lines();
+        let here = |t: &str| of.is_none_or(|o| o.eq_ignore_ascii_case(t));
+        let all = markers.iter().enumerate();
+        all.filter(|(_, m)| here(&m.track))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     pub fn choose_marker(&mut self, marker: usize) {
         let Some(project) = self.project() else {
             return;
@@ -1816,9 +1836,9 @@ impl Studio {
         self.stir = false;
         let Some(s) = &self.session else { return };
         let dry = self.dry;
-        // One of the references by itself, or all of them with the rest.
+        // One of the references, by itself.
         let own = s.project.clips.len();
-        let refers = s.project.hears_references() || self.alone.is_some_and(|a| a >= own);
+        let refers = self.alone.is_some_and(|a| a >= own);
         let mut project = match refers {
             true => s.project.with_references(),
             false => s.project.clone(),
@@ -1925,8 +1945,7 @@ impl Studio {
         alone: Option<usize>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let refers = alone.is_some() || self.project().is_some_and(Project::hears_references);
-        if self.clips.is_empty() && !(refers && !self.references.is_empty()) {
+        if self.clips.is_empty() && (alone.is_none() || self.references.is_empty()) {
             return Err(text::NO_RECORDING.into());
         }
         self.stop();
@@ -1954,7 +1973,7 @@ impl Studio {
         }
         let rate = self.session.as_ref().map_or(RATE, rate);
         let frame = |t: f64| (t * rate).max(0.0) as u64;
-        let end = self.heard_end();
+        let end = self.project().map_or(0.0, Project::end);
         let around = (p.back, p.until.unwrap_or(end));
         let looped = self.looping && around.1 > around.0;
         if let Some(e) = &self.engine {
@@ -1974,7 +1993,7 @@ impl Studio {
 
     /// The selection, or everything from the playhead on.
     fn play_on(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        let end = self.heard_end();
+        let end = self.project().map_or(0.0, Project::end);
         let (from, until) = match self.selection {
             Some((a, b)) => (a, Some(b)),
             None if self.head < end - 0.01 => (self.head, None),
@@ -2183,14 +2202,6 @@ impl Studio {
     }
 
     // ---- how tall the tracks are -------------------------------------------------------
-
-    /// Where the project ends, with all that is heard of it.
-    fn heard_end(&self) -> f64 {
-        let own = self.project().map_or(0.0, Project::end);
-        let Some(p) = self.project() else { return 0.0 };
-        let heard = self.references.iter().filter(|r| p.hears_reference(r.0));
-        heard.map(|r| r.1.end()).fold(own, f64::max)
-    }
 
     /// Another track is chosen: it is the one whose effects are seen.
     pub fn off_master(&mut self) {
@@ -2420,10 +2431,6 @@ impl Studio {
                 self.not_master(track.as_deref())?;
                 self.on_track("stereo", track.as_deref(), |t| t.stereo = on)?;
             }
-            HearReferences { on, track } => {
-                self.not_master(track.as_deref())?;
-                self.on_track("hear", track.as_deref(), |t| t.hear_references = on)?;
-            }
             ShowReferences { on, track } => {
                 let of = self.lane(track.as_deref())?;
                 // As with the height: Undo leaves it as it is.
@@ -2545,12 +2552,21 @@ impl Studio {
                 self.go_clip(clip);
             }
             self::Command::Marker { which } => {
+                let lines = self.lines();
                 let project = self.project().ok_or(text::NOTHING_OPEN)?;
                 let last = project.markers.len().checked_sub(1);
                 let last = last.ok_or(text::NO_MARKER)?;
                 let marker = match which.as_str() {
-                    "next" => self.mark.map_or(0, |m| (m + 1).min(last)),
-                    "previous" => self.mark.map_or(0, |m| m.saturating_sub(1)),
+                    "next" => {
+                        let after = |i: &&usize| self.mark.is_none_or(|m| **i > m);
+                        let next = lines.iter().find(after).or(lines.last());
+                        *next.ok_or(text::NO_MARKER)?
+                    }
+                    "previous" => {
+                        let before = |i: &&usize| self.mark.is_some_and(|m| **i < m);
+                        let next = lines.iter().rev().find(before).or(lines.first());
+                        *next.ok_or(text::NO_MARKER)?
+                    }
                     // Of the chosen track, before those of the others.
                     name => project
                         .marker_on(&project.tracks[self.track].name, name)
@@ -2637,6 +2653,27 @@ impl Studio {
                 s.project.ripple = on;
                 Ok(())
             })?,
+            ScriptOf { track } => {
+                let project = self.project().ok_or(text::NOTHING_OPEN)?;
+                let of = match track {
+                    Some(name) => {
+                        let i = project.track(&name).ok_or(text::NO_TRACK)?;
+                        Some(project.tracks[i].name.clone())
+                    }
+                    None => None,
+                };
+                self.script_of = of;
+                // What is said next is one of them: the first that waits.
+                let lines = self.lines();
+                if self.mark.is_none_or(|m| !lines.contains(&m)) {
+                    let project = self.project().ok_or(text::NOTHING_OPEN)?;
+                    let waits = |i: &&usize| project.clip_of(**i).is_none();
+                    let first = lines.iter().find(waits).or(lines.first()).copied();
+                    if let Some(first) = first {
+                        self.go(first);
+                    }
+                }
+            }
             ScriptPanel { on } => {
                 self.script_open = on;
                 self.raise = on.then_some(Beside::Script);
@@ -2830,6 +2867,7 @@ impl Studio {
             track: self.track_now().map_or(String::new(), |t| t.name.clone()),
             rack: self.rack.clone(),
             script_window: self.script_open,
+            script_of: self.whose_lines().map(str::to_owned),
             effect_windows: self
                 .floating()
                 .map(|f| Shown {

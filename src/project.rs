@@ -188,10 +188,7 @@ pub struct Track {
     /// How tall it is on the screen, in pixels, when somebody has said so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f32>,
-    /// What its lines are to sound like is heard with the rest.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub hear_references: bool,
-    /// And is not seen under its clips.
+    /// What its lines are to sound like is not seen under its clips.
     #[serde(default, skip_serializing_if = "is_false")]
     pub references_folded: bool,
     #[serde(default, rename = "effect", skip_serializing_if = "Vec::is_empty")]
@@ -210,7 +207,6 @@ impl Track {
             solo: false,
             effects_on: true,
             height: None,
-            hear_references: false,
             references_folded: false,
             effects: Vec::new(),
         }
@@ -1259,47 +1255,20 @@ impl Project {
     }
 
     /// The project with the references as clips after its own, on a track with
-    /// no name: as they are, whatever is done to the tracks they are under.
+    /// no name, and mute: one is heard only by itself.
     pub fn with_references(&self) -> Self {
         let mut all = self.clone();
-        // No track of the person's is called nothing: once is enough.
-        if self.tracks.iter().any(|t| t.name.is_empty()) {
-            return all;
-        }
         all.tracks.push(Track {
             stereo: true,
-            // Which of them are heard is said of each.
             solo: self.tracks.iter().any(|t| t.solo),
             ..Track::new("", "")
         });
-        let clips = self.references_as_clips().into_iter().map(|(m, c)| Clip {
-            mute: !self.hears_reference(m),
-            ..c
-        });
+        let clips = self
+            .references_as_clips()
+            .into_iter()
+            .map(|(_, c)| Clip { mute: true, ..c });
         all.clips.extend(clips);
         all
-    }
-
-    /// Whether what a marker is to sound like is heard with the rest.
-    pub fn hears_reference(&self, marker: usize) -> bool {
-        let alone = self.tracks.iter().any(|t| t.solo);
-        let Some(m) = self.markers.get(marker) else {
-            return false;
-        };
-        let track = self.track(&m.track).map(|t| &self.tracks[t]);
-        m.reference.is_some() && track.is_some_and(|t| t.hear_references && (t.solo || !alone))
-    }
-
-    pub fn hears_references(&self) -> bool {
-        (0..self.markers.len()).any(|m| self.hears_reference(m))
-    }
-
-    /// All that is heard of it when it plays, and that is mixed.
-    pub fn sounding(&self) -> Self {
-        match self.hears_references() {
-            true => self.with_references(),
-            false => self.clone(),
-        }
     }
 
     /// What there is to load, from the project's folder.
@@ -2044,17 +2013,7 @@ track = 'Orc'
         let heard = s.project.with_references();
         assert_eq!((heard.clips.len(), heard.tracks.len()), (1, 4));
         assert!((heard.end() - 2.0).abs() < 0.01 && s.project.end() == 0.0);
-        // Not in the mix until its track is.
-        assert_eq!(s.project.sounding(), s.project);
-        s.project.tracks[0].hear_references = true;
-        assert_eq!(s.project.sounding().sounding().clips.len(), 1);
-        assert!(!s.project.sounding().clips[0].mute);
-        s.project.tracks[1].solo = true;
-        assert_eq!(s.project.sounding(), s.project);
-        (
-            s.project.tracks[1].solo,
-            s.project.tracks[0].hear_references,
-        ) = (false, false);
+        assert!(heard.clips[0].mute);
         assert_eq!(s.project.markers[1].file, "ELF/b.mp3");
         // As long as the reference, that is where the line will be.
         let a = &s.project.markers[0];

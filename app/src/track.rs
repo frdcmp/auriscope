@@ -236,11 +236,10 @@ struct Flag {
     current: bool,
     /// Nothing is recorded for it yet.
     empty: bool,
-    /// What it is to sound like, and whether that is heard with the rest.
+    /// What it is to sound like, and whether that is what plays.
     reference: Vec<Drawn>,
     /// The file it is.
     refers_to: String,
-    heard: bool,
     /// It is being played by itself.
     plays: bool,
 }
@@ -528,7 +527,6 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
             empty,
             reference: reference(),
             refers_to: refers_to(m),
-            heard: project.hears_reference(i),
             plays: refers.is_some_and(|r| s.plays_alone(r.1.of)),
             from,
             to,
@@ -729,9 +727,9 @@ fn flag(f: &Flag, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx:
     }
 }
 
-/// What a line is to sound like, fainter when it is not heard with the rest.
+/// What a line is to sound like, faint until it plays.
 fn reference(f: &Flag, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
-    let much = if f.heard || f.plays { 1.0 } else { 0.45 };
+    let much = if f.plays { 1.0 } else { 0.45 };
     // The one that is played is in the colour of its track.
     let (behind, wave, title) = match f.plays {
         true => (0.30, f.colour, theme::ink()),
