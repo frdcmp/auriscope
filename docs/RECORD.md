@@ -52,7 +52,7 @@ opens that project.
   left by itself, so the lines of two characters are at the same time: solo one to hear it alone;
 - a reference goes with its line. It is copied into the project, once however many lines have
   it. It is seen under the clips of the track, where the line is,
-  and **Shift+R** plays it (`ctl play_clip Reference/ORC/Fight_1`). It is muted at first: the
+  and pressing it twice, or **Shift+R**, plays it (`ctl play_clip Reference/ORC/Fight_1`). It is muted at first: the
   **M** beside it (`ctl hear_references on [TRACK]`) lets it be heard with the rest, and then
   it is in the mix that is exported too. The track's effects and volume don't touch it. The
   ear by the track's name folds it away (`ctl show_references off`).
@@ -247,7 +247,7 @@ other tracks are heard meanwhile, and what is recorded lands where it was said.
 | :--- | :--- |
 | **R** or **\*** | record, and stop (Space stops too) |
 | **Space**, **0** | play from the playhead, or the selection, and stop; stop. **Shift+Space**: the clip, by itself |
-| **Shift+R** | the reference of the line |
+| **Shift+R** | the reference of the line; or press it twice |
 | **O**, **/** | the clip without effects; over and over |
 | **↑ ↓** or **Shift+B**, **Shift+N** | the marker before, after. **B**, **N**: the clip |
 | **Home** or **,**, **End**, **L** | the start, the end, the start of the selection or clip |

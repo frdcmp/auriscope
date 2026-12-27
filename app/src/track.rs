@@ -195,6 +195,18 @@ pub fn flag_at(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<(usiz
     hits.max_by_key(|(i, _)| (Some(*i) == s.mark, *i))
 }
 
+/// The marker whose reference is under the pointer.
+pub fn reference_at(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<usize> {
+    let lane = lane_at(s, b, at.y)?;
+    let (from, tall) = parts(s, lane, lanes(s, flat(b).3).high(lane)).refers;
+    let down = f32::from(at.y - b.origin.y) - lane_top(s, b, lane);
+    let t = time_at(s.view, b, at.x);
+    let on = |c: &Clip| c.lane == lane && t >= c.start() && t <= c.end();
+    let mut all = s.references.iter().rev();
+    all.find(|r| (from..from + tall).contains(&down) && on(&r.1))
+        .map(|r| r.0)
+}
+
 /// A marker on its strip.
 struct Flag {
     from: f32,

@@ -23,7 +23,9 @@ use crate::rack::Knob;
 use crate::side::{add_menu, choice, heading, preset_menu, slid};
 use crate::studio::{Clip, Grip, Phase, RATE, Studio, pulled};
 use crate::suite::Suite;
-use crate::track::{self, Edge, Hold, RULER, flag_at, hold, lane_at, lanes, secs, time_at};
+use crate::track::{
+    self, Edge, Hold, RULER, flag_at, hold, lane_at, lanes, reference_at, secs, time_at,
+};
 use crate::window::{CLICK, Held, Shell};
 use crate::{keys, text, theme, views};
 
@@ -302,6 +304,14 @@ impl Shell {
                 at: e.position,
                 moved: false,
             });
+            return;
+        }
+        if e.click_count == 2
+            && let Some(of) = reference_at(s, b, e.position)
+        {
+            let which = s.project().and_then(|p| p.reference(of));
+            self.studio.update(cx, |s, _| s.choose_marker(of));
+            self.run(Command::PlayClip { which }, cx);
             return;
         }
         // On the times: the playhead.
