@@ -264,6 +264,9 @@ one that had it. What you changed, and only that, is in `keys.json`, in `~/.conf
 (on Windows `%APPDATA%\auriscope`): a new version keeps it. `ctl key split s alt-x` does the
 same, and `ctl state` has the `keys` of all of them.
 
+The playhead is moved by a click, or pulled by its handle on the times. It goes a little before
+0:00 too: played from there, the first sound comes after that silence (a recording starts at 0:00).
+
 On stop the playhead goes back to where it started. To record or listen one piece after the
 other, press the arrow beside the loop (`ctl stop_returns off`): then it stays where it
 stopped, after a recording too.

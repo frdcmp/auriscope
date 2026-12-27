@@ -66,6 +66,8 @@ const NAMES: f32 = 168.0;
 
 /// What is being pulled about on the timeline.
 pub enum Pull {
+    /// The playhead, by the times.
+    Head,
     /// The lower edge of a track, by its number: how tall it was, and where the
     /// pointer took it. `all`: the others are made as tall.
     Height {
@@ -328,6 +330,7 @@ impl Shell {
                 s.seek(t);
                 cx.notify();
             });
+            self.pull = Some(Pull::Head);
             return;
         };
         let held = hold(s, b, e.position).map(|(i, h)| (s.clips[i].clone(), h));
@@ -495,6 +498,13 @@ impl Shell {
                         cx.notify();
                     });
                 }
+            }
+            Some(Pull::Head) => {
+                let t = time_at(self.studio.read(cx).view, b, e.position.x);
+                self.studio.update(cx, |s, cx| {
+                    s.seek(t);
+                    cx.notify();
+                });
             }
             Some(Pull::Pan(last)) => {
                 let by = *last - e.position.x;
@@ -1743,10 +1753,14 @@ impl Shell {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(118.))
+                        .w(px(132.))
                         .font_family(theme::MONO)
                         .text_size(px(22.))
-                        .child(views::clock(clock)),
+                        .child(format!(
+                            "{}{}",
+                            if clock < 0.0 { "−" } else { "" },
+                            views::clock(clock.abs())
+                        )),
                 )
                 .child(
                     div()

@@ -156,6 +156,8 @@ struct Playing {
     /// Where the playhead goes back to, and where to stop.
     back: f64,
     until: Option<f64>,
+    /// Since when it goes through the time before the start, where nothing sounds.
+    before: Option<Instant>,
 }
 
 struct Exporting {
@@ -1086,7 +1088,7 @@ impl Studio {
             true => self.fit(),
             false => self.along(0.0),
         }
-        self.head = self.head.clamp(0.0, self.total);
+        self.head = self.head.min(self.total);
         let pieces = self.clip().map_or(0, |c| c.edit.pieces.len());
         self.piece = self.piece.min(pieces.saturating_sub(1));
     }
@@ -1215,17 +1217,23 @@ impl Studio {
     }
 
     /// The playhead; what is playing goes on from there. The track stays.
+    /// Before the start it goes as far as one sees.
     pub fn seek(&mut self, t: f64) {
-        let t = t.clamp(0.0, self.total);
+        let t = t.clamp((self.view.start / RATE).min(0.0), self.total);
         self.head = t;
         self.choose_here();
         if let (Some(p), Some(e)) = (&mut self.playing, &self.engine) {
             *p = Playing {
                 back: t,
                 until: None,
+                before: (t < 0.0).then(Instant::now),
             };
             e.shared.set_loop(None);
             e.seek((t * self.session.as_ref().map_or(RATE, rate)) as u64);
+            match t < 0.0 {
+                true => e.pause(),
+                false => e.play(),
+            }
         }
     }
 
@@ -1294,7 +1302,7 @@ impl Studio {
         if self.is_playing() {
             self.stop();
         }
-        let at = self.head;
+        let at = self.head.max(0.0);
         let new = self.change("", |s| Ok(s.project.paste(copied, &track, at)))?;
         self.selection = None;
         self.choose(new, 0);
@@ -1371,7 +1379,7 @@ impl Studio {
         let there = match (self.selection, clip) {
             (Some(range), _) => range,
             (None, Some(c)) => (c.start(), c.end()),
-            (None, None) => (self.head, self.head + 3.0),
+            (None, None) => (self.head.max(0.0), self.head.max(0.0) + 3.0),
         };
         let lane = clip.map_or(self.track, |c| c.lane);
         let track = project.tracks[lane].name.clone();
@@ -1586,7 +1594,7 @@ impl Studio {
             }
         }
         // At the playhead; over another clip of the track, after it.
-        let mut at = self.head;
+        let mut at = self.head.max(0.0);
         while let Some(c) = self.under(at, self.track) {
             at = c.end() + GAP;
         }
@@ -1924,7 +1932,11 @@ impl Studio {
         self.stop();
         (self.dry, self.alone) = (dry, alone);
         self.refresh(cx);
-        self.wanted = Some(Playing { back: from, until });
+        self.wanted = Some(Playing {
+            back: from,
+            until,
+            before: None,
+        });
         self.start_wanted();
         Ok(())
     }
@@ -1933,7 +1945,9 @@ impl Studio {
         if !self.making.is_empty() || !self.idle() {
             return;
         }
-        let Some(p) = self.wanted.take() else { return };
+        let Some(mut p) = self.wanted.take() else {
+            return;
+        };
         if let Err(e) = self.ready_engine() {
             self.error = Some(said(e));
             return;
@@ -1947,7 +1961,11 @@ impl Studio {
             let range = looped.then(|| (frame(around.0), frame(around.1)));
             e.shared.set_loop(range);
             e.seek(frame(p.back));
-            e.play();
+            if p.back < 0.0 {
+                p.before = Some(Instant::now());
+            } else {
+                e.play();
+            }
         }
         self.head = p.back;
         self.levels.clear();
@@ -2017,7 +2035,16 @@ impl Studio {
         for (i, l) in self.levels.iter_mut().enumerate() {
             l.raise(heard.get(i).copied().unwrap_or_default());
         }
-        let Some(p) = &self.playing else { return };
+        let Some(p) = &mut self.playing else { return };
+        if let Some(since) = p.before {
+            let t = p.back + since.elapsed().as_secs_f64();
+            if t < 0.0 {
+                self.head = t;
+                return;
+            }
+            p.before = None;
+            e.play();
+        }
         let t = e.playhead() as f64 / rate(s);
         let over = p.until.is_some_and(|b| t >= b) && !self.looping;
         if !e.is_playing() || over {
@@ -3102,6 +3129,7 @@ mod tests {
             s.playing = Some(Playing {
                 back: 1.0,
                 until: None,
+                before: None,
             });
             s.head = 3.0;
             s.stop();

@@ -157,9 +157,16 @@ pub fn times(
         if ruler {
             let tall = if strong { 8.0 } else { 4.0 };
             window.paint_quad(fill(rect(at, y + h - tall, 1.0, tall), theme::dim()));
-            if strong && i >= 0 && at < x + w - 50.0 {
+            if strong && at < x + w - 50.0 {
                 let at = (at + 5.0, y + h / 2.0 - 1.0);
-                label(step_label(t, step), at, theme::dim(), window, cx);
+                let minus = if i < 0 { "−" } else { "" };
+                label(
+                    format!("{minus}{}", step_label(t.abs(), step)),
+                    at,
+                    theme::dim(),
+                    window,
+                    cx,
+                );
             }
         } else {
             window.paint_quad(fill(rect(at, y, 1.0, h), theme::grid(strong)));

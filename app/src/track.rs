@@ -683,6 +683,17 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
             if (x..=x + w).contains(&scene.head) {
                 let line = rect(scene.head - 0.75, y, 1.5, h);
                 window.paint_quad(fill(line, theme::red()));
+                // What it is taken by, on the times.
+                let (at, low) = (scene.head, y + RULER);
+                let mut cap = PathBuilder::fill();
+                cap.move_to(point(px(at - 6.0), px(low - 13.0)));
+                for (x, y) in [(6.0, -13.0), (6.0, -6.0), (0.0, 0.0), (-6.0, -6.0)] {
+                    cap.line_to(point(px(at + x), px(low + y)));
+                }
+                cap.close();
+                if let Ok(cap) = cap.build() {
+                    window.paint_path(cap, theme::red());
+                }
             }
         },
     )

@@ -651,7 +651,7 @@ impl Shell {
                 let t = crate::stage::near_stop(s, b, track::time_at(s.view, b, at.x));
                 (track::lane_at(s, b, at.y).unwrap_or(s.track), t.max(0.0))
             }
-            false => (s.track, s.head),
+            false => (s.track, s.head.max(0.0)),
         }
     }
 
