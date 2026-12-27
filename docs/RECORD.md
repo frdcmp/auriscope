@@ -238,7 +238,7 @@ its tracks go to its own output instead. Effects that need a whole sound can't b
 On top of each track are its markers, with the name and the text. What is not recorded yet has
 a dashed block under it: press it, and **R** records it. Drag a marker to another track and
 what is under it goes along (`ctl move_marker TRACK`). Markers over the same seconds are
-one above the other, and dashed lines go from the higher ones down to the clips.
+one above the other, the chosen one next to the clips, and dashed lines go from the higher ones down to the clips.
 
 **Script**, at the top, opens the script's window (`ctl script_panel on`): the chosen line in large letters with how to
 say it, its reference to listen to, the button that records it, the line before and the one

@@ -493,7 +493,7 @@ impl Shell {
         // Of this pull, and of no other.
         self.pulls += 1;
         let key = format!("pull {}", self.pulls);
-        if let Some((of, edge)) = flag_at(s, b, e.position) {
+        if let Some((of, edge)) = flag_at(s, b, e.position, e.click_count > 1) {
             let Some(was) = s.project().map(|p| p.markers[of].clone()) else {
                 return;
             };
@@ -936,7 +936,9 @@ impl Shell {
                 .and_then(|at| hold(s, self.track.get(), at))
                 .map(|h| h.1),
         };
-        let flag = self.hover.and_then(|at| flag_at(s, self.track.get(), at));
+        let flag = self
+            .hover
+            .and_then(|at| flag_at(s, self.track.get(), at, false));
         match flag {
             Some((_, Edge::Body(_))) => return CursorStyle::OpenHand,
             Some(_) => return CursorStyle::ResizeLeftRight,

@@ -81,7 +81,7 @@ pub fn parts(s: &Studio, lanes: &Lanes, lane: usize) -> Parts {
 }
 
 /// Markers over the same seconds of a track are one above the other: the first row
-/// is next to the clips.
+/// is next to the clips, and the chosen one is always on it.
 #[derive(Default)]
 struct Rows {
     /// Of each marker.
@@ -91,7 +91,7 @@ struct Rows {
 }
 
 impl Rows {
-    fn new(p: &Project) -> Self {
+    fn new(p: &Project, chosen: Option<usize>) -> Self {
         let mut all: Vec<_> = p.markers.iter().enumerate().collect();
         all.sort_by(|a, b| a.1.start.total_cmp(&b.1.start));
         let mut of = vec![0; all.len()];
@@ -110,7 +110,41 @@ impl Rows {
             }
         }
         let many = ends.iter().map(Vec::len).collect();
-        Self { of, many }
+        let mut rows = Self { of, many };
+        if let Some(chosen) = chosen.filter(|c| *c < p.markers.len()) {
+            rows.lower(p, chosen);
+        }
+        rows
+    }
+
+    /// To the first row: it changes places with those that are there, and they
+    /// with those they would be over. There are as many rows as before.
+    fn lower(&mut self, p: &Project, chosen: usize) {
+        let row = self.of[chosen];
+        if row == 0 {
+            return;
+        }
+        let lane = p.track(&p.markers[chosen].track);
+        let over = |a: usize, b: usize| {
+            let (a, b) = (&p.markers[a], &p.markers[b]);
+            a.start + TOUCH < b.end && b.start + TOUCH < a.end
+        };
+        let of = &self.of;
+        let both = |i: &usize| of[*i] == 0 || of[*i] == row;
+        let mut left: Vec<usize> = (0..of.len())
+            .filter(|i| *i != chosen && both(i) && p.track(&p.markers[*i].track) == lane)
+            .collect();
+        let mut turned = vec![chosen];
+        let mut next = 0;
+        while let Some(&now) = turned.get(next) {
+            next += 1;
+            let (met, rest) = left.into_iter().partition(|i| over(now, *i));
+            left = rest;
+            turned.extend::<Vec<usize>>(met);
+        }
+        for i in turned {
+            self.of[i] = row - self.of[i];
+        }
     }
 }
 
@@ -143,8 +177,14 @@ impl Lanes {
     /// them did: one that is pulled does not move the others' edges but down.
     /// Those that have `more` in them take what they need, and each row of markers
     /// after the first makes its lane taller.
-    pub fn new(p: &Project, more: impl Fn(usize) -> bool, room: f32) -> Self {
-        let (tracks, rows) = (&p.tracks, Rows::new(p));
+    /// `chosen`: of the markers.
+    pub fn new(
+        p: &Project,
+        chosen: Option<usize>,
+        more: impl Fn(usize) -> bool,
+        room: f32,
+    ) -> Self {
+        let (tracks, rows) = (&p.tracks, Rows::new(p, chosen));
         let further = |i: usize| rows.many[i].saturating_sub(1) as f32 * FLAGS;
         let room = room.max(1.0);
         let groups = tracks.iter().filter(|t| t.group).count();
@@ -196,7 +236,7 @@ impl Lanes {
 
 pub fn lanes(s: &Studio, space: f32) -> Lanes {
     match s.project() {
-        Some(p) => Lanes::new(p, |i| refers(s, i), space - RULER),
+        Some(p) => Lanes::new(p, s.mark, |i| refers(s, i), space - RULER),
         None => Lanes {
             edges: vec![0.0],
             room: 1.0,
@@ -232,8 +272,14 @@ pub enum Edge {
     Body(f64),
 }
 
-/// The marker under the pointer, on the strip of its track.
-pub fn flag_at(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<(usize, Edge)> {
+/// The marker under the pointer, on the strip of its track. `again`: at the second
+/// press the first has chosen it, and it may have gone to another row.
+pub fn flag_at(
+    s: &Studio,
+    b: Bounds<Pixels>,
+    at: Point<Pixels>,
+    again: bool,
+) -> Option<(usize, Edge)> {
     let lane = lane_at(s, b, at.y)?;
     let (x, _, w, h) = flat(b);
     let lanes = lanes(s, h);
@@ -243,7 +289,10 @@ pub fn flag_at(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<(usiz
     let project = s.project()?;
     let place = |t: f64| frame_x(s.view, x, w - GUTTER, t * RATE);
     let on = |(i, m): (usize, &auriscope::project::Marker)| {
-        let (from, tall) = flag_row(&lanes, parts, i);
+        let (from, tall) = match again && s.mark == Some(i) {
+            true => parts.flags,
+            false => flag_row(&lanes, parts, i),
+        };
         let on = (from..from + tall).contains(&down);
         if !on || project.track(&m.track) != Some(lane) {
             return None;
@@ -1020,10 +1069,10 @@ mod tests {
         for name in ["a", "b", "c"] {
             p.add_track(name).unwrap();
         }
-        let usual = Lanes::new(&p, |_| false, 450.0);
+        let usual = Lanes::new(&p, None, |_| false, 450.0);
         assert_eq!((usual.len(), usual.high(1), usual.over()), (3, 150.0, 0.0));
         p.tracks[1].height = Some(400.0);
-        let l = Lanes::new(&p, |_| false, 450.0);
+        let l = Lanes::new(&p, None, |_| false, 450.0);
         // The one above stays, the one under goes down.
         assert_eq!([l.top(0), l.top(1), l.top(2)], [0.0, 150.0, 550.0]);
         assert_eq!([l.high(0), l.high(1), l.high(2)], [150.0, 400.0, 150.0]);
@@ -1034,7 +1083,7 @@ mod tests {
         // A group is low, and the others share the rest.
         p.tracks[1].height = None;
         p.add_group("g").unwrap();
-        let l = Lanes::new(&p, |_| false, 450.0 + GROUP);
+        let l = Lanes::new(&p, None, |_| false, 450.0 + GROUP);
         assert_eq!([l.high(0), l.high(3), l.over()], [150.0, GROUP, 0.0]);
     }
 
@@ -1054,7 +1103,7 @@ mod tests {
         for (track, from, to) in all {
             p.add_marker("m", track, (from, to)).unwrap();
         }
-        let l = Lanes::new(&p, |_| false, 300.0);
+        let l = Lanes::new(&p, None, |_| false, 300.0);
         assert_eq!(
             (&l.rows.of[..], &l.rows.many[..]),
             (&[0, 1, 0, 0][..], &[2, 1][..])
@@ -1063,6 +1112,14 @@ mod tests {
         let parts = Parts::new(l.high(0), 2, false);
         assert_eq!(flag_row(&l, parts, 0), (FLAGS, FLAGS));
         assert_eq!(flag_row(&l, parts, 1), (0.0, FLAGS));
+        // The chosen one changes places with those under it, and with theirs.
+        let l = Lanes::new(&p, Some(1), |_| false, 300.0);
+        assert_eq!(
+            (&l.rows.of[..], &l.rows.many[..]),
+            (&[1, 0, 0, 1][..], &[2, 1][..])
+        );
+        let l = Lanes::new(&p, Some(3), |_| false, 300.0);
+        assert_eq!(l.rows.of, [0, 1, 0, 0]);
         // In a low lane the clips keep their room.
         let low = Parts::new(70.0, 3, false);
         assert_eq!((low.flags.1, low.row), (30.0, 10.0));
