@@ -746,11 +746,13 @@ dependencies = [
  "gpui-kit",
  "image",
  "log",
+ "raw-window-handle",
  "semver",
  "serde",
  "serde_json",
  "uds_windows",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -27,6 +27,8 @@ semver = { version = "1.0", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.2"
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [features]
 default = ["update-check"]

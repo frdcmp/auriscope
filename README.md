@@ -383,11 +383,11 @@ cargo run --bin auriscope -- path/to/file.flac
 
 Debug builds are usable, because `Cargo.toml` compiles dependencies at `opt-level = 3` while keeping your own code at debug settings. Use `--release` for benchmarking and for anything you intend to ship, and expect a few minutes, since that profile uses fat LTO with one codegen unit.
 
-For an edit-and-look loop, [`dev.sh`](dev.sh) rebuilds and restarts on every save — about 1.5 s for a UI change:
+For an edit-and-look loop, [`dev.sh`](dev.sh) rebuilds on every save and opens the window again where it was — about 1.5 s for a UI change:
 
 ```bash
 ./dev.sh
-./dev.sh path/to/file.wav    # opens this one every time
+./dev.sh path/to/file.wav    # or a project
 ```
 
 Rust has no practical hot reload, so this restarts the process. A failed build leaves the running window alone, so you keep the last version that worked on screen while you fix the error. It uses `inotifywait` when `inotify-tools` is installed and otherwise polls, so it needs nothing installed; `cargo watch -x run` does the same job.

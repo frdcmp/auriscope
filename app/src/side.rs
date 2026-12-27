@@ -17,12 +17,12 @@ use gpui_kit::{
     Styled, div, px,
 };
 
-use crate::control::{Command, OVERLAPS, Panel};
+use crate::control::{Command, OVERLAPS, Panel, Part};
 use crate::model::{Player, Slide, true_peak};
 use crate::prefs::WAVE;
 use crate::rack::{Knob, knobs};
 use crate::suite::Suite;
-use crate::window::{Held, Shell};
+use crate::window::{At, Held, Shell};
 use crate::{text, theme, views};
 
 pub const TABS: [(Panel, &str); 5] = [
@@ -596,20 +596,22 @@ fn view(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
 /// `wide`: beside each other.
 fn equaliser(
     shell: &Shell,
-    number: usize,
+    at: &At,
     effect: &Effect,
     rate: f64,
     wide: bool,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement + use<> {
     let suite = &shell.suite;
+    let number = at.number;
     let bands = &effect.bands;
-    let chosen = match shell.band {
-        (n, band) if n == number => band.clamp(1, bands.len().max(1)),
+    let chosen = match &shell.band {
+        Some((of, band)) if of == at => (*band).clamp(1, bands.len().max(1)),
         _ => 1,
     };
     let lane = views::Lane::default();
     let (down, wheel) = (lane.clone(), lane.clone());
+    let (here, there) = (at.clone(), at.clone());
     let curve = div()
         .id(("curve", number))
         .map(|d| match wide {
@@ -621,20 +623,21 @@ fn equaliser(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                this.eq_down(number, down.clone(), e, cx);
+                this.eq_down(&here, down.clone(), e, cx);
             }),
         )
         .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
-            if this.eq_wheel(number, &wheel, e, cx) {
+            if this.eq_wheel(&there, &wheel, e, cx) {
                 cx.stop_propagation();
             }
         }));
     let each = (1..=bands.len()).map(|n| {
+        let at = at.clone();
         let button = Button::new(SharedString::from(format!("band-{number}-{n}")))
             .small()
             .label(n.to_string())
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.band = (number, n);
+                this.band = Some((at.clone(), n));
                 cx.notify();
             }));
         if n == chosen {
@@ -644,15 +647,16 @@ fn equaliser(
         }
     });
     let each: Vec<_> = each.collect();
+    let here = at.clone();
     let add = Button::new(SharedString::from(format!("band-{number}-add")))
         .small()
         .label("+")
         .tooltip(text::ADD_BAND)
         .on_click(cx.listener(move |this, _, _, cx| {
             let kind = BandKind::Bell;
-            this.run(Command::AddBand { number, kind }, cx);
-            let last = this.effect(number, cx).map_or(1, |e| e.bands.len());
-            this.band = (number, last);
+            this.run(here.command(Command::AddBand { number, kind }), cx);
+            let last = this.effect(&here, cx).map_or(1, |e| e.bands.len());
+            this.band = Some((here.clone(), last));
             cx.notify();
         }));
     let own = format!("{chosen}.");
@@ -663,31 +667,31 @@ fn equaliser(
             if k.key.ends_with(".hz") {
                 k.label = text::FREQUENCY.into();
             }
-            slid(&k, Held::Effect(number, k.key.clone()), cx)
+            slid(&k, Held::Effect(at.clone(), k.key.clone()), cx)
         })
         .collect();
     let kind = bands.get(chosen - 1).map(|b| {
         let menu = {
-            let suite = suite.clone();
+            let (suite, at) = (suite.clone(), at.clone());
             Button::new(SharedString::from(format!("kind-{number}")))
                 .small()
                 .label(b.kind.label())
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {
                     BandKind::ALL.into_iter().fold(menu, |menu, kind| {
-                        let suite = suite.clone();
+                        let (suite, at) = (suite.clone(), at.clone());
                         let item = PopupMenuItem::new(kind.label());
                         menu.item(item.on_click(move |_, _, cx| {
                             let band = chosen;
-                            suite.press(Command::Band { number, band, kind }, cx);
+                            suite.press(at.command(Command::Band { number, band, kind }), cx);
                         }))
                     })
                 })
         };
-        let gone = Command::RemoveBand {
+        let gone = at.command(Command::RemoveBand {
             number,
             band: chosen,
-        };
+        });
         let id = format!("band-{number}-remove");
         h_flex()
             .justify_between()
@@ -726,17 +730,17 @@ fn equaliser(
 /// What there is to turn of an effect.
 pub fn editor(
     shell: &Shell,
-    number: usize,
+    at: &At,
     e: &Effect,
     rate: f64,
     wide: bool,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     if e.kind.key == "eq" {
-        return equaliser(shell, number, e, rate, wide, cx).into_any_element();
+        return equaliser(shell, at, e, rate, wide, cx).into_any_element();
     }
     let each = knobs(e).into_iter().map(|k| {
-        let held = Held::Effect(number, k.key.clone());
+        let held = Held::Effect(at.clone(), k.key.clone());
         div()
             .when(wide, |d| d.w(px(220.)))
             .child(slid(&k, held, cx))
@@ -790,7 +794,15 @@ pub fn add_menu(suite: &Suite, id: &'static str, master: bool) -> AnyElement {
                 let suite = suite.clone();
                 menu.item(PopupMenuItem::new(kind.label).on_click(move |_, _, cx| {
                     let kind = kind.key.to_owned();
-                    suite.press(Command::AddEffect { kind }, cx);
+                    match suite.run(Command::AddEffect { kind }, cx) {
+                        Err(e) => suite.complain(&e, cx),
+                        // By hand it is to be turned at once.
+                        Ok(()) if suite.part(cx) == Part::Studio => {
+                            let last = suite.studio.read(cx).racked().map(|r| r.2.len());
+                            suite.press(Command::ShowEffect { number: last }, cx);
+                        }
+                        Ok(()) => {}
+                    }
                 }))
             })
         })
@@ -816,6 +828,10 @@ fn effects(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
         .enumerate()
         .map(|(i, e)| {
             let number = i + 1;
+            let at = At {
+                whose: None,
+                number,
+            };
             card()
                 .child(
                     h_flex()
@@ -850,7 +866,7 @@ fn effects(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement {
                                 ),
                         ),
                 )
-                .child(editor(shell, number, e, rate, false, cx))
+                .child(editor(shell, &at, e, rate, false, cx))
         })
         .collect();
     v_flex()

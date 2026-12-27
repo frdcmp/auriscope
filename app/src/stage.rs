@@ -1,10 +1,8 @@
 //! The Studio in the window: the effects at the left, the tracks and their
-//! clips under the pointer, the effect that is open under them, the script at
-//! the right, and the deck at the bottom.
+//! clips under the pointer, and the deck at the bottom.
 
 use auriscope::audio::input;
 use auriscope::project::{MASTER, Marker, Rack, Track, VOLUME};
-use auriscope::sheet;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -15,19 +13,19 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, CursorStyle, Entity, Focusable as _, FontWeight,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
     Pixels, Point, Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px, uniform_list,
+    Subscription, Window, div, px,
 };
 
 use crate::control::{Command, Tool};
+use crate::floating::power;
 use crate::rack::Knob;
-use crate::side::{add_menu, choice, editor, heading, preset_menu, slid};
+use crate::side::{add_menu, choice, heading, preset_menu, slid};
 use crate::studio::{Clip, Grip, Phase, RATE, Studio, pulled};
 use crate::suite::Suite;
 use crate::track::{self, Edge, FLAGS, Hold, RULER, flag_at, hold, lane_at, lanes, secs, time_at};
 use crate::window::{CLICK, Held, Shell};
 use crate::{text, theme, views};
 
-const ROW: f32 = 46.0;
 /// How near a snap is felt, in pixels.
 const PULL: f32 = 8.0;
 /// The column of the effects, and that of the tracks' names.
@@ -161,25 +159,13 @@ pub fn start_or_stop(recording: bool) -> Command {
     }
 }
 
-fn lit(b: Button, on: bool) -> Button {
+pub fn lit(b: Button, on: bool) -> Button {
     if on {
         b.bg(theme::accent().opacity(0.16))
             .text_color(theme::accent())
     } else {
         b
     }
-}
-
-fn dot(recorded: bool) -> impl IntoElement {
-    let colour = recorded.then(theme::good);
-    div()
-        .size(px(9.))
-        .mt(px(5.))
-        .flex_none()
-        .rounded_full()
-        .border_1()
-        .border_color(colour.unwrap_or(theme::dim()))
-        .when_some(colour, |d, c| d.bg(c))
 }
 
 impl Shell {
@@ -593,14 +579,6 @@ impl Shell {
                 };
                 rates(now).into_iter().fold(menu, |m, hz| m.item(item(hz)))
             });
-        let script = act(
-            &self.suite,
-            "script",
-            text::SCRIPT,
-            "",
-            Command::ScriptPanel { on: !s.script_open },
-        );
-        let script = lit(script.small(), s.script_open).into_any_element();
         let export = Command::ExportPanel { on: true };
         let export = act(&self.suite, "export", text::EXPORT, "", export)
             .small()
@@ -608,7 +586,6 @@ impl Shell {
             .tooltip(text::EXPORT_HINT);
         std::iter::once(mic.into_any_element())
             .chain([rate.into_any_element()])
-            .chain([script])
             .chain([export.into_any_element()])
             .collect()
     }
@@ -619,47 +596,34 @@ impl Shell {
             return self.welcome(cx).into_any_element();
         }
         let pointer = self.pointer(s);
-        let script = s.script_open;
-        let line = s.line();
+
         h_flex()
             .flex_1()
             .min_w_0()
             .items_stretch()
             .child(self.inspector(cx))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.tools(cx))
-                    .when(line, |v| v.child(self.prompt(cx)))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .items_stretch()
-                            .child(self.names(cx))
-                            .child(
-                                div()
-                                    .id("track")
-                                    .flex_1()
-                                    .min_w_0()
-                                    .cursor(pointer)
-                                    .on_mouse_down(MouseButton::Left, cx.listener(Self::track_down))
-                                    .on_mouse_down(
-                                        MouseButton::Middle,
-                                        cx.listener(Self::track_down),
-                                    )
-                                    .on_scroll(
-                                        cx.listener(|this, e, _, cx| this.track_wheel(e, cx)),
-                                    )
-                                    .relative()
-                                    .child(track::track(&self.studio, self.track.clone()))
-                                    .children(self.naming(cx)),
-                            ),
-                    )
-                    .children(self.opened(cx)),
+                v_flex().flex_1().min_w_0().child(self.tools(cx)).child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .items_stretch()
+                        .child(self.names(cx))
+                        .child(
+                            div()
+                                .id("track")
+                                .flex_1()
+                                .min_w_0()
+                                .cursor(pointer)
+                                .on_mouse_down(MouseButton::Left, cx.listener(Self::track_down))
+                                .on_mouse_down(MouseButton::Middle, cx.listener(Self::track_down))
+                                .on_scroll(cx.listener(|this, e, _, cx| this.track_wheel(e, cx)))
+                                .relative()
+                                .child(track::track(&self.studio, self.track.clone()))
+                                .children(self.naming(cx)),
+                        ),
+                ),
             )
-            .when(script, |h| h.child(self.script(cx)))
             .into_any_element()
     }
 
@@ -704,7 +668,8 @@ impl Shell {
         let own = project.map_or(Vec::new(), |p| {
             p.presets.iter().map(|p| p.name.clone()).collect()
         });
-        let (open, there) = (s.effect, s.racked().is_some());
+        let there = s.racked().is_some();
+        let open: Vec<_> = (1..=effects.len()).map(|n| s.floats(n)).collect();
         let channel: Option<Track> = match rack {
             Rack::Track => s.track_now().cloned(),
             Rack::Master => project.map(|p| p.master.clone()),
@@ -744,7 +709,7 @@ impl Shell {
         let inserts: Vec<_> = effects
             .iter()
             .enumerate()
-            .map(|(i, e)| insert(suite, i + 1, e, open == Some(i + 1), on))
+            .map(|(i, e)| insert(suite, i + 1, e, open[i], on))
             .collect();
         let bars = channel.map(|t| {
             let who = t.name.clone();
@@ -800,13 +765,7 @@ impl Shell {
                             h_flex()
                                 .justify_between()
                                 .child(heading(text::EFFECTS))
-                                .child(choice(
-                                    suite,
-                                    "rack-on",
-                                    if on { text::ON } else { text::OFF },
-                                    on,
-                                    Command::EffectsOn { on: !on },
-                                )),
+                                .child(power(suite, "rack-on", on, Command::EffectsOn { on: !on })),
                         )
                         .child(
                             h_flex()
@@ -881,6 +840,7 @@ impl Shell {
         let (high, _) = lanes(space, tracks.len());
         let (scroll, now) = (s.scroll, s.track);
         let script = s.project().map_or(String::new(), |p| p.script_track());
+        let shown = s.script_open;
         let count = text::markers(s.project().map_or(0, |p| p.markers.len()));
         let each: Vec<_> = tracks
             .iter()
@@ -945,8 +905,23 @@ impl Shell {
                                     .child(self.typed(What::Script, script, cx)),
                             )
                             .child(
-                                add("add-marker", Command::AddMarker { name: None })
-                                    .tooltip(text::ADD_MARKER_HINT),
+                                h_flex()
+                                    .flex_none()
+                                    .child(lit(
+                                        self.key(
+                                            "script",
+                                            IconName::ScrollText,
+                                            text::SCRIPT_HINT,
+                                            false,
+                                            Command::ScriptPanel { on: !shown },
+                                        )
+                                        .xsmall(),
+                                        shown,
+                                    ))
+                                    .child(
+                                        add("add-marker", Command::AddMarker { name: None })
+                                            .tooltip(text::ADD_MARKER_HINT),
+                                    ),
                             ),
                     )
                     .child(
@@ -1094,57 +1069,6 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The effect that is open, with its curve or its knobs.
-    fn opened(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let number = self.studio.read(cx).effect?;
-        let e = self.effect(number, cx)?;
-        let s = self.studio.read(cx);
-        let rate = f64::from(s.project()?.sample_rate);
-        let suite = &self.suite;
-        let shut = Command::ShowEffect { number: None };
-        let off = Command::SwitchEffect { number, on: !e.on };
-        let head = h_flex()
-            .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(e.kind.label))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(12.5))
-                    .text_color(theme::dim())
-                    .child(e.kind.about),
-            )
-            .child(choice(
-                suite,
-                "opened-on",
-                if e.on { text::ON } else { text::OFF },
-                e.on,
-                off,
-            ))
-            .child(choice(suite, "opened-shut", "✕", false, shut).ghost());
-        Some(
-            v_flex()
-                .h(px(if e.kind.key == "eq" { 248. } else { 178. }))
-                .flex_none()
-                .px_4()
-                .py_3()
-                .gap_3()
-                .bg(theme::card())
-                .border_t_1()
-                .border_color(theme::line())
-                .child(head)
-                .child(
-                    div()
-                        .id("opened")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(editor(self, number, &e, rate, true, cx)),
-                ),
-        )
-    }
-
     fn welcome(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let s = self.studio.read(cx);
         let note = match (&s.error, &s.said, s.busy) {
@@ -1267,76 +1191,6 @@ impl Shell {
             })
     }
 
-    fn script(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let s = self.studio.read(cx);
-        let lines = lines(s);
-        let title = if s.has_script() {
-            text::SCRIPT
-        } else {
-            text::MARKERS
-        };
-        let done = |i: &&usize| s.project().is_some_and(|p| p.clip_of(**i).is_some());
-        let (of, kept) = (lines.len(), lines.iter().filter(done).count());
-        let part = kept as f32 / of.max(1) as f32;
-        let trouble = s.trouble.clone();
-        let (studio, suite) = (self.studio.clone(), self.suite.clone());
-        v_flex()
-            .w(px(264.))
-            .flex_none()
-            .min_h_0()
-            .bg(theme::panel())
-            .border_l_1()
-            .border_color(theme::line())
-            .child(
-                v_flex()
-                    .px_3p5()
-                    .py_3()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme::line())
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(13.))
-                                    .text_color(theme::dim())
-                                    .child(text::done(kept, of)),
-                            ),
-                    )
-                    .child(
-                        div().h(px(4.)).rounded(px(2.)).bg(theme::raised()).child(
-                            div()
-                                .h_full()
-                                .rounded(px(2.))
-                                .bg(theme::good())
-                                .w(gpui_kit::relative(part)),
-                        ),
-                    )
-                    .children(
-                        trouble
-                            .map(|t| div().text_size(px(12.)).text_color(theme::warn()).child(t)),
-                    ),
-            )
-            .child(
-                uniform_list("lines", of, move |range, _, cx| {
-                    rows(&studio, &suite, &lines[range], cx)
-                })
-                .track_scroll(&self.list)
-                .flex_1()
-                .min_h_0(),
-            )
-    }
-
     fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let s = self.studio.read(cx);
         let tool = |id, name, key, is: Tool| {
@@ -1440,63 +1294,6 @@ impl Shell {
                     .ghost()
                     .small(),
             )
-    }
-
-    /// What the marker says, and how to say it. Always as tall, so that
-    /// the tracks stay still from one line to the next.
-    fn prompt(&self, cx: &mut Context<Self>) -> AnyElement {
-        let s = self.studio.read(cx);
-        let Some(line) = s.marker() else {
-            return div().into_any_element();
-        };
-        let bar = || {
-            v_flex()
-                .flex_none()
-                .px_5()
-                .border_b_1()
-                .border_color(theme::line())
-                .bg(theme::card())
-        };
-        let small = || h_flex().h(px(24.)).gap_3().text_size(px(12.5));
-        let guess = sheet::guess_secs(&line.text);
-        let length = text::length(line.min_secs, line.max_secs, guess);
-        // Long lines get smaller letters rather than more room.
-        let size = match line.text.chars().count() {
-            0..=60 => 21.,
-            61..=180 => 17.,
-            _ => 14.,
-        };
-        bar()
-            .h(px(104.))
-            .py_2()
-            .child(
-                small()
-                    .text_color(theme::dim())
-                    .child(file_name(&line.file).text_color(theme::ink()))
-                    .children(length.map(|l| div().flex_none().child(l))),
-            )
-            .child(
-                v_flex()
-                    .id("say")
-                    .flex_1()
-                    .min_h_0()
-                    .justify_center()
-                    .overflow_y_scroll()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(size))
-                    .line_height(gpui_kit::relative(1.25))
-                    .child(line.text.clone()),
-            )
-            .child(
-                small().text_size(px(14.)).child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme::warn())
-                        .child(line.direction.clone()),
-                ),
-            )
-            .into_any_element()
     }
 
     /// The bottom bar of the Studio.
@@ -1663,30 +1460,6 @@ impl Shell {
     }
 }
 
-/// The file a line becomes. In a narrow place its folder gives way first.
-fn file_name(whole: &str) -> gpui_kit::Div {
-    let (folder, name) = match whole.rfind('/') {
-        Some(at) => whole.split_at(at + 1),
-        None => ("", whole),
-    };
-    h_flex()
-        .min_w_0()
-        .font_family(theme::MONO)
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(theme::dim())
-                .child(folder.to_owned()),
-        )
-        .child(div().flex_none().child(name.to_owned()))
-}
-
-/// The markers, the script's in its order.
-fn lines(s: &Studio) -> Vec<usize> {
-    (0..s.project().map_or(0, |p| p.markers.len())).collect()
-}
-
 /// One effect of the list: whether it is heard, its name, and the way out.
 fn insert(
     suite: &Suite,
@@ -1723,14 +1496,15 @@ fn insert(
         .child(
             div()
                 .id(("power", number))
-                .size(px(11.))
                 .flex_none()
-                .rounded_full()
-                .border_1()
-                .border_color(if on { theme::accent() } else { theme::dim() })
-                .when(e.on, |d| {
-                    d.bg(if on { theme::accent() } else { theme::dim() })
-                })
+                .child(
+                    Icon::new(IconName::Power)
+                        .size(px(14.))
+                        .text_color(match on {
+                            true => theme::accent(),
+                            false => theme::dim(),
+                        }),
+                )
                 .on_click(press(Command::SwitchEffect { number, on: !e.on })),
         )
         .child(
@@ -1750,8 +1524,11 @@ fn insert(
                 .tooltip(text::REMOVE_EFFECT)
                 .on_click(press(Command::RemoveEffect { number })),
         )
-        .on_click(press(Command::ShowEffect {
-            number: (!open).then_some(number),
+        .on_click(press(match open {
+            true => Command::HideEffect { number },
+            false => Command::ShowEffect {
+                number: Some(number),
+            },
         }))
         .on_drag(carried, |c, _, _, cx| cx.new(|_| c.clone()))
         .drag_over::<Carried>(|d, _, _, _| d.border_color(theme::ink()))
@@ -1764,65 +1541,6 @@ fn insert(
             to.press(command, cx);
         })
         .into_any_element()
-}
-
-fn rows(studio: &Entity<Studio>, suite: &Suite, lines: &[usize], cx: &App) -> Vec<AnyElement> {
-    let s = studio.read(cx);
-    let row = |i: &usize| {
-        let i = *i;
-        let project = s.project()?;
-        let line = project.markers.get(i)?;
-        let on = Some(i) == s.mark;
-        let of = project.clip_of(i);
-        let clip = s.clips.iter().find(|c| Some(c.of) == of);
-        let long = clip.map(|c| format!("{:.1} s", c.end() - c.start()));
-        let (suite, which) = (suite.clone(), line.file.clone());
-        let row = h_flex()
-            .id(i)
-            .h(px(ROW))
-            .w_full()
-            .items_start()
-            .gap_2()
-            .px_3()
-            .pt(px(5.))
-            .border_l_2()
-            .border_color(if on {
-                theme::accent()
-            } else {
-                gpui_kit::transparent_black()
-            })
-            .cursor_pointer()
-            .when(on, |d| d.bg(theme::raised()))
-            .when(!on, |d| d.hover(|d| d.bg(theme::card())))
-            .child(dot(clip.is_some()))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(file_name(&line.file).text_size(px(13.)))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(theme::soft())
-                            .child(line.text.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .font_family(theme::MONO)
-                    .text_size(px(11.))
-                    .text_color(theme::dim())
-                    .children(long),
-            )
-            .on_click(move |_, _, cx| {
-                let which = which.clone();
-                suite.press(Command::Marker { which }, cx);
-            });
-        Some(row.into_any_element())
-    };
-    lines.iter().filter_map(row).collect()
 }
 
 /// Those there are to choose, and the one it has.

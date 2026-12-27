@@ -284,9 +284,18 @@ pub enum Command {
     Rack {
         of: Rack,
     },
-    /// Which effect is open under the tracks; none closes it.
+    /// Opens the window of an effect, or brings it to the front; none closes
+    /// them all.
     ShowEffect {
         number: Option<usize>,
+    },
+    HideEffect {
+        number: usize,
+    },
+    /// A command about effects, for these ones and not those that are shown.
+    Of {
+        whose: Whose,
+        command: Box<Command>,
     },
     /// The effects as they are, as a preset of the project.
     KeepPreset {
@@ -432,6 +441,23 @@ pub struct ExportState {
     pub error: Option<String>,
 }
 
+/// What a list of effects is on, by its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Whose {
+    Track(String),
+    Clip(String),
+    Master,
+}
+
+/// An effect whose window is open.
+#[derive(Debug, Clone, Serialize)]
+pub struct Shown {
+    pub of: Whose,
+    pub number: usize,
+    pub kind: &'static str,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct StudioState {
     pub project: PathBuf,
@@ -445,6 +471,9 @@ pub struct StudioState {
     pub clip: Option<String>,
     pub track: String,
     pub rack: Rack,
+    pub script_window: bool,
+    /// The windows of effects, the one in front last.
+    pub effect_windows: Vec<Shown>,
     /// idle, playing, recording or testing.
     pub phase: &'static str,
     pub at: f64,
@@ -552,7 +581,7 @@ Tracks    track NAME|N         add_track [NAME]      rename_track NAME
           pan -1..1 [TRACK]    solo on|off [TRACK]   mute_track on|off [TRACK]
           track_effects on|off [TRACK]               track_colour RRGGBB [TRACK]
 Effects   rack track|clip|master, then the commands for effects above
-          keep_preset NAME     show_effect N|none
+          keep_preset NAME     show_effect N|none    hide_effect N
 Markers   marker FILE|N|next|previous                add_marker [FILE]
           rename_marker FILE   remove_marker         place_marker FROM TO [carry]
 Clips     clip NAME|N|next|previous                  move_clip SECONDS [TRACK]
@@ -802,6 +831,7 @@ pub fn parse(words: &[String]) -> Result<Command> {
                 other => bail!("{other}: track, clip or master"),
             },
         },
+        "hide_effect" => Command::HideEffect { number: count(1)? },
         "show_effect" => Command::ShowEffect {
             number: unless("none")?,
         },

@@ -25,9 +25,9 @@ use auriscope::project::{
 };
 use auriscope::take::{Measure, voice_channel};
 use auriscope::{effects, sheet};
-use gpui_kit::{AppContext as _, Context};
+use gpui_kit::{AppContext as _, Bounds, Context, Pixels};
 
-use crate::control::{Command, ExportState, StudioState, Tool, hex};
+use crate::control::{Command, ExportState, Shown, StudioState, Tool, Whose, hex};
 use crate::model::View;
 use crate::prefs::Prefs;
 use crate::{rack, text};
@@ -152,6 +152,28 @@ struct Exporting {
 
 type Loaded = (Session, HashMap<PathBuf, Arc<Sound>>);
 
+/// A window beside the main one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Beside {
+    Script,
+    /// By its own number.
+    Effect(u64),
+}
+
+/// The window of an effect.
+#[derive(Debug, Clone)]
+pub struct Floating {
+    /// Its own, whatever its number becomes.
+    pub id: u64,
+    pub whose: Whose,
+    /// From 1.
+    pub number: usize,
+    pub kind: &'static str,
+    /// Where it was when it was shut.
+    pub bounds: Option<Bounds<Pixels>>,
+    shown: bool,
+}
+
 pub struct Studio {
     pub prefs: Prefs,
     pub session: Option<Session>,
@@ -164,10 +186,15 @@ pub struct Studio {
     pub piece: usize,
     pub track: usize,
     pub rack: Rack,
-    /// The effect that is open under the tracks, from 1.
-    pub effect: Option<usize>,
-    /// Whose it is.
-    opened_of: (Rack, usize),
+    /// The windows of the effects, the last that was asked for last. Those that
+    /// are shut stay, to open where they were.
+    windows: Vec<Floating>,
+    /// How many there have been.
+    windowed: u64,
+    /// The one to bring to the front.
+    pub raise: Option<Beside>,
+    /// Where the script's was when it was shut.
+    pub script_bounds: Option<Bounds<Pixels>>,
     pub view: View,
     pub total: f64,
     /// How far down the tracks are scrolled, in pixels.
@@ -343,8 +370,10 @@ impl Studio {
             piece: 0,
             track: 0,
             rack: Rack::Track,
-            effect: None,
-            opened_of: (Rack::Track, 0),
+            windows: Vec::new(),
+            windowed: 0,
+            raise: None,
+            script_bounds: None,
             view: View {
                 start: 0.0,
                 end: 10.0 * RATE,
@@ -356,7 +385,7 @@ impl Studio {
             tool: Tool::Move,
             looping: false,
             snap: true,
-            script_open: true,
+            script_open: false,
             export_open: false,
             landing: None,
             gain_db: 0.0,
@@ -412,15 +441,6 @@ impl Studio {
         self.project()?.markers.get(self.mark?)
     }
 
-    /// The chosen marker is a line of the script.
-    pub fn line(&self) -> bool {
-        self.marker().is_some_and(Marker::is_line)
-    }
-
-    pub fn has_script(&self) -> bool {
-        self.project().is_some_and(|p| p.script.is_some())
-    }
-
     /// There is a recording of the chosen marker.
     pub fn recorded(&self) -> Option<usize> {
         self.project()?.clip_of(self.mark?)
@@ -432,33 +452,140 @@ impl Studio {
 
     /// The effects that are shown: whose, the preset, whether they are heard.
     pub fn racked(&self) -> Option<(&str, bool, &[effects::Effect])> {
-        Some(match self.rack {
+        self.list(&self.here())
+    }
+
+    fn list(&self, (rack, i): &(Rack, usize)) -> Option<(&str, bool, &[effects::Effect])> {
+        let p = self.project()?;
+        Some(match rack {
             Rack::Track => {
-                let t = self.track_now()?;
+                let t = p.tracks.get(*i)?;
                 (&t.preset, t.effects_on, &t.effects)
             }
             Rack::Clip => {
-                let c = self.sheet()?;
+                let c = p.clips.get(*i)?;
                 (&c.preset, c.effects_on, &c.effects)
             }
-            Rack::Master => {
-                let m = &self.project()?.master;
-                (&m.preset, m.effects_on, &m.effects)
-            }
+            Rack::Master => (&p.master.preset, p.master.effects_on, &p.master.effects),
         })
     }
 
-    /// An effect is open as long as its list is the one that is shown.
-    fn shut_other(&mut self) {
-        let which = match self.rack {
+    /// The list that is shown, and its place among the tracks or the clips.
+    fn here(&self) -> (Rack, usize) {
+        let i = match self.rack {
             Rack::Track => self.track,
             Rack::Clip => self.cur.unwrap_or(usize::MAX),
             Rack::Master => 0,
         };
-        let of = (self.rack.clone(), which);
-        if self.opened_of != of {
-            self.opened_of = of;
-            self.effect = None;
+        (self.rack.clone(), i)
+    }
+
+    fn place(&self, whose: &Whose) -> Option<(Rack, usize)> {
+        let p = self.project()?;
+        Some(match whose {
+            Whose::Track(name) => (Rack::Track, p.track(name)?),
+            Whose::Clip(name) => (Rack::Clip, p.clip(name)?),
+            Whose::Master => (Rack::Master, 0),
+        })
+    }
+
+    fn named(&self, (rack, i): &(Rack, usize)) -> Option<Whose> {
+        let p = self.project()?;
+        Some(match rack {
+            Rack::Track => Whose::Track(p.tracks.get(*i)?.name.clone()),
+            Rack::Clip => Whose::Clip(p.clips.get(*i)?.name.clone()),
+            Rack::Master => Whose::Master,
+        })
+    }
+
+    pub fn effect_of(&self, whose: &Whose, number: usize) -> Option<&effects::Effect> {
+        let list = self.list(&self.place(whose)?)?;
+        list.2.get(number.checked_sub(1)?)
+    }
+
+    // ---- the windows of the effects --------------------------------------------
+
+    pub fn floating(&self) -> impl Iterator<Item = &Floating> {
+        self.windows.iter().filter(|f| f.shown)
+    }
+
+    /// Whether the effect of the list that is shown has its window open.
+    pub fn floats(&self, number: usize) -> bool {
+        let whose = self.named(&self.here());
+        let is = |f: &Floating| f.number == number && Some(&f.whose) == whose.as_ref();
+        self.floating().any(is)
+    }
+
+    /// Which windows there are to be beside the main one.
+    pub fn beside(&self) -> Vec<Beside> {
+        let script = (self.script_open && self.session.is_some()).then_some(Beside::Script);
+        let effects = self.floating().map(|f| Beside::Effect(f.id));
+        script.into_iter().chain(effects).collect()
+    }
+
+    /// Where a window that was shut had been put.
+    pub fn window_was(&mut self, which: Beside, bounds: Bounds<Pixels>) {
+        match which {
+            Beside::Script => self.script_bounds = Some(bounds),
+            Beside::Effect(id) => {
+                if let Some(f) = self.windows.iter_mut().find(|f| f.id == id) {
+                    f.bounds = Some(bounds);
+                }
+            }
+        }
+    }
+
+    pub fn shut_window(&mut self, which: Beside) {
+        match which {
+            Beside::Script => self.script_open = false,
+            Beside::Effect(id) => {
+                if let Some(f) = self.windows.iter_mut().find(|f| f.id == id) {
+                    f.shown = false;
+                }
+            }
+        }
+    }
+
+    fn show_window(&mut self, whose: Whose, number: usize) -> Result<(), String> {
+        let list = self.place(&whose).and_then(|p| self.list(&p));
+        let list = list.map_or(&[][..], |l| l.2);
+        let effect = number.checked_sub(1).and_then(|i| list.get(i));
+        let kind = effect.ok_or_else(|| text::effects_there(list.len()))?.kind;
+        let known = |f: &Floating| f.number == number && f.whose == whose;
+        let mut f = match self.windows.iter().position(known) {
+            Some(i) => self.windows.remove(i),
+            None => {
+                self.windowed += 1;
+                Floating {
+                    id: self.windowed,
+                    whose,
+                    number,
+                    kind: kind.key,
+                    bounds: None,
+                    shown: true,
+                }
+            }
+        };
+        self.raise = Some(Beside::Effect(f.id));
+        f.shown = true;
+        self.windows.push(f);
+        Ok(())
+    }
+
+    /// The windows of what is not there any more go.
+    fn settle_windows(&mut self) {
+        let mut all = std::mem::take(&mut self.windows);
+        all.retain(|f| {
+            let e = self.effect_of(&f.whose, f.number);
+            e.is_some_and(|e| e.kind.key == f.kind)
+        });
+        self.windows = all;
+    }
+
+    /// They follow what has another name now.
+    fn windows_go(&mut self, from: &Whose, to: &Whose) {
+        for f in self.windows.iter_mut().filter(|f| f.whose == *from) {
+            f.whose = to.clone();
         }
     }
 
@@ -542,7 +669,7 @@ impl Studio {
     fn start_with(&mut self, cx: &mut Context<Self>) {
         let Some(s) = &self.session else { return };
         self.prefs.opened(&s.file);
-        self.script_open = s.sheet.is_some();
+        self.script_open = false;
         let markers = 0..s.project.markers.len();
         let first = markers.clone().find(|i| s.project.clip_of(*i).is_none());
         let first = first.or(markers.clone().next());
@@ -551,7 +678,8 @@ impl Studio {
         self.last = None;
         self.made.clear();
         (self.desk, self.engine) = (None, None);
-        (self.track, self.effect, self.rack) = (0, None, Rack::Track);
+        (self.track, self.rack) = (0, Rack::Track);
+        self.windows.clear();
         (self.selection, self.exporting, self.export_open) = (None, None, false);
         (self.head, self.scroll) = (0.0, 0.0);
         (self.mark, self.cur) = (None, None);
@@ -1094,11 +1222,11 @@ impl Studio {
         }
     }
 
-    /// A command about effects, for the list that is shown.
-    fn effects(&mut self, command: &Command) -> Option<Result<(), String>> {
-        let (of, track, cur) = (self.rack.clone(), self.track, self.cur);
+    /// A command about effects, for the list at a place.
+    fn effects(&mut self, command: &Command, at: &(Rack, usize)) -> Option<Result<(), String>> {
+        let (of, i) = at;
         let key = match command {
-            Command::Knob { number, key, .. } => format!("{of:?} {track} {cur:?} {number} {key}"),
+            Command::Knob { number, key, .. } => format!("{at:?} {number} {key}"),
             _ => String::new(),
         };
         if !rack::about(command) {
@@ -1106,10 +1234,7 @@ impl Studio {
         }
         let done = self.change(&key, |s| {
             let known = s.project.clone();
-            let chain = s
-                .project
-                .chain(&of, track, cur.unwrap_or(usize::MAX))
-                .context(text::NO_CLIP)?;
+            let chain = s.project.chain(of, *i).context(text::NO_CLIP)?;
             if let Some(Err(e)) = rack::change(command, chain, |name| known.preset(name)) {
                 bail!(e);
             }
@@ -1119,23 +1244,24 @@ impl Studio {
             }
             Ok(())
         });
-        let of = self.racked().map_or(0, |r| r.2.len());
-        match command {
-            Command::AddEffect { .. } if done.is_ok() => self.effect = Some(of),
-            // The open one stays open, wherever it is now.
-            Command::MoveEffect { number, to } if done.is_ok() => {
-                self.effect = self.effect.map(|open| match open {
-                    o if o == *number => *to,
-                    o if o > *number && o <= *to => o - 1,
-                    o if o < *number && o >= *to => o + 1,
-                    o => o,
-                });
-            }
-            Command::RemoveEffect { number } if done.is_ok() => {
-                let open = self.effect.filter(|o| o != number);
-                self.effect = open.map(|o| if o > *number { o - 1 } else { o });
-            }
-            _ => self.effect = self.effect.filter(|n| *n <= of),
+        if done.is_ok()
+            && let Some(whose) = self.named(at)
+        {
+            // Each window stays with its effect, wherever that is now.
+            self.windows.retain_mut(|f| {
+                if f.whose != whose {
+                    return true;
+                }
+                f.number = match (command, f.number) {
+                    (Command::MoveEffect { number, to }, n) if n == *number => *to,
+                    (Command::MoveEffect { number, to }, n) if n > *number && n <= *to => n - 1,
+                    (Command::MoveEffect { number, to }, n) if n < *number && n >= *to => n + 1,
+                    (Command::RemoveEffect { number }, n) if n == *number => return false,
+                    (Command::RemoveEffect { number }, n) if n > *number => n - 1,
+                    (_, n) => n,
+                };
+                true
+            });
         }
         Some(done)
     }
@@ -1635,7 +1761,7 @@ impl Studio {
             return false;
         }
         let level = self.level;
-        self.shut_other();
+        self.settle_windows();
         self.listen();
         match &self.phase {
             Phase::Recording { since, .. } => {
@@ -1798,7 +1924,7 @@ impl Studio {
 
     pub fn run(&mut self, command: Command, cx: &mut Context<Self>) -> Result<(), String> {
         let done = self.do_it(command, cx);
-        self.shut_other();
+        self.settle_windows();
         if self.stir {
             self.refresh(cx);
         }
@@ -1837,7 +1963,14 @@ impl Studio {
         if self.recording() && !calm {
             return Err(text::RECORDING_NOW.into());
         }
-        if let Some(done) = self.effects(&command) {
+        let (command, at) = match command {
+            Of { whose, command } => {
+                let at = self.place(&whose).ok_or(text::NO_EFFECTS)?;
+                (*command, at)
+            }
+            command => (command, self.here()),
+        };
+        if let Some(done) = self.effects(&command, &at) {
             return done;
         }
         let cur = self.cur;
@@ -1879,8 +2012,12 @@ impl Studio {
                 self.rack = self::Rack::Track;
             }
             RenameTrack { name } => {
-                let track = self.track;
-                self.change("", |s| s.project.rename_track(track, &name))?;
+                let at = (self::Rack::Track, self.track);
+                let was = self.named(&at);
+                self.change("", |s| s.project.rename_track(at.1, &name))?;
+                if let (Some(was), Some(now)) = (was, self.named(&at)) {
+                    self.windows_go(&was, &now);
+                }
             }
             RenameScript { name } => {
                 let name = name.unwrap_or_default();
@@ -1929,18 +2066,21 @@ impl Studio {
             TrackColour { colour, track } => {
                 self.on_track("colour", track.as_deref(), |t| t.colour = hex(colour))?;
             }
-            self::Command::Rack { of } => {
-                if of != self.rack {
-                    self.effect = None;
-                }
-                self.rack = of;
+            self::Command::Rack { of } => self.rack = of,
+            ShowEffect { number: None } => self.windows.iter_mut().for_each(|f| f.shown = false),
+            ShowEffect {
+                number: Some(number),
+            } => {
+                let whose = self.named(&at).ok_or(text::NO_CLIP)?;
+                self.show_window(whose, number)?;
             }
-            ShowEffect { number } => {
-                let there = self.racked().map_or(0, |r| r.2.len());
-                if number.is_some_and(|n| n == 0 || n > there) {
-                    return Err(text::effects_there(there));
+            HideEffect { number } => {
+                let whose = self.named(&at);
+                let mut all = self.windows.iter_mut();
+                let is = |f: &&mut Floating| f.number == number && Some(&f.whose) == whose.as_ref();
+                if let Some(f) = all.find(is) {
+                    f.shown = false;
                 }
-                self.effect = number;
             }
             KeepPreset { name } => {
                 let name = name.trim().to_owned();
@@ -1948,14 +2088,13 @@ impl Studio {
                 if name.is_empty() || effects.is_empty() {
                     return Err(text::NO_EFFECTS.into());
                 }
-                let (of, track) = (self.rack.clone(), self.track);
                 self.change("", |s| {
                     s.project.keep_preset(effects::Preset {
                         name: name.clone(),
                         effects,
                         ..effects::Preset::default()
                     });
-                    if let Some(c) = s.project.chain(&of, track, cur.unwrap_or(usize::MAX)) {
+                    if let Some(c) = s.project.chain(&at.0, at.1) {
                         c.preset.clone_from(&name);
                     }
                     Ok(())
@@ -2025,7 +2164,7 @@ impl Studio {
             }
             RemoveMarker => {
                 let mark = self.mark.ok_or(text::NO_MARKER)?;
-                if self.line() {
+                if self.marker().is_some_and(|m| m.is_line()) {
                     return Err(text::LINE_STAYS.into());
                 }
                 self.mark = None;
@@ -2069,7 +2208,10 @@ impl Studio {
                 s.project.ripple = on;
                 Ok(())
             })?,
-            ScriptPanel { on } => self.script_open = on,
+            ScriptPanel { on } => {
+                self.script_open = on;
+                self.raise = on.then_some(Beside::Script);
+            }
             Undo => self.step(true)?,
             Redo => self.step(false)?,
             Split => self.split()?,
@@ -2118,7 +2260,11 @@ impl Studio {
             Rename { name } => {
                 let cur = cur.ok_or(text::NO_CLIP)?;
                 let name = name.trim().replace(' ', "_");
+                let was = self.named(&(self::Rack::Clip, cur));
                 self.change("", |s| s.project.rename_clip(cur, &name))?;
+                if let Some(was) = was {
+                    self.windows_go(&was, &Whose::Clip(name));
+                }
             }
             RemoveClip => self.remove()?,
             ExportPanel { on } => self.export_open = on,
@@ -2221,6 +2367,15 @@ impl Studio {
             clip: self.sheet().map(|c| c.name.clone()),
             track: self.track_now().map_or(String::new(), |t| t.name.clone()),
             rack: self.rack.clone(),
+            script_window: self.script_open,
+            effect_windows: self
+                .floating()
+                .map(|f| Shown {
+                    of: f.whose.clone(),
+                    number: f.number,
+                    kind: f.kind,
+                })
+                .collect(),
             phase: match self.phase {
                 Phase::Idle if self.is_playing() => "playing",
                 Phase::Idle => "idle",
@@ -2303,7 +2458,7 @@ mod tests {
         };
         (s.session, s.sounds) = (Some(session), sounds);
         s.arrange();
-        if s.has_script() {
+        if s.project().is_some_and(|p| p.script.is_some()) {
             s.go(0);
         }
         (dir, s)
@@ -2391,7 +2546,7 @@ mod tests {
     #[test]
     fn effects_go_where_they_are_asked_and_a_knob_is_one_change() {
         let (dir, mut s) = studio("rack", "File,Text\nORC/a,One\n");
-        let mut run = |c: Command| s.effects(&c).unwrap();
+        let mut run = |c: Command| s.effects(&c, &(Rack::Track, 0)).unwrap();
         let add = |kind: &str| Command::AddEffect { kind: kind.into() };
         run(add("reverb")).unwrap();
         for value in [1.0, 2.0, 3.0] {
@@ -2408,11 +2563,43 @@ mod tests {
         assert_eq!(s.past.len(), 2);
         s.step(true).unwrap();
         assert!(tail(&s) != 3.0);
-        s.rack = Rack::Master;
-        assert!(s.effects(&add("normalize")).unwrap().is_err());
+        let master = (Rack::Master, 0);
+        assert!(s.effects(&add("normalize"), &master).unwrap().is_err());
         assert!(s.project().unwrap().master.effects.is_empty());
-        s.effects(&add("eq")).unwrap().unwrap();
-        assert!(s.effects(&Command::Play).is_none());
+        s.effects(&add("eq"), &master).unwrap().unwrap();
+        assert!(s.effects(&Command::Play, &master).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_window_stays_with_its_effect() {
+        let (dir, mut s) = studio("windows", "File,Text\nORC/a,One\n");
+        let orc = (Rack::Track, 0);
+        for kind in ["reverb", "eq", "pitch"] {
+            let kind = kind.into();
+            s.effects(&Command::AddEffect { kind }, &orc)
+                .unwrap()
+                .unwrap();
+        }
+        let whose = Whose::Track("ORC".into());
+        for n in [2, 3, 2] {
+            s.show_window(whose.clone(), n).unwrap();
+        }
+        assert!(s.show_window(whose.clone(), 4).is_err());
+        let open = |s: &Studio| s.floating().map(|f| (f.number, f.kind)).collect::<Vec<_>>();
+        assert_eq!(open(&s), [(3, "pitch"), (2, "eq")]);
+        s.effects(&Command::MoveEffect { number: 2, to: 1 }, &orc);
+        assert_eq!(open(&s), [(3, "pitch"), (1, "eq")]);
+        s.effects(&Command::RemoveEffect { number: 2 }, &orc);
+        s.settle_windows();
+        assert_eq!(open(&s), [(2, "pitch"), (1, "eq")]);
+        // Whatever is chosen, it is still the track's.
+        s.rack = Rack::Master;
+        assert_eq!(s.effect_of(&whose, 1).unwrap().kind.key, "eq");
+        // Another list in its place: the window of what is not in it goes.
+        s.effects(&Command::RemoveEffect { number: 1 }, &orc);
+        s.settle_windows();
+        assert_eq!(open(&s), [(1, "pitch")]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

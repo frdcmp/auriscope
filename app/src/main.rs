@@ -2,10 +2,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod control;
+mod floating;
 mod mixdown;
 mod model;
 mod prefs;
 mod rack;
+mod script;
 mod side;
 mod stage;
 mod studio;
@@ -17,8 +19,10 @@ mod update;
 mod views;
 mod window;
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::TitleBar;
@@ -96,8 +100,11 @@ fn open(file: Option<PathBuf>, cx: &mut App) {
     window::bind_keys(cx);
     let suite = Suite::new(cx);
     let closing = suite.clone();
-    cx.on_window_closed(move |cx, _| {
-        if cx.windows().is_empty() {
+    // With the main window all goes, whatever else is open.
+    let main = Rc::new(Cell::new(None));
+    let opened = main.clone();
+    cx.on_window_closed(move |cx, which| {
+        if main.get() == Some(which) {
             closing.leave(cx);
             cx.quit();
         }
@@ -134,6 +141,7 @@ fn open(file: Option<PathBuf>, cx: &mut App) {
         ..TitleBar::window_options()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
+        opened.set(Some(window.window_handle().window_id()));
         cx.new(|cx| Shell::new(suite, window, cx))
     })
     .detach();

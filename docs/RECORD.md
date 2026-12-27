@@ -169,11 +169,16 @@ asked: too short to have a loudness, or held lower by its peaks.
 ## The window
 
 On the left the effects of the track, of the clip or of the master, each with its switch;
-drag one to another place, press it to open it under the tracks. In the middle the
-tracks. The first is the script's, and has the name of its file (**Markers** in a project without one):
-a block for each marker, with its name and its text. It stays in sight while the others scroll.
-Press its name to change it. On the right the list of the markers, with a green dot where
-something is recorded. What the chosen marker says is above the tracks.
+drag one to another place, press it to open its window. Each is a window of its own: put it
+anywhere, on another screen too, and open as many as you want. It stays for its track, clip or
+master, whatever is chosen in the Studio.
+
+In the middle the tracks. The first is the script's, and has the name of its file (**Markers**
+in a project without one): a block for each marker, with its name and its text. It stays in
+sight while the others scroll. Press its name to change it, and the button beside it to open
+**the script's window** (`ctl script_panel on`): the chosen line in large letters with how to
+say it, its reference to listen to, the button that records it, the line before and the one
+after, its takes, and the list of all the lines, with a green dot where something is recorded.
 
 **R** records, and **R** again stops: where the chosen marker is, on its track; with none, at the
 playhead on the chosen track, and it gets a marker of its own. What comes is put on the
@@ -220,7 +225,8 @@ auriscope ctl knob 1 semitones -4
 An agent that leads a person through a recording does, for each line:
 
 ```bash
-auriscope ctl marker ORC/Fight_1               # its text is on the screen
+auriscope ctl script_panel on                  # once: the lines, in large letters
+auriscope ctl marker ORC/Fight_1               # this one
 auriscope ctl play_clip Reference/ORC/Fight_1  # if there is a reference
 auriscope ctl wait                             # answers when it is over
 auriscope ctl record                           # the person speaks, and presses R

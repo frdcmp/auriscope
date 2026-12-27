@@ -18,14 +18,16 @@ use gpui_kit::component::tab::{Tab as TabItem, TabBar};
 use gpui_kit::component::{Icon, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, Bounds, Context, DragMoveEvent, Entity, ExternalPaths,
-    FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Point,
-    Render, ScrollEvent, ScrollStrategy, StatefulInteractiveElement, Styled, Subscription,
-    UniformListScrollHandle, WeakEntity, Window, actions, div, px,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, DragMoveEvent, Entity,
+    ExternalPaths, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    PathPromptOptions, Pixels, Point, Render, ScrollEvent, ScrollStrategy,
+    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, WeakEntity, Window,
+    actions, canvas, div, px,
 };
 
-use crate::control::{Command, Part, Rgb, Tool};
+use crate::control::{Command, Part, Rgb, Tool, Whose};
+use crate::floating::{self, Floats};
 use crate::model::{Player, Slide};
 use crate::prefs::Prefs;
 use crate::rack::{is_cut, knobs};
@@ -141,14 +143,33 @@ enum Drag {
     Knob(Held, Lane),
     /// A band of an equaliser, by its point: the effect's number, the band's,
     /// and how far from its middle it was taken.
-    Band(usize, usize, Lane, (f32, f32)),
+    Band(At, usize, Lane, (f32, f32)),
+}
+
+/// Which effect: its number, and whose it is. None: of the list in front.
+#[derive(Clone, PartialEq)]
+pub struct At {
+    pub whose: Option<Whose>,
+    pub number: usize,
+}
+
+impl At {
+    /// The same command, for the list this effect is in.
+    pub fn command(&self, command: Command) -> Command {
+        match &self.whose {
+            Some(whose) => Command::Of {
+                whose: whose.clone(),
+                command: Box::new(command),
+            },
+            None => command,
+        }
+    }
 }
 
 /// What a bar turns.
 #[derive(Clone)]
 pub enum Held {
-    /// Of the effect with this number.
-    Effect(usize, String),
+    Effect(At, String),
     View(Slide),
     /// Of a track, or of the master.
     Fader(String),
@@ -172,17 +193,42 @@ pub struct Shell {
     /// The line the list was last scrolled to.
     pub listed: usize,
     pub typing: Option<Typing>,
-    /// The band that is chosen, with its equaliser: both from 1.
-    pub band: (usize, usize),
+    /// The band that is chosen, from 1, with its equaliser.
+    pub band: Option<(At, usize)>,
     /// Quiet, medium and loud of the person's palette, and the waveform.
     pub colours: [Entity<ColorPickerState>; 4],
     newer: Option<Release>,
     drag: Option<Drag>,
     pub hover: Option<Point<Pixels>>,
+    /// Those of the effects that are open, by their number of the Studio.
+    pub floats: Floats,
+    pub main: AnyWindowHandle,
     wave: Lane,
     spec: Lane,
     whole: Lane,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Takes the pointer for what is held, before anything that is under it.
+pub fn follower(shell: Entity<Shell>) -> impl IntoElement {
+    let paint = move |_, (), window: &mut Window, _: &mut App| {
+        let up = shell.clone();
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+            if phase.bubble() {
+                shell.update(cx, |s, cx| s.follow(e, cx));
+            }
+        });
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+            if phase.bubble() {
+                up.update(cx, |s, _| {
+                    if matches!(s.drag, Some(Drag::Knob(..) | Drag::Band(..))) {
+                        s.drag = None;
+                    }
+                });
+            }
+        });
+    };
+    canvas(|_, _, _| (), paint).absolute().size_0()
 }
 
 impl Focusable for Shell {
@@ -234,6 +280,7 @@ impl Shell {
                     this.list.scroll_to_item(cur, ScrollStrategy::Center);
                 }
                 this.retitle(window, cx);
+                floating::follow(cx);
                 cx.notify();
             }),
         ];
@@ -263,11 +310,13 @@ impl Shell {
             list: Default::default(),
             listed: 0,
             typing: None,
-            band: (0, 1),
+            band: None,
             colours,
             newer: None,
             drag: None,
             hover: None,
+            floats: Floats::default(),
+            main: window.window_handle(),
             wave: Default::default(),
             spec: Default::default(),
             whole: Default::default(),
@@ -357,19 +406,37 @@ impl Shell {
                 self.pan(by, cx);
             }
             Some(Drag::Overview) => self.centre(e.position.x, cx),
+            // Wherever the pointer goes: `follow`.
+            Some(Drag::Knob(..) | Drag::Band(..)) => {}
+            None => self.pulling(e, cx),
+        }
+    }
+
+    /// A knob or a band goes with the pointer in whatever window it is, over
+    /// anything and out of its edges.
+    fn follow(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !matches!(self.drag, Some(Drag::Knob(..) | Drag::Band(..))) {
+            return;
+        }
+        // Let go where nobody saw it.
+        if e.pressed_button.is_none() {
+            self.drag = None;
+            return;
+        }
+        match &self.drag {
             Some(Drag::Knob(held, lane)) => {
                 let (held, lane) = (held.clone(), lane.clone());
                 self.turn(&held, &lane, e.position.x, cx);
             }
-            Some(Drag::Band(number, band, lane, off)) => {
+            Some(Drag::Band(of, band, lane, off)) => {
                 let at = (
                     f32::from(e.position.x) - off.0,
                     f32::from(e.position.y) - off.1,
                 );
-                let (number, band, to) = (*number, *band, views::eq_at(lane.get(), at));
-                self.put_band(number, band, to, cx);
+                let (of, band, to) = (of.clone(), *band, views::eq_at(lane.get(), at));
+                self.put_band(&of, band, to, cx);
             }
-            None => self.pulling(e, cx),
+            _ => {}
         }
     }
 
@@ -387,13 +454,15 @@ impl Shell {
                 let value = slide.knob(drawing).at(place);
                 Some(slide.command(value, drawing))
             }
-            Held::Effect(number, key) => {
-                let all = self.effect(*number, cx).map(|e| knobs(&e));
+            Held::Effect(of, key) => {
+                let all = self.effect(of, cx).map(|e| knobs(&e));
                 let all = all.unwrap_or_default();
-                all.iter().find(|k| k.key == *key).map(|k| Command::Knob {
-                    number: *number,
-                    key: key.clone(),
-                    value: k.at(place),
+                all.iter().find(|k| k.key == *key).map(|k| {
+                    of.command(Command::Knob {
+                        number: of.number,
+                        key: key.clone(),
+                        value: k.at(place),
+                    })
                 })
             }
             Held::Fader(track) => Some(Command::Fader {
@@ -420,9 +489,11 @@ impl Shell {
         }
     }
 
-    /// An effect of the list that is in front: the Player's, or the Studio's.
-    pub fn effect(&self, number: usize, cx: &App) -> Option<Effect> {
-        let i = number.checked_sub(1)?;
+    pub fn effect(&self, at: &At, cx: &App) -> Option<Effect> {
+        if let Some(whose) = &at.whose {
+            return self.studio.read(cx).effect_of(whose, at.number).cloned();
+        }
+        let i = at.number.checked_sub(1)?;
         match self.suite.part(cx) {
             Part::Player => self.player.read(cx).preset.effects.get(i).cloned(),
             Part::Studio => self.studio.read(cx).racked()?.2.get(i).cloned(),
@@ -433,40 +504,37 @@ impl Shell {
 
     /// On the curve: takes the point under the pointer; twice, where there is
     /// none, makes one.
-    pub fn eq_down(
-        &mut self,
-        number: usize,
-        lane: Lane,
-        e: &MouseDownEvent,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn eq_down(&mut self, of: &At, lane: Lane, e: &MouseDownEvent, cx: &mut Context<Self>) {
         let at = (f32::from(e.position.x), f32::from(e.position.y));
         let bands = |cx: &App| {
-            let effect = self.effect(number, cx);
+            let effect = self.effect(of, cx);
             effect.map(|e| e.bands).unwrap_or_default()
         };
         let mut hit = views::eq_hit(&bands(cx), lane.get(), at);
         if hit.is_none() && e.click_count == 2 {
             let kind = BandKind::Bell;
-            self.run(Command::AddBand { number, kind }, cx);
+            let number = of.number;
+            self.run(of.command(Command::AddBand { number, kind }), cx);
             let last = bands(cx).len();
-            self.put_band(number, last, views::eq_at(lane.get(), at), cx);
+            self.put_band(of, last, views::eq_at(lane.get(), at), cx);
             hit = last.checked_sub(1).map(|i| (i, (0.0, 0.0)));
         }
         if let Some((i, off)) = hit {
-            self.band = (number, i + 1);
-            self.drag = Some(Drag::Band(number, i + 1, lane, off));
+            self.band = Some((of.clone(), i + 1));
+            self.drag = Some(Drag::Band(of.clone(), i + 1, lane, off));
             cx.notify();
         }
     }
 
-    fn put_band(&self, number: usize, band: usize, (hz, db): (f64, f64), cx: &mut Context<Self>) {
-        let turn = |key: &str, value| Command::Knob {
-            number,
-            key: format!("{band}.{key}"),
-            value,
+    fn put_band(&self, of: &At, band: usize, (hz, db): (f64, f64), cx: &mut Context<Self>) {
+        let turn = |key: &str, value| {
+            of.command(Command::Knob {
+                number: of.number,
+                key: format!("{band}.{key}"),
+                value,
+            })
         };
-        let bands = self.effect(number, cx).map_or(Vec::new(), |e| e.bands);
+        let bands = self.effect(of, cx).map_or(Vec::new(), |e| e.bands);
         let Some(cut) = bands.get(band - 1).map(|b| is_cut(b.kind)) else {
             return;
         };
@@ -480,23 +548,23 @@ impl Shell {
     /// it is over none, and the wheel is for the panel.
     pub fn eq_wheel(
         &mut self,
-        number: usize,
+        of: &At,
         lane: &Lane,
         e: &ScrollEvent,
         cx: &mut Context<Self>,
     ) -> bool {
         let at = (f32::from(e.position.x), f32::from(e.position.y));
-        let bands = self.effect(number, cx).map_or(Vec::new(), |e| e.bands);
+        let bands = self.effect(of, cx).map_or(Vec::new(), |e| e.bands);
         let Some((i, _)) = views::eq_hit(&bands, lane.get(), at) else {
             return false;
         };
         let by = f64::from(f32::from(e.delta.pixel_delta(px(40.0)).y));
-        let command = Command::Knob {
-            number,
+        let command = of.command(Command::Knob {
+            number: of.number,
             key: format!("{}.q", i + 1),
             value: bands[i].q * (by * 0.004).exp(),
-        };
-        self.band = (number, i + 1);
+        });
+        self.band = Some((of.clone(), i + 1));
         self.run(command, cx);
         true
     }
@@ -1250,7 +1318,7 @@ fn rgb_of(c: Hsla) -> Rgb {
 
 /// Something to press in the title bar. Windows moves the window by all of the
 /// bar that nothing covers, and a button alone does not count as covering it.
-fn clicked(what: impl IntoElement) -> impl IntoElement {
+pub fn clicked(what: impl IntoElement) -> impl IntoElement {
     div().flex_none().occlude().child(what)
 }
 
@@ -1411,5 +1479,6 @@ impl Render for Shell {
                 Part::Studio => v.children(self.deck(cx)),
             })
             .when(studio, |v| v.children(mixdown::panel(self, cx)))
+            .child(follower(cx.entity()))
     }
 }

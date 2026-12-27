@@ -530,10 +530,11 @@ impl Project {
         Ok(())
     }
 
-    pub fn chain(&mut self, rack: &Rack, track: usize, clip: usize) -> Option<Chain<'_>> {
+    /// The effects of a track, of a clip, by its place, or of the master.
+    pub fn chain(&mut self, rack: &Rack, i: usize) -> Option<Chain<'_>> {
         Some(match rack {
-            Rack::Track => chain_of!(self.tracks.get_mut(track)?),
-            Rack::Clip => chain_of!(self.clips.get_mut(clip)?),
+            Rack::Track => chain_of!(self.tracks.get_mut(i)?),
+            Rack::Clip => chain_of!(self.clips.get_mut(i)?),
             Rack::Master => chain_of!(&mut self.master),
         })
     }
@@ -649,12 +650,18 @@ impl Project {
         all.max_by(|a, b| a.1.total_cmp(&b.1)).map(|a| a.0)
     }
 
-    /// The marker a clip belongs to: of its track, before those of another.
+    /// The marker a clip belongs to: of its track, before those of another, and
+    /// the one it fits best.
     pub fn marker_of(&self, clip: usize) -> Option<usize> {
         let there = self.span(clip)?;
         let track = &self.clips[clip].track;
         let all = self.markers.iter().enumerate();
-        let all = all.map(|(i, m)| (i, shared(there, (m.start, m.end))));
+        // Of all that the two take up, how much they share.
+        let fits = |m: &Marker| {
+            let both = shared(there, (m.start, m.end));
+            both / (there.1.max(m.end) - there.0.min(m.start)).max(1e-9)
+        };
+        let all = all.map(|(i, m)| (i, fits(m)));
         let own = |i: usize| same(&self.markers[i].track, track);
         let most = all
             .filter(|m| m.1 > 1e-6)
@@ -1068,6 +1075,15 @@ pub fn not_on_master(effect: &str) -> String {
     format!("{effect} needs a whole sound: put it on a track or a clip, not on the master")
 }
 
+impl Project {
+    /// The clip of what a line is to sound like, when there is one.
+    pub fn reference(&self, marker: usize) -> Option<&str> {
+        let m = self.markers.get(marker).filter(|m| m.is_line())?;
+        let i = self.clip(&reference_name(&m.line))?;
+        Some(&self.clips[i].name)
+    }
+}
+
 fn reference_name(line: &str) -> String {
     format!("{REFERENCE}/{}", id(line))
 }
@@ -1448,6 +1464,9 @@ mod tests {
         }
         let of: Vec<_> = (0..3).map(|c| p.marker_of(c)).collect();
         assert_eq!(of, [Some(0), Some(1), Some(1)]);
+        // A longer one over the same seconds does not take it.
+        p.add_marker("scene", "Guard", (0.0, 60.0)).unwrap();
+        assert_eq!(p.marker_of(1), Some(1));
         assert_eq!((p.clip_of(0), p.clip_of(1)), (Some(0), Some(1)));
     }
 

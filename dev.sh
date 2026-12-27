@@ -1,73 +1,52 @@
 #!/usr/bin/env bash
-# Development loop: rebuild and restart Auriscope whenever a source file is
-# saved.
+# Auriscope as it is being written: builds it, opens it, and at every change of
+# the source builds it again and opens it anew where it was.
 #
-#   ./dev.sh
-#   ./dev.sh path/to.wav     # always opens this one
+#   ./dev.sh [FILE]
 #
-# Rust has no practical hot reload, so this restarts the process.
-#
-# Uses inotifywait when inotify-tools is installed, otherwise polls once a
-# second, so it works with nothing installed at all.
+# A build that fails leaves the window that is open alone, and so does a
+# recording until it is over. Closing the window ends it. Needs jq.
 set -uo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")"
+cd "$(dirname "$(realpath "$0")")"
 
-FILE="${1:-}"
-WATCH=(src app assets Cargo.toml build.rs)
-APP_PID=""
-
-say() { printf '\033[1;36m%s\033[0m\n' "$*"; }
-
-stop() {
-  [ -n "$APP_PID" ] || return 0
-  kill "$APP_PID" 2>/dev/null
-  # Do not wait forever if it declines to go.
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
-    kill -0 "$APP_PID" 2>/dev/null || break
-    sleep 0.2
-  done
-  kill -KILL "$APP_PID" 2>/dev/null
-  wait "$APP_PID" 2>/dev/null
-  APP_PID=""
-}
-
-# Rebuild, then restart. A build failure leaves the running window alone, so
-# you keep looking at the last version that worked while you fix it.
-cycle() {
-  say "── building ─────────────────────────────────────────"
-  if ! cargo build; then
-    say "build failed; leaving the running window as it was"
-    return
-  fi
-  stop
-  if [ -n "$FILE" ]; then
-    ./target/debug/auriscope "$FILE" &
-  else
-    ./target/debug/auriscope &
-  fi
-  APP_PID=$!
-  say "running (pid $APP_PID) — save a file to reload, Ctrl-C to stop"
-}
-
-cleanup() { stop; [ -n "${STAMP:-}" ] && rm -f "$STAMP"; }
-trap cleanup EXIT
+APP=$PWD/target/debug/auriscope
+SEEN=$(mktemp)
+PID=
+trap 'rm -f "$SEEN"; [ -z "$PID" ] || kill "$PID" 2>/dev/null' EXIT
 trap 'exit 0' INT TERM HUP
 
-cycle
-if command -v inotifywait >/dev/null 2>&1; then
-  while inotifywait -qq -r -e close_write,move,create --include '.*\.(rs|toml)$' "${WATCH[@]}"; do
-    cycle
-  done
-else
-  # Portable fallback, needing nothing installed: poll for a source file newer
-  # than the last cycle. One second of latency, no measurable cost.
-  STAMP="$(mktemp)"
-  while sleep 1; do
-    changed="$(find "${WATCH[@]}" -type f \( -name '*.rs' -o -name '*.toml' \) \
-      -newer "$STAMP" -print -quit 2>/dev/null)"
-    if [ -n "$changed" ]; then
-      touch "$STAMP"
-      cycle
-    fi
-  done
-fi
+build() { cargo build --quiet --workspace --features auriscope-app/driver; }
+ctl() { "$APP" ctl "$@" 2>/dev/null; }
+# What was changed since the last build.
+changed() { find src app assets Cargo.toml Cargo.lock build.rs -type f -newer "$SEEN" -print -quit | grep -q .; }
+start() { "$APP" "$@" & PID=$!; }
+
+touch "$SEEN"
+build || exit
+[ $# = 0 ] || set -- "$(realpath "$1")"
+start "$@"
+
+while kill -0 "$PID" 2>/dev/null; do
+  sleep 1
+  changed || continue
+  # Whoever is writing may not be done yet.
+  while changed; do touch "$SEEN"; sleep 3; done
+  echo "dev: building"
+  build || { echo "dev: it does not build; the window stays as it was"; continue; }
+  kill -0 "$PID" 2>/dev/null || break
+  while [ "$(ctl state | jq -r '.studio.phase // empty')" = recording ]; do sleep 1; done
+  ctl save >/dev/null
+  was=$(ctl state)
+  kill "$PID"; wait "$PID" 2>/dev/null
+  file=$(jq -r '.studio.project // .file // empty' <<<"$was")
+  start ${file:+"$file"}
+  for _ in $(seq 50); do ctl state >/dev/null && break; sleep 0.2; done
+  ctl wait >/dev/null
+  if [ "$(jq -r '.studio.project // empty' <<<"$was")" ]; then
+    ctl track "$(jq -r .studio.track <<<"$was")" >/dev/null
+    ctl view $(jq -r '.studio.view | map(tostring) | join(" ")' <<<"$was") >/dev/null
+        ctl seek "$(jq -r .studio.at <<<"$was")" >/dev/null
+    [ "$(jq -r .studio.script_window <<<"$was")" != true ] || ctl script_panel on >/dev/null
+  fi
+  echo "dev: open again"
+done
