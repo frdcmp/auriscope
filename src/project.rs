@@ -738,7 +738,9 @@ impl Project {
             bail!("it is the only track");
         }
         let gone = self.tracks.remove(track);
-        self.master_at = self.master_at.map(|at| at - usize::from(track < at));
+        let at = self.master_at.map(|at| at - usize::from(track < at));
+        // Last again when the one under it goes.
+        self.master_at = at.filter(|at| *at < self.tracks.len());
         for t in &mut self.tracks {
             if same(&t.output, &gone.name) {
                 t.output = gone.output.clone();
@@ -2116,6 +2118,11 @@ mod tests {
         p.move_track(2, 2).unwrap();
         p.add_track("d").unwrap();
         assert_eq!((names(&p), p.master_at), ("abdM".into(), None));
+        // So it is when the one under it is removed.
+        p.move_track(3, 2).unwrap();
+        p.remove_track(2).unwrap();
+        p.add_track("e").unwrap();
+        assert_eq!((names(&p), p.master_at), ("abeM".into(), None));
     }
 
     #[test]
