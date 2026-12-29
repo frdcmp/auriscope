@@ -996,51 +996,6 @@ pub fn levels(l: Level) -> impl IntoElement {
     .size_full()
 }
 
-/// What comes out, along the screen: left over right, or the one there is, and
-/// the decibels under them.
-pub fn out(l: Level, stereo: bool) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |b, _, window, cx| {
-            let (x, y, w, h) = flat(b);
-            let of = if stereo { 2 } else { 1 };
-            let tall = (h - 16.0 - 2.0 * (of - 1) as f32) / of as f32;
-            let end = 6.0;
-            let place = |db: f32| w * ((db - METER_DB) / (end - METER_DB)).clamp(0.0, 1.0);
-            for (i, (now, held)) in l.now.into_iter().zip(l.held).take(of).enumerate() {
-                let y = y + i as f32 * (tall + 2.0);
-                window.paint_quad(fill(rect(x, y, w, tall), theme::back()));
-                for (from, to, colour) in [
-                    (METER_DB, -12.0, theme::good()),
-                    (-12.0, 0.0, theme::warn()),
-                    (0.0, end, theme::red()),
-                ] {
-                    let (l, r) = (place(from), place(amp_to_db(now).min(to)));
-                    // Faint, where it could be.
-                    let all = rect(x + l, y, place(to) - l, tall);
-                    window.paint_quad(fill(all, colour.opacity(0.07)));
-                    if r > l {
-                        window.paint_quad(fill(rect(x + l, y, r - l, tall), colour));
-                    }
-                    let held = amp_to_db(held);
-                    if held > from && (held <= to || to == end) {
-                        let line = rect(x + place(held) - 1.5, y, 1.5, tall);
-                        window.paint_quad(fill(line, colour));
-                    }
-                }
-            }
-            for db in [-48.0, -36.0, -24.0, -18.0, -12.0, -6.0, -3.0, 0.0f32] {
-                let at = x + place(db);
-                let says = format!("{}", db.abs());
-                let back = says.len() as f32 * 3.3;
-                window.paint_quad(fill(rect(at, y + h - 16.0, 1.0, 3.0), theme::line()));
-                label(says, (at - back, y + h - 6.0), theme::dim(), window, cx);
-            }
-        },
-    )
-    .size_full()
-}
-
 /// Between left and right, from the middle.
 pub fn pan(to: f32, colour: Hsla, lane: Lane) -> impl IntoElement {
     canvas(

@@ -237,9 +237,8 @@ pub fn does(id: &str, suite: &Suite, cx: &App) -> Does {
         true => s.selection.or(bounds),
         false => p.selection.map(|(a, b)| (a / p.rate(), b / p.rate())),
     };
-    // With the master chosen its effects go on and off, and no track is muted.
+    // With the master chosen it is the one these are about.
     let master = s.rack == project::Rack::Master;
-    let track = s.track_now().filter(|_| !master);
     let channel = match master {
         true => s.project().map(|p| &p.master),
         false => s.track_now(),
@@ -312,13 +311,13 @@ pub fn does(id: &str, suite: &Suite, cx: &App) -> Does {
             name: None,
             stereo: false,
         }),
-        "mute_track" => track.map(|t| MuteTrack {
+        "mute_track" => channel.map(|t| MuteTrack {
             on: !t.mute,
-            track: None,
+            track: master.then(|| MASTER.into()),
         }),
-        "solo_track" => track.map(|t| Solo {
+        "solo_track" => channel.map(|t| Solo {
             on: !t.solo,
-            track: None,
+            track: master.then(|| MASTER.into()),
         }),
         "track_effects" => channel.map(|t| TrackEffects {
             on: !t.effects_on,

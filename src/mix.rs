@@ -129,17 +129,19 @@ pub fn faders(volume_db: f32, pan: f32) -> (f32, f32) {
 
 /// The tracks that are heard when it plays, and the groups they go through:
 /// those that are not muted, or alone. A group that is alone is heard with all
-/// that goes to it.
+/// that goes to it. The master is the group of all of them.
 pub fn audible(project: &Project) -> Vec<usize> {
     let all = 0..project.tracks.len();
     let of = |i: usize| &project.tracks[i];
-    if !project.tracks.iter().any(|t| t.solo) {
-        let on = |i: &usize| !of(*i).mute && project.above(*i).iter().all(|g| !of(*g).mute);
-        return all.filter(on).collect();
+    let on = |i: &usize| !of(*i).mute && project.above(*i).iter().all(|g| !of(*g).mute);
+    let master = &project.master;
+    if !master.solo && !project.tracks.iter().any(|t| t.solo) {
+        return all.filter(|i| !master.mute && on(i)).collect();
     }
     let own = |i: &usize| {
         let mut above = project.above(*i).into_iter();
-        of(*i).solo || !of(*i).mute && above.any(|g| of(g).solo)
+        let group = !of(*i).mute && above.any(|g| of(g).solo);
+        of(*i).solo || group || master.solo && on(i)
     };
     let own: Vec<usize> = all.clone().filter(own).collect();
     let through: Vec<usize> = own.iter().flat_map(|i| project.above(*i)).collect();
@@ -156,6 +158,7 @@ pub fn group_alone(project: &Project, group: usize) -> Vec<usize> {
     }
     p.tracks[group].mute = false;
     p.tracks[group].output.clear();
+    (p.master.mute, p.master.solo) = (false, false);
     let on = audible(&p).into_iter();
     let mut all: Vec<_> = on.filter(|i| below.contains(i)).collect();
     all.push(group);
@@ -634,7 +637,18 @@ mod tests {
         p.tracks[some].solo = false;
         p.tracks[1].solo = true;
         assert_eq!(audible(&p), [1]);
+        // The master is a group too: of everything.
+        p.master.solo = true;
+        assert_eq!(audible(&p), [0, 1, 2, 3]);
+        p.tracks[all].mute = true;
+        assert_eq!(audible(&p), [1]);
+        (p.tracks[all].mute, p.master.solo) = (false, false);
+        p.master.mute = true;
+        assert_eq!(audible(&p), [1]);
         p.tracks[1].solo = false;
+        assert!(audible(&p).is_empty() && first(&p) == 0.0);
+        assert_eq!(group_alone(&p, all), [0, 2, 3]);
+        p.master.mute = false;
 
         // By itself it does not go through its groups.
         let x = tone(1.0);

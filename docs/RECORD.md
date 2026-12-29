@@ -123,7 +123,9 @@ sample_rate = 48000
 scripts = ["data/imported/scripts/Orc voices.xlsx"]   # that came in
 ripple = true                   # what gets longer moves what comes after
 
-[master]                        # volume_db, pan, [[master.effect]]
+# master_at = 1               # how many tracks are over the master in the list; left out: all
+
+[master]                        # volume_db, pan, mute, solo, [[master.effect]]
 stereo = true                   # what comes out; false: left and right together
 volume_db = 0.0
 
@@ -227,14 +229,15 @@ first *Automatic*, the louder of the inputs, and of a stereo track 1 and 2.
 Press the rings to change it at any time (`ctl track_channels stereo`): no recording is
 touched. A sound dropped on an empty track makes it what the sound is.
 
-Under the tracks, always in sight, is the **Master**, where all of them go: press it for its
-effects, its fader and its pan. Its meter is what comes out, with the highest peak beside it. It has rings too: two at
+Among the tracks, at first the last, is the **Master**, where all of them go: press it for its
+effects, its fader and its pan. It is a group like the others, of everything: **M** silences all of it, and
+**S** lets all of it be heard, whatever else is alone (`ctl mute_track on master`, `ctl solo on master`). How loud it is, and its highest peak, are by its fader. It has rings too: two at
 first, and with one (`ctl track_channels mono master`) left and right are put together after everything
 else, and so are the files exported through it. The tracks stay as they are: a mono voice with
 a stereo reverb on it is stereo until there.
 
 Drag a clip to another track; one in several pieces goes with all of them. Drag a track or a
-group by its name up or down the list (`ctl move_track N`). The **right button**
+group, or the Master, by its name up or down the list (`ctl move_track N`). The **right button**
 of the mouse opens a menu for what is under it: a track, a clip, a marker, an effect among the
 inserts, an empty part of a track, or the place under the tracks, where tracks are added.
 

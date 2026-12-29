@@ -2,7 +2,7 @@
 //! with their names and their sound, and what is being recorded.
 
 use auriscope::analysis::pyramid::Bin;
-use auriscope::project::{GAP, Project};
+use auriscope::project::{GAP, MASTER, Project, Rack};
 use gpui_kit::{
     App, Bounds, ContentMask, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled,
     Window, canvas, fill, point, px,
@@ -163,13 +163,21 @@ fn refers(s: &Studio, lane: usize) -> bool {
 
 /// Where each lane is, from the top of the first.
 pub struct Lanes {
-    /// One more than there are lanes: the last is where they end.
-    edges: Vec<f32>,
+    /// The top and the height of each track, and of the master, the last.
+    all: Vec<(f32, f32)>,
+    /// Their numbers as they are listed.
+    listed: Vec<usize>,
+    /// All of them together.
+    long: f32,
+    /// The one that is over the others, and how high: 1 while it is held.
+    pub lifted: Option<(usize, f32)>,
+    /// The place that is free for it.
+    pub free: Option<(f32, f32)>,
     room: f32,
     rows: Rows,
 }
 
-/// How tall a group is at first: there is only a meter in it.
+/// How tall a group is at first: there is nothing on it.
 pub const GROUP: f32 = 62.0;
 
 impl Lanes {
@@ -189,43 +197,104 @@ impl Lanes {
         let room = room.max(1.0);
         let groups = tracks.iter().filter(|t| t.group).count();
         let own = (0..tracks.len()).filter(|i| tracks[*i].height.is_none());
-        let left = room - groups as f32 * GROUP - own.map(further).sum::<f32>();
+        let master = p.master.height.unwrap_or(GROUP);
+        let left = room - master - groups as f32 * GROUP - own.map(further).sum::<f32>();
         let audio = (tracks.len() - groups).max(1) as f32;
         let usual = (left / audio).clamp(LANE.0, LANE.1);
-        let mut edges = vec![0.0];
-        let mut at = 0.0;
-        for (i, t) in tracks.iter().enumerate() {
+        let tall = |i: usize| {
+            let Some(t) = tracks.get(i) else {
+                return master;
+            };
             let usual = match () {
                 () if t.group => GROUP,
                 () if more(i) => usual.max(REFERRED),
                 () => usual,
             };
-            at += t.height.unwrap_or(usual + further(i));
-            edges.push(at);
-        }
-        Self { edges, room, rows }
+            t.height.unwrap_or_else(|| usual + further(i))
+        };
+        let listed = p.listed();
+        let all = (0..listed.len()).map(|i| (0.0, tall(i))).collect();
+        let new = Self {
+            all,
+            listed,
+            long: 0.0,
+            lifted: None,
+            free: None,
+            room,
+            rows,
+        };
+        new.stacked()
     }
 
+    /// One under the other, as they are listed.
+    fn stacked(mut self) -> Self {
+        let mut at = 0.0;
+        for &i in &self.listed {
+            self.all[i].0 = at;
+            at += self.all[i].1;
+        }
+        self.long = at;
+        self
+    }
+
+    /// With one of them at another place of the list, from 0.
+    fn moved(mut self, lane: usize, to: usize) -> Self {
+        self.listed.retain(|i| *i != lane);
+        self.listed.insert(to.min(self.listed.len()), lane);
+        self.stacked()
+    }
+
+    /// The place in the list of one that is held with its top here. It takes the
+    /// place of another when its edge is over the middle of it.
+    pub fn goes(&self, lane: usize, top: f32) -> usize {
+        let (own, low) = (self.top(lane), top + self.high(lane));
+        let over = |i: &&usize| {
+            let mid = self.top(**i) + self.high(**i) / 2.0;
+            **i != lane && mid <= if self.top(**i) < own { top } else { low }
+        };
+        self.listed.iter().filter(over).count()
+    }
+
+    /// Their numbers, as they are listed.
+    pub fn order(&self) -> &[usize] {
+        &self.listed
+    }
+
+    /// How many tracks there are. The lane of this number is the master's,
+    /// wherever it is among them.
     pub fn len(&self) -> usize {
-        self.edges.len() - 1
+        self.all.len() - 1
+    }
+
+    /// Its place in the list.
+    pub fn listed(&self, lane: usize) -> usize {
+        self.listed.iter().position(|i| *i == lane).unwrap_or(0)
+    }
+
+    /// Where the last one ends.
+    pub fn end(&self) -> f32 {
+        self.long
     }
 
     pub fn top(&self, lane: usize) -> f32 {
-        let last = self.edges.len() - 1;
-        self.edges[lane.min(last)]
+        self.all.get(lane).map_or(self.end(), |l| l.0)
     }
 
     pub fn high(&self, lane: usize) -> f32 {
-        self.top(lane + 1) - self.top(lane)
+        self.all.get(lane).map_or(0.0, |l| l.1)
+    }
+
+    fn is_at(&self, lane: usize, down: f32) -> bool {
+        (self.top(lane)..self.top(lane) + self.high(lane)).contains(&down)
     }
 
     fn at(&self, down: f32) -> Option<usize> {
-        (0..self.len()).find(|i| (self.top(*i)..self.top(i + 1)).contains(&down))
+        (0..self.len()).find(|i| self.is_at(*i, down))
     }
 
     /// How much of them there is to scroll.
     pub fn over(&self) -> f32 {
-        (self.top(self.len()) - self.room).max(0.0)
+        (self.end() - self.room).max(0.0)
     }
 
     /// For the tracks that are left when `but` are this tall together.
@@ -234,11 +303,46 @@ impl Lanes {
     }
 }
 
+/// As they are seen: one that is held is where the pointer has it, and the others
+/// make room for it.
 pub fn lanes(s: &Studio, space: f32) -> Lanes {
+    let mut all = resting(s, space);
+    let held = s.carrying.filter(|c| c.lane <= all.len());
+    if let Some(c) = held {
+        all = all.moved(c.lane, c.to);
+        all.free = Some(all.all[c.lane]);
+        all.lifted = Some((c.lane, 1.0));
+    }
+    if let (Some(slide), Some(p)) = (&s.slide, s.project())
+        && let Some(done) = slide.done()
+    {
+        for (i, lane) in all.all.iter_mut().enumerate() {
+            let name = p.tracks.get(i).map_or(MASTER, |t| &t.name);
+            if held.is_none() && slide.over.as_deref() == Some(name) {
+                all.free = Some(*lane);
+                all.lifted = Some((i, 1.0 - done));
+            }
+            if let Some((_, from)) = slide.from.iter().find(|f| f.0 == name) {
+                lane.0 = from + (lane.0 - from) * done;
+            }
+        }
+    }
+    if let Some(c) = held {
+        all.all[c.lane].0 = c.top;
+    }
+    all
+}
+
+/// As they are in the project.
+pub fn resting(s: &Studio, space: f32) -> Lanes {
     match s.project() {
         Some(p) => Lanes::new(p, s.mark, |i| refers(s, i), space - RULER),
         None => Lanes {
-            edges: vec![0.0],
+            all: vec![(0.0, 0.0)],
+            listed: vec![0],
+            long: 0.0,
+            lifted: None,
+            free: None,
             room: 1.0,
             rows: Rows::default(),
         },
@@ -261,6 +365,13 @@ pub fn lane_at(s: &Studio, b: Bounds<Pixels>, y: Pixels) -> Option<usize> {
     let down = f32::from(y - b.origin.y) - RULER;
     let lanes = lanes(s, f32::from(b.size.height));
     (down >= 0.0).then(|| lanes.at(down + s.scroll))?
+}
+
+/// Whether the master is under the pointer.
+pub fn on_master(s: &Studio, b: Bounds<Pixels>, y: Pixels) -> bool {
+    let down = f32::from(y - b.origin.y) - RULER;
+    let lanes = lanes(s, f32::from(b.size.height));
+    s.project().is_some() && down >= 0.0 && lanes.is_at(lanes.len(), down + s.scroll)
 }
 
 /// What the pointer would take hold of, of a marker.
@@ -411,13 +522,12 @@ struct Scene {
     lanes: Lanes,
     parts: Vec<Parts>,
     scroll: f32,
+    /// The chosen one; the number after the last is the master.
     track: usize,
     flags: Vec<Flag>,
     marks: Vec<Mark>,
     live: Option<Live>,
     landing: Vec<Landed>,
-    /// Which lanes are groups.
-    groups: Vec<bool>,
     selection: Option<(f32, f32)>,
     head: f32,
 }
@@ -590,7 +700,6 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     let redone = s.room.filter(|_| recording).and_then(|r| r.of);
     let there = s.clips.iter().filter(|c| Some(c.of) != redone);
     let (top, under): (Vec<_>, Vec<_>) = there.partition(|c| Some(c.of) == s.cur);
-    let groups = project.tracks.iter().map(|t| t.group).collect();
     let marks = under.into_iter().chain(top).filter_map(mark).collect();
     let live = s.room.map(|r| {
         let (name, long) = match &s.phase {
@@ -676,11 +785,13 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
         lanes,
         parts,
         scroll: s.scroll,
-        track: s.track,
+        track: match s.rack {
+            Rack::Master => project.tracks.len(),
+            _ => s.track,
+        },
         marks,
         live,
         landing,
-        groups,
         selection: s.selection.map(|(a, b)| (place(a), place(b))),
         head: place(s.head),
     })
@@ -731,66 +842,85 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
             let above = RULER;
             let area = of(y + above, (h - above).max(0.0));
             window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
-                times(scene.view, RATE, area, false, window, cx);
                 let top = |lane: usize| y + above + scene.lanes.top(lane) - scene.scroll;
                 let high = |lane: usize| scene.lanes.high(lane);
                 let inner = |lane: usize| {
                     let (from, tall) = scene.parts[lane].clips;
                     (top(lane) + from, tall)
                 };
-                for (lane, parts) in scene.parts.iter().enumerate() {
-                    if scene.groups[lane] {
-                        window.paint_quad(fill(of(top(lane), high(lane)), theme::panel()));
-                    }
-                    if lane == scene.track {
-                        let all = of(top(lane), high(lane));
+                let lifted = scene.lanes.lifted.map(|l| l.0);
+                // First those that lie, then the one that is over them.
+                let paint = |over: bool, window: &mut Window, cx: &mut App| {
+                    let on = |lane: usize| (Some(lane) == lifted) == over;
+                    let all = of(top(scene.track), high(scene.track));
+                    if on(scene.track) {
                         window.paint_quad(fill(all, theme::ink().opacity(0.025)));
                     }
-                    let (from, tall) = parts.flags;
-                    let all = of(top(lane) + from, tall);
-                    window.paint_quad(fill(all, theme::card()));
-                    let (from, tall) = parts.refers;
-                    let all = of(top(lane) + from, tall);
-                    window.paint_quad(fill(all, theme::card().opacity(0.6)));
-                    let line = of(top(lane + 1) - 1.0, 1.0);
-                    window.paint_quad(fill(line, theme::line()));
-                }
-                for f in &scene.flags {
-                    let Some(lane) = f.lane else { continue };
-                    let parts = scene.parts[lane];
-                    if f.current {
-                        // Where it is recorded.
-                        let all = bar(f.from, f.to, (x, w), top(lane), high(lane));
-                        window.paint_quad(fill(all, f.colour.opacity(0.04)));
+                    for lane in (0..=scene.lanes.len()).filter(|l| on(*l)) {
+                        let line = of(top(lane) + high(lane) - 1.0, 1.0);
+                        window.paint_quad(fill(line, theme::line()));
                     }
-                    let (from, tall) = parts.refers;
-                    if tall > 0.0 {
-                        reference(f, (x, w), (top(lane) + from, tall), window, cx);
+                    for (lane, parts) in scene.parts.iter().enumerate().filter(|p| on(p.0)) {
+                        let (from, tall) = parts.flags;
+                        let all = of(top(lane) + from, tall);
+                        window.paint_quad(fill(all, theme::card()));
+                        let (from, tall) = parts.refers;
+                        let all = of(top(lane) + from, tall);
+                        window.paint_quad(fill(all, theme::card().opacity(0.6)));
                     }
-                    let (from, tall) = flag_row(&scene.lanes, parts, f.of);
-                    let named = tall > 0.0;
-                    if named {
-                        flag(f, (x, w), (top(lane) + from, tall), window, cx);
+                    for f in &scene.flags {
+                        let Some(lane) = f.lane.filter(|l| on(*l)) else {
+                            continue;
+                        };
+                        let parts = scene.parts[lane];
+                        if f.current {
+                            // Where it is recorded.
+                            let all = bar(f.from, f.to, (x, w), top(lane), high(lane));
+                            window.paint_quad(fill(all, f.colour.opacity(0.04)));
+                        }
+                        let (from, tall) = parts.refers;
+                        if tall > 0.0 {
+                            reference(f, (x, w), (top(lane) + from, tall), window, cx);
+                        }
+                        let (from, tall) = flag_row(&scene.lanes, parts, f.of);
+                        let named = tall > 0.0;
+                        if named {
+                            flag(f, (x, w), (top(lane) + from, tall), window, cx);
+                        }
+                        // The chosen one is drawn as the place that is recorded next.
+                        if f.empty && !f.current {
+                            waiting(f, !named, (x, w), inner(lane), window, cx);
+                        }
                     }
-                    // The chosen one is drawn as the place that is recorded next.
-                    if f.empty && !f.current {
-                        waiting(f, !named, (x, w), inner(lane), window, cx);
+                    for m in scene.marks.iter().filter(|m| on(m.lane)) {
+                        clip(m, (x, w), inner(m.lane), window, cx);
                     }
+                    for l in scene.landing.iter().filter(|l| on(l.lane)) {
+                        landed(l, (x, w), inner(l.lane), window, cx);
+                    }
+                    // Before the start there is only room.
+                    let start = frame_x(scene.view, x, w, 0.0) - x;
+                    if start > 0.0 {
+                        let before = rect(x, y + above, start, h - above);
+                        window.paint_quad(fill(before, theme::back().opacity(0.8)));
+                    }
+                    if let Some(l) = scene.live.as_ref().filter(|l| on(l.lane)) {
+                        live(l, (x, w), inner(l.lane), window, cx);
+                    }
+                };
+                times(scene.view, RATE, area, false, window, cx);
+                if let Some((from, tall)) = scene.lanes.free {
+                    let free = of(y + above + from - scene.scroll, tall);
+                    window.paint_quad(fill(free, theme::shade(0.4)));
                 }
-                for m in &scene.marks {
-                    clip(m, (x, w), inner(m.lane), window, cx);
-                }
-                for l in &scene.landing {
-                    landed(l, (x, w), inner(l.lane), window, cx);
-                }
-                // Before the start there is only room.
-                let start = frame_x(scene.view, x, w, 0.0) - x;
-                if start > 0.0 {
-                    let before = rect(x, y + above, start, h - above);
-                    window.paint_quad(fill(before, theme::back().opacity(0.8)));
-                }
-                if let Some(l) = &scene.live {
-                    live(l, (x, w), inner(l.lane), window, cx);
+                paint(false, window, cx);
+                if let Some(lane) = lifted {
+                    let bounds = of(top(lane), high(lane));
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        window.paint_quad(fill(bounds, theme::card()));
+                        times(scene.view, RATE, bounds, false, window, cx);
+                        paint(true, window, cx);
+                    });
                 }
             });
             if let Some((a, b)) = scene.selection {
@@ -1044,10 +1174,10 @@ mod tests {
         for name in ["a", "b", "c"] {
             p.add_track(name).unwrap();
         }
-        let usual = Lanes::new(&p, None, |_| false, 450.0);
+        let usual = Lanes::new(&p, None, |_| false, 450.0 + GROUP);
         assert_eq!((usual.len(), usual.high(1), usual.over()), (3, 150.0, 0.0));
         p.tracks[1].height = Some(400.0);
-        let l = Lanes::new(&p, None, |_| false, 450.0);
+        let l = Lanes::new(&p, None, |_| false, 450.0 + GROUP);
         // The one above stays, the one under goes down.
         assert_eq!([l.top(0), l.top(1), l.top(2)], [0.0, 150.0, 550.0]);
         assert_eq!([l.high(0), l.high(1), l.high(2)], [150.0, 400.0, 150.0]);
@@ -1058,8 +1188,30 @@ mod tests {
         // A group is low, and the others share the rest.
         p.tracks[1].height = None;
         p.add_group("g").unwrap();
-        let l = Lanes::new(&p, None, |_| false, 450.0 + GROUP);
+        let l = Lanes::new(&p, None, |_| false, 450.0 + 2.0 * GROUP);
         assert_eq!([l.high(0), l.high(3), l.over()], [150.0, GROUP, 0.0]);
+        // The master comes after them, and is none of them.
+        assert_eq!([l.top(4), l.high(4)], [450.0 + GROUP, GROUP]);
+        assert_eq!((l.len(), l.at(450.0 + GROUP)), (4, None));
+        p.master.height = Some(100.0);
+        let l = Lanes::new(&p, None, |_| false, 450.0 + GROUP + 100.0);
+        assert_eq!([l.high(0), l.high(4), l.over()], [150.0, 100.0, 0.0]);
+        // Or among them.
+        p.move_track(4, 1).unwrap();
+        let l = Lanes::new(&p, None, |_| false, 450.0 + GROUP + 100.0);
+        assert_eq!([l.top(0), l.top(4), l.top(1)], [0.0, 150.0, 250.0]);
+        assert_eq!(
+            (l.at(149.0), l.at(200.0), l.at(251.0)),
+            (Some(0), None, Some(1))
+        );
+        assert_eq!((l.listed(4), l.listed(1)), (1, 2));
+        // Held by its name: it takes a place when its edge is over the middle.
+        let at = |top| l.goes(4, top);
+        assert_eq!([at(150.0), at(76.0), at(74.0), at(0.0)], [1, 1, 0, 0]);
+        assert_eq!([at(224.0), at(226.0), at(l.end() - 100.0)], [1, 2, 4]);
+        let l = l.moved(0, 4);
+        assert_eq!(l.order(), [4, 1, 2, 3, 0]);
+        assert_eq!([l.top(4), l.top(1), l.top(0)], [0.0, 100.0, 400.0 + GROUP]);
     }
 
     #[test]
@@ -1078,7 +1230,7 @@ mod tests {
         for (track, from, to) in all {
             p.add_marker("m", track, (from, to)).unwrap();
         }
-        let l = Lanes::new(&p, None, |_| false, 300.0);
+        let l = Lanes::new(&p, None, |_| false, 300.0 + GROUP);
         assert_eq!(
             (&l.rows.of[..], &l.rows.many[..]),
             (&[0, 1, 0, 0][..], &[2, 1][..])
@@ -1088,12 +1240,12 @@ mod tests {
         assert_eq!(flag_row(&l, parts, 0), (FLAGS, FLAGS));
         assert_eq!(flag_row(&l, parts, 1), (0.0, FLAGS));
         // The chosen one changes places with those under it, and with theirs.
-        let l = Lanes::new(&p, Some(1), |_| false, 300.0);
+        let l = Lanes::new(&p, Some(1), |_| false, 300.0 + GROUP);
         assert_eq!(
             (&l.rows.of[..], &l.rows.many[..]),
             (&[1, 0, 0, 1][..], &[2, 1][..])
         );
-        let l = Lanes::new(&p, Some(3), |_| false, 300.0);
+        let l = Lanes::new(&p, Some(3), |_| false, 300.0 + GROUP);
         assert_eq!(l.rows.of, [0, 1, 0, 0]);
         // In a low lane the clips keep their room.
         let low = Parts::new(70.0, 3, false);

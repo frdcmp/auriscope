@@ -1,7 +1,7 @@
 //! What the right button of the mouse opens in the Studio: on a track, a clip, a
 //! marker, an effect, or where there is nothing. What is under it is chosen first.
 
-use auriscope::project::{MASTER, Project, bare};
+use auriscope::project::{MASTER, Project, Rack, bare};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Side, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -14,7 +14,7 @@ use gpui_kit::{
 use crate::control::Command;
 use crate::stage::{What, near_stop};
 use crate::suite::Suite;
-use crate::track::{self, RULER, flag_at, hold, lane_at, reference_at, time_at};
+use crate::track::{self, RULER, flag_at, hold, lane_at, on_master, reference_at, time_at};
 use crate::window::Shell;
 use crate::{keys, press, text, theme};
 
@@ -157,6 +157,13 @@ impl Outputs {
     }
 }
 
+/// Where a track is in the list, from 1, and how many there are, with the master.
+fn places(p: &Project, track: usize) -> (usize, usize) {
+    let all = p.listed();
+    let at = all.iter().position(|i| *i == track);
+    (at.unwrap_or(0) + 1, all.len())
+}
+
 impl Shell {
     fn rows(&self, cx: &Context<Self>) -> Rows {
         Rows {
@@ -227,7 +234,8 @@ impl Shell {
             return;
         };
         let has = s.references.iter().any(|r| r.1.lane == i);
-        let (many, only) = (p.tracks.len(), p.only_track(i));
+        let only = p.only_track(i);
+        let (at, many) = places(p, i);
         let outputs = Outputs::of(p, i);
         let rows = self.rows(cx);
         self.open_menu(e.position, window, cx, move |menu, window, cx| {
@@ -266,13 +274,50 @@ impl Shell {
                 .submenu_with_icon(hand(), text::ADD_TRACK, window, cx, move |m, _, _| {
                     adds.add(m)
                 })
-                .item(rows.run(text::MOVE_UP, "", i > 0, place(i)))
-                .item(rows.run(text::MOVE_DOWN, "", i + 1 < many, place(i + 2)))
+                .item(rows.run(text::MOVE_UP, "", at > 1, place(at - 1)))
+                .item(rows.run(text::MOVE_DOWN, "", at < many, place(at + 1)))
                 .separator()
                 .item(rows.ask(text::REMOVE_ASKS, !only, move |this, _, cx| {
                     this.removing = Some(t.name.clone());
                     cx.notify();
                 }))
+        });
+    }
+
+    /// The master can't be removed, go to another group or have another name.
+    pub fn master_menu(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if self.no_menu(cx) {
+            return;
+        }
+        self.typing = None;
+        let of = Rack::Master;
+        self.run(Command::Rack { of }, cx);
+        let Some(p) = self.studio.read(cx).project() else {
+            return;
+        };
+        let (label, on) = match p.master.stereo {
+            true => (text::MAKE_MONO, false),
+            false => (text::MAKE_STEREO, true),
+        };
+        let track = Some(MASTER.to_owned());
+        let (at, many) = places(p, p.tracks.len());
+        let rows = self.rows(cx);
+        self.open_menu(e.position, window, cx, move |menu, window, cx| {
+            let adds = rows.clone();
+            let icon = Some(press::over(true));
+            menu.item(rows.run(label, "", true, Command::TrackStereo { on, track }))
+                .separator()
+                .submenu_with_icon(icon, text::ADD_TRACK, window, cx, move |m, _, _| {
+                    adds.add(m)
+                })
+                .item(rows.run(text::MOVE_UP, "", at > 1, Command::MoveTrack { to: at - 1 }))
+                .item(rows.run(
+                    text::MOVE_DOWN,
+                    "",
+                    at < many,
+                    Command::MoveTrack { to: at + 1 },
+                ))
         });
     }
 
@@ -321,6 +366,9 @@ impl Shell {
         let t = time_at(s.view, b, e.position.x).max(0.0);
         if e.position.y < b.origin.y + px(RULER) {
             return;
+        }
+        if on_master(s, b, e.position.y) {
+            return self.master_menu(e, window, cx);
         }
         let Some(lane) = lane_at(s, b, e.position.y) else {
             return self.add_menu(e, window, cx);

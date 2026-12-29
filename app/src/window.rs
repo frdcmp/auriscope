@@ -115,9 +115,6 @@ pub struct Shell {
     pub adding: Option<Adding>,
     /// What the right button opened.
     pub menu: Option<menus::Open>,
-    /// The track that is dragged, from 0, and between which it would go: before
-    /// this one.
-    pub carrying: Option<(usize, usize)>,
     /// The track that is about to be removed: it is asked.
     pub removing: Option<String>,
     /// The text of a line, as it is written.
@@ -255,7 +252,6 @@ impl Shell {
             typing: None,
             adding: None,
             menu: None,
-            carrying: None,
             removing: None,
             wording: None,
             note,
@@ -1415,6 +1411,9 @@ impl Render for Shell {
         // Dragged out again.
         if self.studio.read(cx).landing.is_some() && !cx.has_active_drag() {
             self.studio.update(cx, |s, _| s.landing = None);
+        }
+        if self.studio.read(cx).sliding() {
+            window.request_animation_frame();
         }
         let moving = self.studio.read(cx).moving();
         if moving {

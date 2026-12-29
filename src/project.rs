@@ -115,6 +115,9 @@ pub struct Project {
     /// What it was exported with last.
     #[serde(default, skip_serializing_if = "usual")]
     pub export: Export,
+    /// How many tracks are over the master in the list; none: all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_at: Option<usize>,
     #[serde(default = "master")]
     pub master: Track,
 
@@ -472,6 +475,7 @@ impl Project {
             kept: None,
             ripple: false,
             export: Export::default(),
+            master_at: None,
             master: master(),
             tracks: Vec::new(),
             clips: Vec::new(),
@@ -650,6 +654,34 @@ impl Project {
         Ok(self.tracks.len() - 1)
     }
 
+    /// The tracks as they are listed, with the master among them: it is the
+    /// number after the last.
+    pub fn listed(&self) -> Vec<usize> {
+        let master = self.tracks.len();
+        let mut all: Vec<_> = (0..master).collect();
+        all.insert(self.master_at.map_or(master, |at| at.min(master)), master);
+        all
+    }
+
+    /// To another place of the list, from 0; its number then.
+    pub fn move_track(&mut self, track: usize, to: usize) -> Result<usize> {
+        let mut all = self.listed();
+        if to >= all.len() {
+            bail!("there are {} tracks, with the master", all.len());
+        }
+        let master = self.tracks.len();
+        let from = all.iter().position(|i| *i == track);
+        let from = from.context("there is no such track")?;
+        let moved = all.remove(from);
+        all.insert(to, moved);
+        let at = all.iter().position(|i| *i == master);
+        // The last stays the last when others are added.
+        self.master_at = at.filter(|at| *at < master);
+        all.retain(|i| *i != master);
+        self.tracks = all.iter().map(|i| self.tracks[*i].clone()).collect();
+        Ok(all.iter().position(|i| *i == track).unwrap_or(master))
+    }
+
     /// `like`: `Track`, `Group`.
     pub fn free_track_name(&self, like: &str) -> String {
         let named = (1..).map(|n| format!("{like} {n}"));
@@ -706,6 +738,7 @@ impl Project {
             bail!("it is the only track");
         }
         let gone = self.tracks.remove(track);
+        self.master_at = self.master_at.map(|at| at - usize::from(track < at));
         for t in &mut self.tracks {
             if same(&t.output, &gone.name) {
                 t.output = gone.output.clone();
@@ -1386,7 +1419,7 @@ impl Project {
         let mut all = self.clone();
         all.tracks.push(Track {
             stereo: true,
-            solo: self.tracks.iter().any(|t| t.solo),
+            solo: self.master.solo || self.tracks.iter().any(|t| t.solo),
             ..Track::new("", "")
         });
         let clips = self
@@ -2057,6 +2090,32 @@ mod tests {
         (0..RATE as usize * 2)
             .map(|i| if on(i) { wave(i) } else { 0.0 })
             .collect()
+    }
+
+    #[test]
+    fn the_master_goes_anywhere_among_the_tracks() {
+        let mut p = Project::new();
+        for name in ["a", "b", "c"] {
+            p.add_track(name).unwrap();
+        }
+        let names = |p: &Project| -> String {
+            let name = |i: usize| p.tracks.get(i).map_or("M", |t| &t.name).to_owned();
+            p.listed().into_iter().map(name).collect()
+        };
+        assert_eq!(names(&p), "abcM");
+        assert_eq!(p.move_track(3, 0).unwrap(), 3);
+        assert_eq!(names(&p), "Mabc");
+        assert_eq!(p.move_track(2, 0).unwrap(), 0);
+        assert_eq!(names(&p), "cMab");
+        let text = toml::to_string(&p).unwrap();
+        assert_eq!(names(&Project::parse(&text).unwrap()), "cMab");
+        p.remove_track(0).unwrap();
+        assert_eq!(names(&p), "Mab");
+        assert!(p.move_track(0, 3).is_err());
+        // Last again, and what is added goes over it.
+        p.move_track(2, 2).unwrap();
+        p.add_track("d").unwrap();
+        assert_eq!((names(&p), p.master_at), ("abdM".into(), None));
     }
 
     #[test]

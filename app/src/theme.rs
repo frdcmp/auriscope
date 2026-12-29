@@ -50,6 +50,11 @@ pub fn grid(strong: bool) -> Hsla {
     rgba(if strong { 0xffffff1c } else { 0xffffff0a }).into()
 }
 
+/// What something held over the rest leaves dark.
+pub fn shade(much: f32) -> Hsla {
+    gpui_kit::black().opacity(much)
+}
+
 pub fn selection() -> Hsla {
     rgba(0x6eaafa2e).into()
 }

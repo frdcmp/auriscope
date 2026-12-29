@@ -34,7 +34,7 @@ use crate::flow::{self, Flow, Run, Step};
 use crate::model::View;
 use crate::prefs::Prefs;
 use crate::stage::LOW;
-use crate::track::lanes;
+use crate::track::{lanes, resting};
 use crate::{rack, text};
 
 /// Frames of the timeline in a second, whatever the project has.
@@ -191,6 +191,36 @@ pub struct Floating {
     shown: bool,
 }
 
+/// A track that is held by its name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Carrying {
+    pub lane: usize,
+    /// Its place in the list if it was let go now, from 0.
+    pub to: usize,
+    /// Where its top is, from the top of all the lanes.
+    pub top: f32,
+}
+
+/// How long lanes take to go to a new place.
+const SLIDE: Duration = Duration::from_millis(170);
+
+/// Lanes on their way: where each was, by its name, and since when they move.
+#[derive(Debug, Clone)]
+pub struct Slide {
+    pub from: Vec<(String, f32)>,
+    /// The one that was let go: it is over the others until it is there.
+    pub over: Option<String>,
+    since: Instant,
+}
+
+impl Slide {
+    /// How much of the way is done, fast at first; none when all of it is.
+    pub fn done(&self) -> Option<f32> {
+        let t = self.since.elapsed().as_secs_f32() / SLIDE.as_secs_f32();
+        (t < 1.0).then(|| 1.0 - (1.0 - t).powi(3))
+    }
+}
+
 /// What a meter shows: how loud it is, how loud it just was, and the most it has been
 /// since it plays.
 #[derive(Debug, Clone, Copy, Default)]
@@ -263,6 +293,10 @@ pub struct Studio {
     backed: Instant,
     /// The spreadsheet that was written last.
     pub written: Option<PathBuf>,
+    pub carrying: Option<Carrying>,
+    /// How far under its top the track is held.
+    pub grab: f32,
+    pub slide: Option<Slide>,
     /// How much room the timeline has, of its height: the window says it.
     pub space: Cell<f32>,
     copied: Option<auriscope::project::Clip>,
@@ -481,6 +515,9 @@ impl Studio {
             kept: Default::default(),
             backed: Instant::now(),
             written: None,
+            carrying: None,
+            grab: 0.0,
+            slide: None,
             space: Cell::new(0.0),
             copied: None,
             landing: None,
@@ -1010,7 +1047,7 @@ impl Studio {
         let was = std::mem::replace(&mut s.project, then);
         // How it is seen and exported is not a change of the sound.
         s.project.export = was.export.clone();
-
+        s.project.master.height = was.master.height;
         for t in &mut s.project.tracks {
             if let Some(i) = was.track(&t.name) {
                 t.height = was.tracks[i].height;
@@ -1529,7 +1566,7 @@ impl Studio {
         })
     }
 
-    /// Only a track can be alone, or silent; the master has its volume.
+    /// Only a track records.
     fn not_master(&self, track: Option<&str>) -> Result<(), String> {
         self.lane(track).map(drop)
     }
@@ -1951,6 +1988,8 @@ impl Studio {
                     let other = !t.group && Some(&t.name) != track.as_ref();
                     (t.solo, t.mute) = (false, other);
                 }
+                let m = &mut project.master;
+                (m.solo, m.mute) = (false, false);
             }
             self.put(&project);
         }
@@ -2411,6 +2450,50 @@ impl Studio {
         }
     }
 
+    // ---- a track is carried to another place -------------------------------------------
+
+    pub fn sliding(&self) -> bool {
+        self.slide.as_ref().is_some_and(|s| s.done().is_some())
+    }
+
+    /// From where they are seen now the lanes go to where they are to be.
+    fn slide_on(&mut self, over: Option<String>) {
+        let lanes = lanes(self, self.space.get());
+        let Some(p) = self.project() else { return };
+        let names = p.tracks.iter().map(|t| &*t.name).chain([MASTER]);
+        let from = names.enumerate().map(|(i, n)| (n.to_owned(), lanes.top(i)));
+        self.slide = Some(Slide {
+            from: from.collect(),
+            over,
+            since: Instant::now(),
+        });
+    }
+
+    /// `down`: where the pointer is, from the top of what is seen of the lanes.
+    pub fn carry(&mut self, lane: usize, down: f32) {
+        let all = resting(self, self.space.get());
+        if lane > all.len() {
+            return;
+        }
+        let low = (all.end() - all.high(lane)).max(0.0);
+        let top = (down - self.grab + self.scroll).clamp(0.0, low);
+        let to = all.goes(lane, top);
+        let was = self.carrying.map_or(all.listed(lane), |c| c.to);
+        if to != was {
+            self.slide_on(None);
+        }
+        self.carrying = Some(Carrying { lane, to, top });
+    }
+
+    /// It goes to its place from where it is held; what was carried.
+    pub fn let_go(&mut self) -> Option<Carrying> {
+        let c = self.carrying?;
+        let name = self.project()?.tracks.get(c.lane);
+        let name = name.map_or(MASTER, |t| &t.name).to_owned();
+        self.slide_on(Some(name));
+        self.carrying.take()
+    }
+
     // ---- how tall the tracks are -------------------------------------------------------
 
     /// What is in the rack is done as it plays: nothing there has the whole sound.
@@ -2429,14 +2512,15 @@ impl Studio {
         }
     }
 
-    /// Asks for each track, with how tall it is now, what it is to be: `None`
+    /// Asks for each track, and for the master after the last, with how tall it is now, what it is to be: `None`
     /// leaves it, `Some(None)` is as at first. Not a change of the sound: Undo
     /// leaves it as it is.
     pub fn set_heights(&mut self, how: impl Fn(usize, f32) -> Option<Option<f32>>) {
         let space = self.space.get();
         let was = lanes(self, space);
         let Some(s) = &mut self.session else { return };
-        for (i, t) in s.project.tracks.iter_mut().enumerate() {
+        let all = s.project.tracks.iter_mut().chain([&mut s.project.master]);
+        for (i, t) in all.enumerate() {
             if let Some(to) = how(i, was.high(i)) {
                 t.height = to.map(|h| h.round().clamp(HEIGHT.0, HEIGHT.1));
             }
@@ -2450,15 +2534,16 @@ impl Studio {
     fn track_alone(&mut self) {
         let track = self.track;
         let low = |s: &Self| {
-            let tracks = s.project().map_or(&[][..], |p| &p.tracks);
-            let others = tracks.iter().enumerate().filter(|(i, _)| *i != track);
+            let all = s.project().into_iter();
+            let all = all.flat_map(|p| p.tracks.iter().chain([&p.master]));
+            let others = all.enumerate().filter(|(i, _)| *i != track);
             others.map(|(_, t)| t.height).all(|h| h == Some(LOW))
         };
         if low(self) && self.track_now().is_some_and(|t| t.height.is_some()) {
             return self.set_heights(|_, _| Some(None));
         }
         let lanes = lanes(self, self.space.get());
-        let tall = lanes.rest(LOW * lanes.len().saturating_sub(1) as f32);
+        let tall = lanes.rest(LOW * lanes.len() as f32);
         self.set_heights(|i, _| Some(Some(if i == track { tall } else { LOW })));
     }
 
@@ -2737,17 +2822,21 @@ impl Studio {
                 self.change("", |s| s.project.remove_track(track))?;
             }
             MoveTrack { to } => {
-                let track = self.track;
+                let master = self.rack == self::Rack::Master;
+                let many = self.project().map_or(0, |p| p.tracks.len());
+                let track = if master { many } else { self.track };
+                let own = self.track_now().map(|t| t.name.clone());
+                // By the menu it is seen to go there too.
+                if !self.sliding() {
+                    self.slide_on(None);
+                }
                 self.change("", |s| {
-                    let tracks = &mut s.project.tracks;
-                    if to == 0 || to > tracks.len() {
-                        bail!("there are {} tracks", tracks.len());
-                    }
-                    let moved = tracks.remove(track);
-                    tracks.insert(to - 1, moved);
-                    Ok(())
+                    let to = to.checked_sub(1).context(text::PLACES_FROM_ONE)?;
+                    s.project.move_track(track, to)
                 })?;
-                self.track = to - 1;
+                // The chosen one is still the same, wherever it is now.
+                let now = own.and_then(|name| self.project()?.track(&name));
+                self.track = now.unwrap_or(self.track);
                 self.arrange();
             }
             Fader { db, track } => {
@@ -2759,18 +2848,18 @@ impl Studio {
                 self.on_track("pan", track.as_deref(), |t| t.pan = to)?;
             }
             MuteTrack { on, track } => {
-                self.not_master(track.as_deref())?;
                 self.on_track("mute", track.as_deref(), |t| t.mute = on)?;
             }
             Solo { on, track } => {
-                self.not_master(track.as_deref())?;
                 self.on_track("solo", track.as_deref(), |t| t.solo = on)?;
             }
             TrackEffects { on, track } => {
                 self.on_track("effects", track.as_deref(), |t| t.effects_on = on)?;
             }
             TrackHeight { to, track, all } => {
-                let which = self.lane(track.as_deref().filter(|_| !all))?;
+                let which = self.whose(track.as_deref().filter(|_| !all))?;
+                let master = self.project().map_or(0, |p| p.tracks.len());
+                let which = which.unwrap_or(master);
                 self.set_heights(|i, _| (all || i == which).then_some(to));
             }
 
@@ -3202,6 +3291,7 @@ impl Studio {
             busy: self.busy.map(Into::into),
             error: self.error.clone().or(self.trouble.clone()),
             master: p.master.clone(),
+            master_at: p.master_at.unwrap_or(p.tracks.len()).min(p.tracks.len()),
             tracks: p.tracks.clone(),
             markers,
             clips,

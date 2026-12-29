@@ -294,7 +294,7 @@ pub enum Command {
     },
 
     RemoveTrack,
-    /// To another place of the list, from 1.
+    /// To another place of the list, from 1; the master is in it too.
     MoveTrack {
         to: usize,
     },
@@ -674,6 +674,8 @@ pub struct StudioState {
     pub busy: Option<String>,
     pub error: Option<String>,
     pub master: Track,
+    /// How many tracks are over it in the list.
+    pub master_at: usize,
 
     pub tracks: Vec<Track>,
     pub markers: Vec<MarkerReport>,
@@ -774,7 +776,8 @@ Tracks    track NAME|N         add_track [NAME] [mono|stereo]
           show_references on|off [TRACK]
           remove_track         move_track N          fader DB [TRACK]
           pan -1..1 [TRACK]    solo on|off [TRACK]   mute_track on|off [TRACK]
-          (track_channels mono master: what comes out is one channel)
+          (track_channels mono master: what comes out is one channel;
+          the master is muted, alone and moved as a group is)
           add_group [NAME]     output GROUP|master [TRACK]
           track_effects on|off [TRACK]               track_colour RRGGBB [TRACK]
           track_height PIXELS|auto [TRACK|all]       tracks_taller FACTOR

@@ -276,10 +276,8 @@ fn grid(s: &Studio, suite: &Suite, files: &[Planned]) -> gpui_kit::Div {
     let rows = channels.iter().enumerate().map(|(i, (name, on))| {
         let (suite, all) = (suite.clone(), channels.clone());
         let t = project.track(name).map(|t| &project.tracks[t]);
-        let note = match t {
-            None => None,
-            Some(t) => t.mute.then_some(text::IS_MUTED),
-        };
+        let t = t.or((name == MASTER).then_some(&project.master));
+        let note = t.filter(|t| t.mute).map(|_| text::IS_MUTED);
         ticked(format!("export-channel-{i}"), *on)
             .child(div().w(px(4.)).h(px(14.)).rounded(px(2.)).bg(colour(name)))
             .child(

@@ -16,7 +16,8 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, Entity,
     Focusable as _, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, linear_color_stop,
+    linear_gradient, px,
 };
 
 use crate::control::{Command, Page, Said, Tool};
@@ -24,10 +25,10 @@ use crate::floating::power;
 use crate::menus;
 use crate::rack::Knob;
 use crate::side::{adds, chain_menu, chain_name, choice, heading};
-use crate::studio::{Clip, Grip, Level, Phase, RATE, Studio, pulled};
+use crate::studio::{Clip, Grip, Phase, RATE, Studio, pulled};
 use crate::suite::Suite;
 use crate::track::{
-    self, Edge, Hold, RULER, flag_at, hold, lane_at, lanes, reference_at, secs, time_at,
+    self, Edge, Hold, RULER, flag_at, hold, lane_at, lanes, on_master, reference_at, secs, time_at,
 };
 use crate::window::{CLICK, Held, Shell};
 use crate::{keys, press, text, theme, views};
@@ -151,32 +152,6 @@ fn number(ink: gpui_kit::Hsla) -> gpui_kit::Div {
         .text_color(ink)
 }
 
-/// The meter of the master or of a group, with the most it has been.
-fn meter_row(level: Level, stereo: bool) -> gpui_kit::Div {
-    let top = amp_to_db(level.top);
-    let over = match top > 0.0 {
-        true => theme::red(),
-        false => theme::dim(),
-    };
-    h_flex()
-        .min_w_0()
-        .px_3()
-        .gap_3()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h(px(36.))
-                .child(views::out(level, stereo)),
-        )
-        .child(
-            number(over)
-                .w(px(48.))
-                .text_right()
-                .child(text::decibels(top)),
-        )
-}
-
 /// What a track records from and where it goes, to be chosen; of a group what goes
 /// to it.
 fn route(suite: &Suite, s: &Studio, p: &Project, track: usize) -> impl IntoElement + use<> {
@@ -249,6 +224,31 @@ fn route(suite: &Suite, s: &Studio, p: &Project, track: usize) -> impl IntoEleme
             )
         })
         .child(line(text::OUTPUT).child(menu))
+}
+
+/// What goes to the master, and what plays it.
+fn into_master(s: &Studio, p: &Project) -> gpui_kit::Div {
+    let from = (0..p.tracks.len()).filter(|i| p.output(*i).is_none());
+    let from: Vec<_> = from.map(|i| p.tracks[i].name.clone()).collect();
+    let out = s.prefs.speakers.as_deref().unwrap_or(text::SYSTEM_OUTPUT);
+    let line = |what: &'static str, says: String| {
+        h_flex()
+            .gap_2()
+            .items_start()
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .w(px(48.))
+                    .flex_none()
+                    .text_color(theme::dim())
+                    .child(what),
+            )
+            .child(div().flex_1().min_w_0().child(says))
+    };
+    v_flex()
+        .gap_1p5()
+        .child(line(text::INPUT, from.join(", ")))
+        .child(line(text::OUTPUT, out.to_owned()))
 }
 
 /// The bar that scrolls the tracks: how wide.
@@ -329,7 +329,6 @@ pub enum Pull {
 pub const LOW: f32 = 60.0;
 /// The master among the tracks: after all of them, and always there.
 const OUT: usize = usize::MAX - 1;
-const MASTER_HIGH: f32 = 58.0;
 /// So many places for effects are shown at least.
 const SLOTS: usize = 6;
 /// How tall the channel is, at the bottom of the panel.
@@ -548,8 +547,13 @@ impl Shell {
             return;
         }
         // On the times: the playhead.
+        let master = on_master(s, b, e.position.y);
         let Some(lane) = lane_at(s, b, e.position.y) else {
+            // Or on the master: there is nothing on it.
             self.studio.update(cx, |s, cx| {
+                if master {
+                    s.rack = Rack::Master;
+                }
                 s.selection = None;
                 s.seek(t);
                 cx.notify();
@@ -649,7 +653,9 @@ impl Shell {
                 all,
             }) => {
                 // With all of them, those over it get taller as well.
-                let of = if *all { *lane + 1 } else { 1 };
+                let s = self.studio.read(cx);
+                let own = lanes(s, f32::from(self.track.get().size.height)).listed(*lane);
+                let of = if *all { own + 1 } else { 1 };
                 let to = *high + f32::from(e.position.y - *at) / of as f32;
                 let (lane, all) = (*lane, *all);
                 self.studio.update(cx, |s, cx| {
@@ -833,37 +839,6 @@ impl Shell {
             s.scroll = (s.scroll - by).clamp(0.0, lanes(s, space).over());
             cx.notify();
         });
-    }
-
-    /// In the lanes of the groups: how loud what goes through them is.
-    fn meters(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let s = self.studio.read(cx);
-        let tracks = &s.project()?.tracks;
-        if !tracks.iter().any(|t| t.group) {
-            return None;
-        }
-        let lanes = lanes(s, f32::from(self.track.get().size.height));
-        let each = tracks.iter().enumerate().filter(|(_, t)| t.group);
-        let each = each.map(|(i, t)| {
-            let level = s.level_of(Some(i));
-            meter_row(level, t.stereo)
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(lanes.top(i) - s.scroll))
-                .h(px(lanes.high(i).min(track::GROUP) - 1.0))
-        });
-        let each: Vec<_> = each.collect();
-        Some(
-            div()
-                .absolute()
-                .top(px(RULER))
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .overflow_hidden()
-                .children(each),
-        )
     }
 
     /// How far down the tracks are, at their right; none when all are in sight.
@@ -1149,8 +1124,13 @@ impl Shell {
     pub fn stage(&self, cx: &mut Context<Self>) -> AnyElement {
         // In a taller window there is less of them to scroll.
         let high = f32::from(self.track.get().size.height);
+        let dragged = cx.has_active_drag();
         self.studio.update(cx, |s, _| {
             s.scroll = s.scroll.min(lanes(s, high).over());
+            // Let go where nothing takes it.
+            if !dragged {
+                s.let_go();
+            }
         });
         let s = self.studio.read(cx);
         if s.session.is_none() {
@@ -1164,46 +1144,32 @@ impl Shell {
             .items_stretch()
             .child(self.inspector(cx))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.tools(cx))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .items_stretch()
-                            .relative()
-                            .on_drag_move(cx.listener(Self::carry))
-                            .on_drop(cx.listener(|this, _: &CarriedTrack, _, cx| this.put(cx)))
-                            .child(self.names(cx))
-                            .child(
-                                div()
-                                    .id("track")
-                                    .flex_1()
-                                    .min_w_0()
-                                    .cursor(pointer)
-                                    .on_mouse_down(MouseButton::Left, cx.listener(Self::track_down))
-                                    .on_mouse_down(
-                                        MouseButton::Middle,
-                                        cx.listener(Self::track_down),
-                                    )
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(Self::timeline_menu),
-                                    )
-                                    .on_scroll(
-                                        cx.listener(|this, e, _, cx| this.track_wheel(e, cx)),
-                                    )
-                                    .relative()
-                                    .child(track::track(&self.studio, self.track.clone()))
-                                    .children(self.meters(cx))
-                                    .children(self.naming(cx))
-                                    .children(self.scroller(cx)),
-                            )
-                            .children(self.carried(cx)),
-                    )
-                    .children(self.master(cx)),
+                v_flex().flex_1().min_w_0().child(self.tools(cx)).child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .items_stretch()
+                        .relative()
+                        .on_drag_move(cx.listener(Self::carry))
+                        .on_drop(cx.listener(|this, _: &CarriedTrack, _, cx| this.put(cx)))
+                        .child(self.names(cx))
+                        .child(
+                            div()
+                                .id("track")
+                                .flex_1()
+                                .min_w_0()
+                                .cursor(pointer)
+                                .on_mouse_down(MouseButton::Left, cx.listener(Self::track_down))
+                                .on_mouse_down(MouseButton::Middle, cx.listener(Self::track_down))
+                                .on_mouse_down(MouseButton::Right, cx.listener(Self::timeline_menu))
+                                .on_scroll(cx.listener(|this, e, _, cx| this.track_wheel(e, cx)))
+                                .relative()
+                                .child(track::track(&self.studio, self.track.clone()))
+                                .children(self.naming(cx))
+                                .children(self.scroller(cx)),
+                        )
+                        .children(self.lifted(cx)),
+                ),
             )
             .into_any_element()
     }
@@ -1226,66 +1192,78 @@ impl Shell {
         } else if down > high - NEAR {
             self.scroll_tracks(high - NEAR - down.min(high), cx);
         }
-        let s = self.studio.read(cx);
-        let lanes = lanes(s, high + RULER);
-        let at = down + s.scroll;
-        let over = |i: &usize| lanes.top(*i) + lanes.high(*i) / 2.0 < at;
-        let before = (0..lanes.len()).filter(over).count();
-        self.carrying = Some((from, before));
-        cx.notify();
+        self.studio.update(cx, |s, cx| {
+            s.carry(from, down);
+            cx.notify();
+        });
+    }
+
+    /// It stays under the pointer where it was taken.
+    fn lifts(
+        &self,
+    ) -> impl Fn(&CarriedTrack, Point<Pixels>, &mut Window, &mut App) -> Entity<Unseen> + use<>
+    {
+        let studio = self.studio.clone();
+        move |_, held, _, cx| {
+            studio.update(cx, |s, _| s.grab = f32::from(held.y));
+            cx.new(|_| Unseen)
+        }
     }
 
     /// And let go.
     fn put(&mut self, cx: &mut Context<Self>) {
-        let Some((from, before)) = self.carrying.take() else {
+        let Some(c) = self.studio.update(cx, |s, _| s.let_go()) else {
             return;
         };
-        if before != from && before != from + 1 {
-            let which = (from + 1).to_string();
+        let s = self.studio.read(cx);
+        let listed = s.project().map_or(Vec::new(), Project::listed);
+        if listed.get(c.to) != Some(&c.lane) {
+            let which = match c.lane + 1 == listed.len() {
+                true => MASTER.to_owned(),
+                false => (c.lane + 1).to_string(),
+            };
             self.run(Command::Track { which }, cx);
-            // Its own place is free by then.
-            let to = if before > from { before } else { before + 1 };
-            self.run(Command::MoveTrack { to }, cx);
+            self.run(Command::MoveTrack { to: c.to + 1 }, cx);
         }
         cx.notify();
     }
 
-    /// The track that is dragged is faint, and a line is where it would go.
-    fn carried(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (from, before) = self.carrying.filter(|_| cx.has_active_drag())?;
+    /// The edges of a track that is held, and its shadow on those it is over: along
+    /// the names and the timeline, for it is one thing.
+    fn lifted(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        const SHADOW: f32 = 18.0;
         let s = self.studio.read(cx);
         let lanes = lanes(s, f32::from(self.track.get().size.height));
-        let moves = before != from && before != from + 1;
-        let y = (lanes.top(before) - s.scroll - 1.5).max(0.0);
-        Some(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(RULER))
-                .bottom_0()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top(px(lanes.top(from) - s.scroll))
-                        .h(px(lanes.high(from)))
-                        .bg(theme::back().opacity(0.6)),
-                )
-                .when(moves, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .w(px(NAMES))
-                            .top(px(y))
-                            .h(px(3.))
-                            .bg(theme::accent()),
-                    )
-                }),
-        )
+        let (lane, much) = lanes.lifted?;
+        let (top, high) = (lanes.top(lane) - s.scroll, lanes.high(lane));
+        let along = |top: f32, high: f32| {
+            let along = div().absolute().left_0().right_0();
+            along.top(px(top)).h(px(high))
+        };
+        let shadow = |angle: f32, dark: f32| {
+            let from = linear_color_stop(theme::shade(dark * much), 0.0);
+            linear_gradient(angle, from, linear_color_stop(theme::shade(0.0), 1.0))
+        };
+        let edge = theme::ink().opacity(0.22 * much);
+        let over = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(RULER))
+            .bottom_0()
+            .overflow_hidden()
+            .child(along(top + high, SHADOW).bg(shadow(180.0, 0.55)))
+            .child(along(top - SHADOW / 2.0, SHADOW / 2.0).bg(shadow(0.0, 0.35)))
+            .child(along(top, 1.0).bg(edge))
+            .child(along(top + high - 1.0, 1.0).bg(edge));
+        let all = div().id("lifted").absolute().inset_0().child(over);
+        // It is let go over itself: its name and its switches are not pressed.
+        let held = s.carrying.is_some();
+        Some(all.when(held, |d| {
+            d.occlude()
+                .cursor(CursorStyle::ClosedHand)
+                .on_drop(cx.listener(|this, _: &CarriedTrack, _, cx| this.put(cx)))
+        }))
     }
 
     /// The name of a marker or of a clip, while it is typed, where it is.
@@ -1376,11 +1354,11 @@ impl Shell {
             .flex_1()
         });
         let any = !effects.is_empty();
-        let master = rack == Rack::Master;
         let flows = s.flows();
         let route = match rack {
-            Rack::Track => project.map(|p| route(suite, s, p, s.track)),
-            _ => None,
+            Rack::Track => project.map(|p| route(suite, s, p, s.track).into_any_element()),
+            Rack::Master => project.map(|p| into_master(s, p).into_any_element()),
+            Rack::Clip => None,
         };
         let inserts: Vec<_> = effects
             .iter()
@@ -1390,7 +1368,7 @@ impl Shell {
         let free = (effects.len() + 1..=SLOTS.max(effects.len() + 1))
             .map(|n| slot(n, n == effects.len() + 1, flows, cx));
         let free: Vec<_> = free.collect();
-        let strip = channel.map(|t| self.channel(&t, master, colour, cx));
+        let strip = channel.map(|t| self.channel(&t, colour, cx));
         let chains = chain_menu(suite, "rack-chains", any, flows, cx);
         let part = || {
             v_flex()
@@ -1460,7 +1438,6 @@ impl Shell {
     fn channel(
         &self,
         t: &Track,
-        master: bool,
         colour: gpui_kit::Hsla,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1551,16 +1528,14 @@ impl Shell {
                 )
                 .child(what)
         };
+        let each = self.switches(usize::MAX, t).map(|b| b.h(px(24.)));
         let side = v_flex()
             .w(px(72.))
             .flex_none()
             .gap_1()
             .child(named(text::PAN, pan.into_any_element()))
             .child(says("channel-panned", text::panned(t.pan), theme::ink()))
-            .when(!master, |v| {
-                let each = self.switches(usize::MAX, t).map(|b| b.h(px(24.)));
-                v.child(v_flex().mt_1().gap_1().children(each))
-            })
+            .child(v_flex().mt_1().gap_1().children(each))
             .child(div().flex_1())
             .child(named(text::PEAK, peak.into_any_element()))
             .child(named(
@@ -1636,11 +1611,28 @@ impl Shell {
         // The master is chosen instead of it.
         let now = (s.rack != Rack::Master).then_some(s.track);
         let scroll = s.scroll;
-        let each: Vec<_> = tracks
-            .iter()
-            .enumerate()
-            .map(|(i, t)| self.name(i, t, now == Some(i), lanes.high(i), cx))
+        let lifted = lanes.lifted.map(|l| l.0);
+        // The one that is held is over the others.
+        let mut order = lanes.order().to_vec();
+        order.sort_by_key(|i| Some(*i) == lifted);
+        let each: Vec<_> = order
+            .into_iter()
+            .filter_map(|i| {
+                let high = lanes.high(i);
+                let name = match tracks.get(i) {
+                    Some(t) => self.name(i, t, now == Some(i), high, cx),
+                    None => self.master(i, high, cx)?,
+                };
+                let at = div().absolute().left_0().right_0();
+                let at = at.top(px(lanes.top(i) - scroll));
+                let up = Some(i) == lifted;
+                Some(at.when(up, |d| d.bg(theme::raised())).child(name))
+            })
             .collect();
+        let free = lanes.free.map(|(top, high)| {
+            let at = div().absolute().left_0().right_0();
+            at.top(px(top - scroll)).h(px(high)).bg(theme::shade(0.4))
+        });
         let suite = self.suite.clone();
         let shell = cx.entity().downgrade();
         let add = press::button("add-track")
@@ -1678,33 +1670,34 @@ impl Shell {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .relative()
                     .overflow_hidden()
-                    .child(v_flex().mt(px(-scroll)).children(each)),
+                    .children(free)
+                    .children(each),
             )
     }
 
-    /// Where all the tracks go: under them, and it does not scroll away.
-    fn master(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// The group all the tracks go to, listed with them.
+    fn master(&self, lane: usize, high: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = self.studio.read(cx);
         let t = &s.project()?.master;
-        let (now, level) = (s.rack == Rack::Master, s.level_of(None));
+        let now = s.rack == Rack::Master;
         let suite = self.suite.clone();
-        let [_, _, effects] = self.switches(OUT, t);
         let name = v_flex()
             .id("master-name")
-            .w(px(NAMES))
-            .h_full()
+            .h(px(high))
+            .overflow_hidden()
             .flex_none()
             .relative()
-            .border_r_1()
+            .border_b_1()
             .border_color(theme::line())
             .cursor_pointer()
             .when(now, |d| d.bg(theme::raised()))
             .when(!now, |d| d.hover(|d| d.bg(theme::card())))
             .pl_3()
             .pr_2()
-            .justify_center()
-            .gap_1()
+            .py_1p5()
+            .gap_1p5()
             .child(
                 div()
                     .absolute()
@@ -1716,34 +1709,35 @@ impl Shell {
             )
             .child(
                 h_flex()
-                    .justify_between()
+                    .gap_1()
                     .text_size(px(13.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(div().px_1p5().child(MASTER))
+                    .child(div().px_1p5().py_0p5().child(MASTER))
+                    .child(
+                        Icon::new(IconName::Layers)
+                            .size(px(13.))
+                            .flex_none()
+                            .text_color(theme::ink()),
+                    )
+                    .child(div().flex_1())
                     .child(channels(&self.suite, OUT, t)),
             )
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(effects)
-                    .child(number(theme::dim()).child(text::signed(t.volume_db))),
-            )
+            .when(high >= LOW, |v| {
+                v.child(
+                    h_flex()
+                        .justify_between()
+                        .child(h_flex().gap_1().children(self.switches(OUT, t)))
+                        .child(number(theme::dim()).child(text::signed(t.volume_db))),
+                )
+            })
+            .child(self.edge(lane, high, cx))
+            .on_drag(CarriedTrack { from: lane }, self.lifts())
             .on_click(move |_, _, cx| {
                 let of = Rack::Master;
                 suite.press(Command::Rack { of }, cx);
-            });
-        let meter = meter_row(level, t.stereo).flex_1().h_full();
-        Some(
-            h_flex()
-                .h(px(MASTER_HIGH))
-                .flex_none()
-                .items_stretch()
-                .bg(theme::panel())
-                .border_t_1()
-                .border_color(theme::line())
-                .child(name)
-                .child(meter),
-        )
+            })
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::master_menu));
+        Some(name.into_any_element())
     }
 
     /// The lower edge of a track, to pull.
@@ -1817,6 +1811,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let suite = self.suite.clone();
+        let lifts = self.lifts();
         let which = (i + 1).to_string();
         let typing = self.typing.as_ref().is_some_and(|t| t.what == What::Track);
         let name = match now {
@@ -1931,9 +1926,7 @@ impl Shell {
                 cx.listener(move |this, e, window, cx| this.track_menu(i, e, window, cx)),
             )
             // While its name is typed, the pointer chooses letters.
-            .when(!typing, |d| {
-                d.on_drag(CarriedTrack { from: i }, |_, _, _, cx| cx.new(|_| Unseen))
-            })
+            .when(!typing, |d| d.on_drag(CarriedTrack { from: i }, lifts))
             .on_click(move |_, _, cx| {
                 let which = which.clone();
                 suite.press(Command::Track { which }, cx);
