@@ -74,6 +74,16 @@ impl Biquad {
         }
     }
 
+    /// Another filter from here on, with what it has heard so far.
+    pub fn turn(&mut self, shape: Shape, hz: f64, q: f64, rate: f64) {
+        self.k = coefficients(shape, hz, q, rate);
+    }
+
+    /// As if it had heard nothing.
+    pub fn clear(&mut self) {
+        self.z = [0.0; 4];
+    }
+
     pub fn run(&mut self, x: &mut [f32]) {
         let k = self.k;
         let [mut x1, mut x2, mut y1, mut y2] = self.z;

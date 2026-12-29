@@ -65,6 +65,13 @@ enum Drag {
 }
 
 /// Which effect: its number, and whose it is. None: of the list in front.
+/// Where something is being chosen for an effect, and the list of it.
+pub struct Choosing {
+    pub at: At,
+    pub slot: &'static str,
+    pub list: gpui_kit::ScrollHandle,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct At {
     pub whose: Option<Whose>,
@@ -123,6 +130,8 @@ pub struct Shell {
     pub note: Entity<InputState>,
     /// The band that is chosen, from 1, with its equaliser.
     pub band: Option<(At, usize)>,
+    /// The amp or cabinet of an effect is being chosen.
+    pub choosing: Option<Choosing>,
     /// Quiet, medium and loud of the person's palette, and the waveform.
     pub colours: [Entity<ColorPickerState>; 4],
     newer: Option<Release>,
@@ -256,6 +265,7 @@ impl Shell {
             wording: None,
             note,
             band: None,
+            choosing: None,
             colours,
             newer: None,
             drag: None,
@@ -309,6 +319,30 @@ impl Shell {
     }
 
     /// A file for an effect to work with: the model of an amp, a cabinet.
+    /// Opens the list of what an effect can work with, at the one it has.
+    pub fn choose(
+        &mut self,
+        at: At,
+        slot: &'static str,
+        row: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let list = gpui_kit::ScrollHandle::new();
+        // With a little of what is before it.
+        list.scroll_to_top_of_item(row.unwrap_or(0).saturating_sub(4));
+        self.choosing = Some(Choosing { at, slot, list });
+        cx.notify();
+    }
+
+    /// One was chosen, or none: the list goes.
+    pub fn chose(&mut self, command: Option<Command>, cx: &mut Context<Self>) {
+        self.choosing = None;
+        if let Some(command) = command {
+            self.run(command, cx);
+        }
+        cx.notify();
+    }
+
     pub fn ask_effect_file(&mut self, at: At, slot: &'static str, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,

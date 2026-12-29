@@ -33,6 +33,9 @@ pub const KIND: Kind = Kind {
     about: "An amp or pedal from a NAM model",
     params: &[
         p("input_db", 0.0, -24.0, 24.0, "dB"),
+        p("bass_db", 0.0, -12.0, 12.0, "dB"),
+        p("middle_db", 0.0, -12.0, 12.0, "dB"),
+        p("treble_db", 0.0, -12.0, 12.0, "dB"),
         p("output_db", 0.0, -24.0, 24.0, "dB"),
     ],
     files: &[Slot {
@@ -160,9 +163,56 @@ impl Tone {
     }
 }
 
+/// The three tone knobs, after the model, where NAM's plugin has them: a
+/// model is an amp with its own knobs as they stood, and those can't be turned.
+struct Stack {
+    filters: [Biquad; 3],
+    /// What each is set to, in dB.
+    at: [f64; 3],
+    rate: f64,
+}
+
+/// Each knob, and where it works.
+const STACK: [(&str, f64); 3] = [
+    ("bass_db", 150.0),
+    ("middle_db", 425.0),
+    ("treble_db", 1800.0),
+];
+
+impl Stack {
+    fn new(rate: f64) -> Self {
+        let flat = Biquad::new(Shape::Bell(0.0), 1000.0, 0.707, rate);
+        Self {
+            filters: [flat.clone(), flat.clone(), flat],
+            at: [0.0; 3],
+            rate,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.filters.iter_mut().for_each(Biquad::clear);
+    }
+
+    fn run(&mut self, effect: &Effect, x: &mut [f32]) {
+        let shapes = [Shape::LowShelf, Shape::Bell, Shape::HighShelf];
+        for (i, (key, hz)) in STACK.into_iter().enumerate() {
+            let db = effect.get(key);
+            if db != self.at[i] {
+                self.at[i] = db;
+                self.filters[i].turn(shapes[i](db), hz, 0.707, self.rate);
+            }
+            match db == 0.0 {
+                true => self.filters[i].clear(),
+                false => self.filters[i].run(x),
+            }
+        }
+    }
+}
+
 /// The effect at work.
 struct Amp {
     tone: Option<Tone>,
+    stack: Stack,
     file: String,
     one: Vec<f32>,
 }
@@ -174,6 +224,7 @@ impl Amp {
         let read = file.and_then(|f| Some((f, model(f).ok()?)));
         Self {
             tone: read.and_then(|(f, m)| Tone::new(f, &m, rate)),
+            stack: Stack::new(rate),
             file: effect.files[0].clone(),
             one: vec![0.0; BLOCK],
         }
@@ -188,6 +239,7 @@ impl Run for Amp {
 
     fn clear(&mut self) -> bool {
         self.tone.iter_mut().for_each(Tone::clear);
+        self.stack.clear();
         true
     }
 
@@ -207,6 +259,7 @@ impl Run for Amp {
             if let Some(tone) = &mut self.tone {
                 tone.run(one);
             }
+            self.stack.run(effect, one);
             for c in ch.iter_mut() {
                 let each = c[at..to].iter_mut().zip(one.iter());
                 each.for_each(|(s, o)| *s = o * output);
@@ -312,5 +365,25 @@ mod tests {
             (read[1].file("cabinet"), read[1].on),
             (Some("c.wav"), false)
         );
+    }
+
+    #[test]
+    fn the_tone_knobs_turn_what_they_say() {
+        let sine = |hz: f64| {
+            let at = |i: usize| (std::f64::consts::TAU * hz * i as f64 / 48_000.0).sin();
+            vec![(0..24_000).map(|i| at(i) as f32 * 0.1).collect::<Vec<_>>()]
+        };
+        // How much louder a tone is with a knob at +12 dB, with no model, in dB.
+        let lift = |knob: &str, hz: f64| {
+            let text = format!("[[effect]]\ntype = \"amp\"\n{knob} = 12\n");
+            let with = Preset::parse(&text).unwrap().effects;
+            let out = apply(&with, sine(hz), 48_000).unwrap();
+            let loud = |x: &[f32]| x[12_000..].iter().map(|s| s * s).sum::<f32>().sqrt();
+            f64::from(20.0 * (loud(&out[0]) / loud(&sine(hz)[0])).log10())
+        };
+        let near = |db: f64, wanted: f64| (db - wanted).abs() < 1.0;
+        assert!(near(lift("bass_db", 40.0), 12.0) && near(lift("bass_db", 5000.0), 0.0));
+        assert!(near(lift("middle_db", 425.0), 12.0) && near(lift("middle_db", 40.0), 0.0));
+        assert!(near(lift("treble_db", 12_000.0), 12.0) && near(lift("treble_db", 60.0), 0.0));
     }
 }

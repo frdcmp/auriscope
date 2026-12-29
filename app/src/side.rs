@@ -13,7 +13,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{IconName, Selectable as _, Side, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Selectable as _, Side, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Bounds, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -27,7 +27,7 @@ use crate::prefs::WAVE;
 use crate::rack::{Knob, knobs};
 use crate::stage::What;
 use crate::suite::Suite;
-use crate::window::{At, Held, Shell};
+use crate::window::{At, Choosing, Held, Shell};
 use crate::{press, text, theme, views};
 
 pub const TABS: [(Panel, &str); 5] = [
@@ -755,96 +755,133 @@ pub fn editor(
     if e.kind.files.is_empty() {
         return knobs.into_any_element();
     }
+    if let Some(c) = shell.choosing.as_ref().filter(|c| c.at == *at) {
+        let list = chooser(c, e, cx);
+        return div().h(px(CHOOSER)).child(list).into_any_element();
+    }
     let trouble = shell
         .trouble(at, e, cx)
         .map(|why| div().text_size(px(12.)).text_color(theme::red()).child(why));
-    // The real thing, when what was chosen has a picture; else its name.
-    let high = px(crate::gear::PICTURE - 8.0);
-    let picture = match crate::gear::picture(e) {
-        Some(p) => img(p)
-            .w_full()
-            .h(high)
-            .rounded_md()
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
-        None => h_flex()
-            .h(high)
-            .flex_none()
-            .justify_center()
-            .rounded_md()
-            .bg(theme::card())
-            .text_color(theme::dim())
-            .child(gear::shown(&e.files[0]))
-            .into_any_element(),
-    };
     v_flex()
         .gap_2()
-        .child(picture)
-        .children(files(shell, at, e, cx))
+        .child(chosen(at, e, cx))
         .children(trouble)
         .child(knobs)
         .into_any_element()
 }
 
-/// How tall the row of a file is, and one that says what is wrong.
-pub const FILE_ROW: f32 = 32.0;
+/// How tall the row that says what is wrong is.
 pub const TROUBLE_ROW: f32 = 24.0;
-/// How tall the list of what comes with Auriscope is, for a file.
-pub const GEAR_LIST: f32 = 176.0;
+/// How tall the list to choose from is, where it has no window to fill.
+const CHOOSER: f32 = 320.0;
 
-/// What an effect works with: each file to be chosen, and to be taken away.
-fn files(shell: &Shell, at: &At, e: &Effect, cx: &mut Context<Shell>) -> Vec<AnyElement> {
-    let slots = e.kind.files.iter().zip(&e.files);
-    let each = slots.map(|(slot, file)| {
-        let name = Some(gear::shown(file)).filter(|n| !n.is_empty());
-        let (key, number) = (slot.key, at.number);
-        let to = at.clone();
-        let choose = press::button(format!("file-{key}-{number}"))
-            .small()
-            .flex_1()
-            .min_w_0()
-            .label(name.clone().unwrap_or_else(|| text::CHOOSE.into()))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.ask_effect_file(to.clone(), key, cx);
-            }));
-        let none = at.command(Command::EffectFile {
-            number,
-            slot: key.into(),
-            file: String::new(),
-        });
-        let none = choice(&shell.suite, format!("no-{key}-{number}"), "✕", false, none);
-        let row = h_flex()
-            .h(px(FILE_ROW - 8.0))
-            .gap_1p5()
-            .child(
-                div()
-                    .w(px(56.))
-                    .flex_none()
-                    .text_size(px(13.))
-                    .text_color(theme::dim())
-                    .child(key),
-            )
-            .child(choose)
-            .when(name.is_some(), |h| h.child(none.tooltip(text::NO_FILE)));
-        [ours(&shell.suite, at, key, file), row.into_any_element()]
-    });
-    each.flatten().collect()
-}
-
-/// The amps and pedals, or the cabinets, that come with Auriscope, to choose
-/// one: the amps under what they are listed as.
-fn ours(suite: &Suite, at: &At, slot: &'static str, now: &str) -> AnyElement {
-    let all: &'static [gear::Gear] = match slot {
+/// The amps and pedals, or the cabinets, that come with Auriscope.
+fn all(slot: &str) -> &'static [gear::Gear] {
+    match slot {
         "model" => gear::AMPS,
         _ => gear::CABINETS,
+    }
+}
+
+/// Which row of the list one of ours is, with those that name a group.
+fn place(all: &[gear::Gear], file: &str) -> Option<usize> {
+    let name = file.strip_prefix(gear::OURS)?;
+    let at = all.iter().position(|g| g.name == name)?;
+    let named = |i: usize| i == 0 || all[i].group != all[i - 1].group;
+    let groups = (0..=at).filter(|&i| !all[i].group.is_empty() && named(i));
+    Some(at + groups.count())
+}
+
+/// What an effect works with now: the real thing when it has a picture, else
+/// its name. Pressed, there is the list to choose from.
+fn chosen(at: &At, e: &Effect, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    let slot = e.kind.files[0].key;
+    let row = place(all(slot), &e.files[0]);
+    let name = Some(gear::shown(&e.files[0])).filter(|n| !n.is_empty());
+    let group = gear::named(all(slot), &e.files[0])
+        .and_then(Result::ok)
+        .map_or("", |g| g.group);
+    let picture = crate::gear::picture(e);
+    let (ink, dim) = match picture {
+        Some(_) => (gpui_kit::white(), gpui_kit::white().opacity(0.7)),
+        None => (theme::ink(), theme::dim()),
     };
-    let number = at.number;
+    let group = h_flex()
+        .gap_1()
+        .text_size(px(11.))
+        .text_color(dim)
+        .child(group)
+        .child(Icon::new(IconName::ChevronDown).small());
+    let name = match name {
+        Some(name) => div().font_weight(FontWeight::SEMIBOLD).child(name),
+        None => div().text_color(dim).child(text::CHOOSE),
+    };
+    let to = at.clone();
+    let front = div()
+        .id(SharedString::from(format!("chosen-{}", at.number)))
+        .relative()
+        .h(px(crate::gear::PICTURE - 8.0))
+        .flex_none()
+        .rounded_md()
+        .overflow_hidden()
+        .bg(theme::card())
+        .text_color(ink)
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| this.choose(to.clone(), slot, row, cx)));
+    match picture {
+        // Its name along the bottom of the picture.
+        Some(p) => front
+            .child(img(p).size_full().object_fit(ObjectFit::Cover))
+            .child(
+                h_flex()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(30.))
+                    .px_3()
+                    .justify_between()
+                    .bg(gpui_kit::black().opacity(0.6))
+                    .text_size(px(14.))
+                    .child(name)
+                    .child(group),
+            ),
+        None => front.hover(|d| d.bg(theme::raised())).child(
+            v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .text_size(px(19.))
+                .child(name)
+                .child(group),
+        ),
+    }
+}
+
+/// The list to choose an amp or a cabinet from: those that come with
+/// Auriscope, the amps under what they are listed as, a file, or none.
+pub fn chooser(c: &Choosing, e: &Effect, cx: &mut Context<Shell>) -> AnyElement {
+    let (at, slot, number) = (&c.at, c.slot, c.at.number);
+    let now = e.file(slot).unwrap_or_default();
+    let file = |file: String| {
+        at.command(Command::EffectFile {
+            number,
+            slot: slot.into(),
+            file,
+        })
+    };
     let mut rows: Vec<AnyElement> = Vec::new();
     let mut group = "";
-    for g in all {
+    for g in all(slot) {
         if g.group != group {
             group = g.group;
-            let title = div().px_2().pt_1p5().pb_0p5().text_size(px(11.));
+            let title = div()
+                .h(px(24.))
+                .flex_none()
+                .px_2()
+                .pt_2()
+                .text_size(px(11.));
             rows.push(
                 title
                     .text_color(theme::dim())
@@ -853,18 +890,10 @@ fn ours(suite: &Suite, at: &At, slot: &'static str, now: &str) -> AnyElement {
             );
         }
         let on = now.strip_prefix(gear::OURS) == Some(g.name);
-        let command = at.command(Command::EffectFile {
-            number,
-            slot: slot.into(),
-            file: g.file(),
-        });
-        let suite = suite.clone();
+        let command = file(g.file());
         let row = h_flex()
-            .id(SharedString::from(format!(
-                "gear-{slot}-{number}-{}",
-                g.name
-            )))
-            .h(px(24.))
+            .id(SharedString::from(format!("gear-{number}-{}", g.name)))
+            .h(px(26.))
             .flex_none()
             .px_2()
             .rounded(px(5.))
@@ -875,17 +904,49 @@ fn ours(suite: &Suite, at: &At, slot: &'static str, now: &str) -> AnyElement {
                 false => d.hover(|d| d.bg(theme::raised())),
             })
             .child(g.name)
-            .on_click(move |_, _, cx| suite.press(command.clone(), cx));
+            .on_click(cx.listener(move |this, _, _, cx| this.chose(Some(command.clone()), cx)));
         rows.push(row.into_any_element());
     }
-    v_flex()
-        .id(SharedString::from(format!("gear-{slot}-{number}")))
-        .h(px(GEAR_LIST - 8.0))
+    let back = press::button(format!("chooser-back-{number}"))
+        .ghost()
+        .small()
+        .icon(IconName::ArrowLeft)
+        .on_click(cx.listener(|this, _, _, cx| this.chose(None, cx)));
+    let to = at.clone();
+    let from_file = press::button(format!("chooser-file-{number}"))
+        .small()
+        .label(text::FROM_FILE)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.chose(None, cx);
+            this.ask_effect_file(to.clone(), slot, cx);
+        }));
+    let none = file(String::new());
+    let none = press::button(format!("chooser-none-{number}"))
+        .small()
+        .label(text::NO_FILE)
+        .on_click(cx.listener(move |this, _, _, cx| this.chose(Some(none.clone()), cx)));
+    let bar = h_flex()
+        .flex_none()
+        .gap_1p5()
+        .child(back)
+        .child(div().flex_1())
+        .child(from_file)
+        .child(none);
+    let list = v_flex()
+        .id(SharedString::from(format!("gear-{number}")))
+        .flex_1()
+        .min_h_0()
         .p_1()
         .rounded_md()
         .bg(theme::card())
+        .track_scroll(&c.list)
         .overflow_y_scroll()
-        .children(rows)
+        .children(rows);
+    v_flex()
+        .size_full()
+        .gap_2()
+        .child(bar)
+        .child(list)
         .into_any_element()
 }
 

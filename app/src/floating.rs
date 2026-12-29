@@ -18,7 +18,7 @@ use gpui_kit::{
 use crate::control::{Command, Part, Whose};
 use crate::keys::{self, Press};
 use crate::rack::knobs;
-use crate::side::{FILE_ROW, GEAR_LIST, TROUBLE_ROW, editor};
+use crate::side::{TROUBLE_ROW, chooser, editor};
 use crate::studio::{Beside, Floating};
 use crate::suite::Suite;
 use crate::window::{At, CONTEXT, Shell, clicked, follower};
@@ -55,6 +55,9 @@ fn settle(shell: &Entity<Shell>, cx: &mut App) {
     let gone: Vec<_> = shell.update(cx, |s, _| {
         s.floats.extract_if(|w, _| !wanted.contains(w)).collect()
     });
+    if !gone.is_empty() {
+        shell.update(cx, |s, _| s.choosing = None);
+    }
     for (which, window) in gone {
         if let Some(window) = window {
             shut(which, window, &suite, cx);
@@ -87,14 +90,15 @@ fn shut(which: Beside, window: AnyWindowHandle, suite: &Suite, cx: &mut App) {
 /// How large the window of an effect is.
 fn size_of(e: &Effect, trouble: bool) -> Size<Pixels> {
     let knobs = knobs(e).len();
-    let (wide, high) = match (e.kind.key, two(knobs)) {
+    let (wide, high) = match (e.kind.key, two(e)) {
         ("eq", _) => EQ,
         (_, true) => (TWO, AROUND + ROW * knobs.div_ceil(2) as f32),
         _ => (ONE, AROUND + ROW * knobs as f32),
     };
-    let files = match e.kind.files.len() {
-        0 => 0.0,
-        n => gear::PICTURE + (FILE_ROW + GEAR_LIST) * n as f32,
+    // What it works with: its picture, or its name as large.
+    let files = match e.kind.files.is_empty() {
+        true => 0.0,
+        false => gear::PICTURE,
     };
     let trouble = if trouble { TROUBLE_ROW } else { 0.0 };
     size(px(wide), px(high + files + trouble))
@@ -206,8 +210,10 @@ mod owner {
     pub fn set(_: &Window, _: Option<isize>) {}
 }
 
-fn two(knobs: usize) -> bool {
-    knobs > 3
+/// Whether its knobs are in two columns: one with an amp or a cabinet is a
+/// strip, as those are.
+fn two(e: &Effect) -> bool {
+    e.kind.files.is_empty() && knobs(e).len() > 3
 }
 
 fn at(f: &Floating) -> At {
@@ -329,7 +335,7 @@ fn inside(
     window.set_window_title(&format!("{} — {name}", e.kind.label));
     let name = SharedString::from(name.to_owned());
     let eq = e.kind.key == "eq";
-    let two = two(knobs(&e).len());
+    let two = two(&e);
     let suite = &shell.suite;
     let shut = shutter(suite, at.command(Command::HideEffect { number }));
     let on = at.command(Command::SwitchEffect { number, on: !e.on });
@@ -340,24 +346,23 @@ fn inside(
         power(suite, "float-on", e.on, on),
         shut,
     );
+    // The list to choose from has the window to itself.
+    let choosing = shell.choosing.as_ref().filter(|c| c.at == at);
+    let about = div()
+        .flex_none()
+        .text_size(px(12.))
+        .text_color(theme::dim())
+        .child(if eq { text::EQ_HINT } else { e.kind.about });
     let body = v_flex()
         .flex_1()
         .min_h_0()
         .p_3()
         .gap_2p5()
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(12.))
-                .text_color(theme::dim())
-                .child(if eq { text::EQ_HINT } else { e.kind.about }),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(editor(shell, &at, &e, rate, eq || two, cx)),
-        );
+        .children(choosing.is_none().then_some(about))
+        .child(div().flex_1().min_h_0().child(match choosing {
+            Some(c) => chooser(c, &e, cx),
+            None => editor(shell, &at, &e, rate, eq || two, cx),
+        }));
     Some(
         v_flex()
             .size_full()

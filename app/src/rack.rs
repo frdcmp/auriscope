@@ -206,6 +206,7 @@ impl Knob {
 
     pub fn shown(&self) -> String {
         let digits = match self.max - self.min {
+            _ if self.unit == "dB" => 1,
             r if r > 500.0 => 0,
             r if r > 30.0 => 1,
             _ => 2,

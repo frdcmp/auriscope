@@ -9,15 +9,17 @@
 //! ```
 //!
 //! Each channel goes through its own. As NAM's plugin does, a cabinet is 18 dB
-//! quieter than its file, and only its first half second is used.
+//! quieter than its file, and only its first half second is used. After it the
+//! lows and the highs can be cut, as is done with a microphone on a cabinet.
 
 mod convolve;
 
 use std::path::Path;
 use std::sync::Arc;
 
+use super::dsp::{Biquad, Shape};
 use super::files::{Shelf, kept, ours};
-use super::{Effect, Group, Kind, Run, Slot, Work, amp, gear};
+use super::{Effect, Group, Kind, Run, Slot, Work, amp, gear, p};
 use crate::audio::{at_rate, decode_file};
 use convolve::{Cabinet, LONGEST_SECS};
 
@@ -26,7 +28,11 @@ pub const KIND: Kind = Kind {
     label: "Cabinet Simulator",
     group: Group::Distortion,
     about: "A speaker cabinet from an impulse response",
-    params: &[],
+    params: &[
+        p("low_cut_hz", NO_LOW_CUT, NO_LOW_CUT, 400.0, "Hz"),
+        p("high_cut_hz", NO_HIGH_CUT, 2000.0, NO_HIGH_CUT, "Hz"),
+        p("output_db", 0.0, -24.0, 24.0, "dB"),
+    ],
     files: &[Slot {
         key: FILE,
         ending: "wav",
@@ -98,14 +104,51 @@ fn taps(click: &Click, rate: f64) -> Option<Vec<f32>> {
     Some(taps)
 }
 
+/// Where a cut does nothing: all the way down, and all the way up.
+const NO_LOW_CUT: f64 = 20.0;
+const NO_HIGH_CUT: f64 = 20_000.0;
+
+/// One channel: its cabinet, and what is cut below and above after it.
+#[derive(Clone)]
+struct Side {
+    /// None when there is no file, or it can't be used: [`trouble`] says why.
+    cabinet: Option<Cabinet>,
+    low: Biquad,
+    high: Biquad,
+}
+
+impl Side {
+    fn run(&mut self, x: &mut [f32], (low, high): (f64, f64)) {
+        if let Some(cabinet) = &mut self.cabinet {
+            cabinet.run(x);
+        }
+        match low > NO_LOW_CUT {
+            true => self.low.run(x),
+            false => self.low.clear(),
+        }
+        match high < NO_HIGH_CUT {
+            true => self.high.run(x),
+            false => self.high.clear(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.cabinet.iter_mut().for_each(Cabinet::clear);
+        self.low.clear();
+        self.high.clear();
+    }
+}
+
 /// The effect at work.
 struct Sim {
-    /// One for each channel; none when there is no file, or it can't be used:
-    /// [`trouble`] says why.
-    sides: Vec<Cabinet>,
-    /// The channels were the same so far, as after an amp: the first cabinet
-    /// has worked for them all.
+    /// One for each channel.
+    sides: Vec<Side>,
+    /// The channels were the same so far, as after an amp: the first side has
+    /// worked for them all.
     one: bool,
+    /// Where the cuts are, low and high.
+    cuts: (f64, f64),
+    rate: f64,
     file: String,
 }
 
@@ -113,10 +156,17 @@ impl Sim {
     fn new(effect: &Effect, rate: f64, channels: usize) -> Self {
         let click = effect.file(FILE).and_then(|f| click(f).ok());
         let taps = click.and_then(|c| taps(&c, rate));
-        let sides = taps.map(|t| vec![Cabinet::new(&t); channels]);
+        let cuts = (NO_LOW_CUT, NO_HIGH_CUT);
+        let side = Side {
+            cabinet: taps.map(|t| Cabinet::new(&t)),
+            low: Biquad::new(Shape::HighPass, cuts.0, 0.707, rate),
+            high: Biquad::new(Shape::LowPass, cuts.1, 0.707, rate),
+        };
         Self {
-            sides: sides.unwrap_or_default(),
+            sides: vec![side; channels],
             one: true,
+            cuts,
+            rate,
             file: effect.files[0].clone(),
         }
     }
@@ -129,12 +179,20 @@ impl Run for Sim {
     }
 
     fn clear(&mut self) -> bool {
-        self.sides.iter_mut().for_each(Cabinet::clear);
+        self.sides.iter_mut().for_each(Side::clear);
         self.one = true;
         true
     }
 
-    fn run(&mut self, _: &Effect, ch: &mut [Vec<f32>], n: usize) {
+    fn run(&mut self, effect: &Effect, ch: &mut [Vec<f32>], n: usize) {
+        let cuts = (effect.get("low_cut_hz"), effect.get("high_cut_hz"));
+        if cuts != self.cuts {
+            self.cuts = cuts;
+            for side in &mut self.sides {
+                side.low.turn(Shape::HighPass, cuts.0, 0.707, self.rate);
+                side.high.turn(Shape::LowPass, cuts.1, 0.707, self.rate);
+            }
+        }
         let Some((first, others)) = self.sides.split_first_mut() else {
             return;
         };
@@ -146,11 +204,16 @@ impl Run for Sim {
             self.one = false;
             others.iter_mut().for_each(|o| o.clone_from(first));
         }
-        first.run(&mut x[..n]);
+        first.run(&mut x[..n], cuts);
+        let output = amp(effect.get("output_db"));
+        x[..n].iter_mut().for_each(|s| *s *= output);
         for (c, side) in more.iter_mut().zip(others) {
             match self.one {
                 true => c[..n].copy_from_slice(&x[..n]),
-                false => side.run(&mut c[..n]),
+                false => {
+                    side.run(&mut c[..n], cuts);
+                    c[..n].iter_mut().for_each(|s| *s *= output);
+                }
             }
         }
     }
@@ -214,5 +277,23 @@ mod tests {
         assert_eq!(gone[0].trouble().unwrap(), "no.wav is missing");
         assert!(apply(&gone, vec![left], 48_000).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_lows_and_the_highs_are_cut_and_it_is_made_louder_or_quieter() {
+        // How much louder a tone comes out with a knob turned, with no cabinet, in dB.
+        let through = |knob: &str, hz: f64| {
+            let text = format!("[[effect]]\ntype = \"cabinet\"\n{knob}\n");
+            let with = Preset::parse(&text).unwrap().effects;
+            let out = apply(&with, vec![tone(hz)], 48_000).unwrap();
+            let loud = |x: &[f32]| x[12_000..].iter().map(|s| s * s).sum::<f32>().sqrt();
+            f64::from(20.0 * (loud(&out[0]) / loud(&tone(hz))).log10())
+        };
+        let near = |db: f64, wanted: f64| (db - wanted).abs() < 1.0;
+        assert!(through("low_cut_hz = 400", 50.0) < -30.0);
+        assert!(near(through("low_cut_hz = 400", 4000.0), 0.0));
+        assert!(through("high_cut_hz = 2000", 12_000.0) < -25.0);
+        assert!(near(through("high_cut_hz = 2000", 200.0), 0.0));
+        assert!(near(through("output_db = -6", 1000.0), -6.0));
     }
 }

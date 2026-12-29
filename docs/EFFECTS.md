@@ -64,7 +64,13 @@ Two effects, under *Distortion*, that are put one after the other: an amp, and i
 - **model**: one of the 28 that come with Auriscope, from its list, or a
   [Neural Amp Modeler](https://www.neuralampmodeler.com/) file, `.nam`. There are thousands to
   download, for instance at [TONE3000](https://www.tone3000.com/); each is its maker's.
-- **input** and **output**, in dB. More input is more of the amp's own distortion.
+- **input**, in dB: how hard the amp is driven. More is more of its own distortion, as its
+  gain knob does.
+- **bass**, **middle** and **treble**, ±12 dB, after the model, as in NAM's own plugin. A
+  model is an amp with its knobs as they stood when it was captured; those can't be turned.
+  For another gain or voicing of the same amp, take another model of it: *Peavey 5150* and
+  *Peavey 5150 Boosted*, *Marshall JCM2000 Clean* and *Crunch*.
+- **output**, in dB: only how loud.
 
 It is one channel: left and right go in together and come out the same. A model that says how
 loud it is comes out at -18 dB, as in NAM's own plugin; one made at another rate than the
@@ -75,6 +81,9 @@ project's is played at its own.
 - **cabinet**: one of the 19 that come with Auriscope, from its list, or an impulse response,
   `.wav`: what they answer to a click. Only its first half second is used, and it is 18 dB
   quieter than its file, as in NAM's own plugin.
+- **low cut** and **high cut**, in Hz, after it: what an engineer does to a microphone on a
+  cabinet. All the way down and all the way up they do nothing.
+- **output**, in dB.
 
 Most models are of the amp alone, and sound harsh without a cabinet. A cabinet alone is a
 small speaker, a megaphone or a room for a voice. Left and right each go through their own.
@@ -91,8 +100,9 @@ The order is that of a real rig: guitar, pedals, amp, effects loop, cabinet.
 *Bass*, with the same guitar each as loud as the others; the *Pedals* are as they were
 captured, since how hard a pedal pushes the amp is its sound. A pedal is an Amp Simulator of
 its own, before the amp's. They are in the program: a preset or a project names one as
-`auriscope:Fender Twin Reverb`, and has no copy of it. The window shows a photograph of the
-real thing, for those that have one. The chains under *Guitar* (Clean, Crunch, High gain,
+`auriscope:Fender Twin Reverb`, and has no copy of it. The window shows the one that is
+chosen, as a photograph of the real thing for those that have one; pressed, it is the list
+to choose another from, a file of your own, or none. The chains under *Guitar* (Clean, Crunch, High gain,
 Metal) are made of them. Who made each, and its licence: `assets/gear/CREDITS.md`.
 
 | | |
