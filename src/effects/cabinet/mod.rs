@@ -35,6 +35,7 @@ pub const KIND: Kind = Kind {
     tail: Some(tail_secs),
     times: None,
     trouble: Some(trouble),
+    ready: None,
 };
 
 const FILE: &str = "cabinet";
@@ -125,6 +126,12 @@ impl Run for Sim {
     /// Another file: it begins again with it.
     fn turn(&mut self, effect: &Effect) -> bool {
         self.file == effect.files[0]
+    }
+
+    fn clear(&mut self) -> bool {
+        self.sides.iter_mut().for_each(Cabinet::clear);
+        self.one = true;
+        true
     }
 
     fn run(&mut self, _: &Effect, ch: &mut [Vec<f32>], n: usize) {

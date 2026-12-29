@@ -28,6 +28,7 @@ pub const KIND: Kind = Kind {
     tail: None,
     times: None,
     trouble: None,
+    ready: None,
 };
 
 struct Flanger {

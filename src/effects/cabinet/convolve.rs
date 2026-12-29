@@ -79,6 +79,16 @@ impl Cabinet {
         }
     }
 
+    /// Forgets what went by.
+    pub fn clear(&mut self) {
+        self.recent.fill(0.0);
+        self.frame.fill(0.0);
+        self.ready.fill(0.0);
+        let past = self.past.iter_mut();
+        past.for_each(|p| p.fill(Complex::default()));
+        (self.next, self.newest, self.filled) = (0, 0, 0);
+    }
+
     /// In place.
     pub fn run(&mut self, x: &mut [f32]) {
         for s in x {

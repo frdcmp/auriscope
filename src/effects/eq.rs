@@ -16,6 +16,7 @@ pub const KIND: Kind = Kind {
     tail: None,
     times: None,
     trouble: None,
+    ready: None,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

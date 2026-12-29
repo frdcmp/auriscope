@@ -383,7 +383,18 @@ struct Strip {
     gain: (f32, f32),
     /// How far left and right are from each other: 0, they are one.
     wide: f32,
+    /// For how many samples its effects ring on after the sound, and a little more.
+    rings: usize,
+    /// For how many samples silence went in and silence came out. When it is as
+    /// many as they ring, the effects rest: they are not run. An echo has silence
+    /// between its repeats, which are not as long as that.
+    silent: usize,
 }
+
+/// Under this, what comes out is silence: -100 dB.
+const SILENCE: f32 = 1e-5;
+/// What effects need after their tail to be as they are with no sound, in seconds.
+const SETTLE_SECS: f64 = 1.0;
 
 fn width(mono: bool) -> f32 {
     if mono { 0.0 } else { 1.0 }
@@ -396,7 +407,15 @@ impl Strip {
             live: chain.iter().filter_map(|e| Live::new(e, rate, 2)).collect(),
             gain,
             wide: width(mono),
+            rings: rings(chain, rate),
+            silent: usize::MAX,
         }
+    }
+
+    /// Forgets what went by.
+    fn clear(&mut self) {
+        self.live.iter_mut().for_each(Live::clear);
+        self.silent = usize::MAX;
     }
 
     /// The same effects with other values go on; others begin again.
@@ -405,11 +424,27 @@ impl Strip {
             && self.live.iter_mut().zip(chain).all(|(l, e)| l.turn(e));
         if !same {
             self.live = Self::new("", chain, (0.0, 0.0), false, rate).live;
+            self.silent = usize::MAX;
         }
+        self.rings = rings(chain, rate);
     }
 
     fn run(&mut self, buf: &mut [Vec<f32>], n: usize, to: (f32, f32), mono: bool) {
+        let silence = |buf: &[Vec<f32>], under: f32| {
+            let mut all = buf.iter().flat_map(|c| &c[..n]);
+            all.all(|s| s.abs() <= under)
+        };
+        let nothing = silence(buf, 0.0);
+        if nothing && self.silent >= self.rings {
+            // Nothing goes in and nothing rings: nothing comes out.
+            (self.gain, self.wide) = (to, width(mono));
+            return;
+        }
         self.live.iter_mut().for_each(|l| l.run(buf, n));
+        self.silent = match nothing && silence(buf, SILENCE) {
+            true => self.silent.saturating_add(n),
+            false => 0,
+        };
         // From the volume it had to the new one, or it would click.
         for (ch, from, to) in [(0, self.gain.0, to.0), (1, self.gain.1, to.1)] {
             let by = (to - from) / n as f32;
@@ -435,6 +470,11 @@ impl Strip {
             (*l, *r) = (mid + side, mid - side);
         }
     }
+}
+
+/// For how many samples a chain is run after the sound.
+fn rings(chain: &[Effect], rate: f64) -> usize {
+    ((effects::tail_secs(chain) + SETTLE_SECS) * rate) as usize
 }
 
 /// Plays a [`Program`], and the next one when it changes.
@@ -502,7 +542,7 @@ impl Source for Mixer {
         self.follow();
         if self.at != Some(at) {
             let all = self.lanes.iter_mut().chain([&mut self.master]);
-            all.flat_map(|s| &mut s.live).for_each(Live::clear);
+            all.for_each(Strip::clear);
         }
         let to = at + n as u64;
         self.at = Some(to);
@@ -737,6 +777,51 @@ mod tests {
         m.read((RATE + 1000) as u64, &mut block, 256);
         m.read((RATE * 3 / 2 + 5) as u64, &mut block, 256);
         assert!(block[0].iter().all(|s| s.abs() < 1e-6));
+    }
+
+    #[test]
+    fn effects_rest_while_nothing_goes_in_and_nothing_rings() {
+        let text =
+            "[[effect]]\ntype='delay'\ntime_ms=200\nfeedback=0.5\n\n[[effect]]\ntype='tremolo'";
+        let chain = crate::effects::Preset::parse(text).unwrap().effects;
+        let rate = RATE as f64;
+        let mut strip = Strip::new("", &chain, (1.0, 1.0), false, rate);
+        let mut always: Vec<Live> = chain.iter().filter_map(|e| Live::new(e, rate, 2)).collect();
+        // A second of sound, a long silence, and a second of sound again.
+        let (block, long) = (480, 20 * RATE);
+        let sound = |i: usize| i < RATE || i >= long - RATE;
+        let wave = |i: usize| {
+            if sound(i) {
+                (i as f32 * 0.05).sin() * 0.5
+            } else {
+                0.0
+            }
+        };
+        let mut rested = 0;
+        for at in (0..long).step_by(block) {
+            let one: Vec<f32> = (at..at + block).map(wave).collect();
+            let (mut ours, mut theirs) = (vec![one.clone(); 2], vec![one; 2]);
+            let before = strip.silent;
+            strip.run(&mut ours, block, (1.0, 1.0), false);
+            rested += usize::from(before >= strip.rings && before == strip.silent);
+            always.iter_mut().for_each(|l| l.run(&mut theirs, block));
+            // What is not run is what would have been silence, and when the sound
+            // comes back it is as if it had been run all along; only the wobble of
+            // the tremolo was not kept going, so it is the echo that is looked at.
+            let far = ours[0].iter().zip(&theirs[0]).map(|(a, b)| (a - b).abs());
+            let far = far.fold(0f32, f32::max);
+            assert!(far <= SILENCE || at >= long - RATE, "at {at}: {far}");
+        }
+        // The echo dies in a few seconds, and then it rests until the sound is back.
+        let blocks = long / block;
+        assert!(
+            rested > blocks / 2 && rested < blocks * 9 / 10,
+            "{rested} of {blocks}"
+        );
+        assert_eq!(strip.silent, 0);
+        // A jump: it is at rest at once.
+        strip.clear();
+        assert!(strip.silent >= strip.rings);
     }
 
     #[test]

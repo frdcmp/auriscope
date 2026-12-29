@@ -13,6 +13,11 @@ pub trait Run: Send {
     fn turn(&mut self, _e: &Effect) -> bool {
         true
     }
+
+    /// Forgets what went by, as it is. `false`: it can't, and is made anew.
+    fn clear(&mut self) -> bool {
+        false
+    }
 }
 
 /// Makes one of them, for a rate and a number of channels.
@@ -44,6 +49,12 @@ impl Live {
 
     /// Forgets what went by.
     pub fn clear(&mut self) {
+        if !self.state.clear() {
+            self.restart();
+        }
+    }
+
+    fn restart(&mut self) {
         self.state = (self.start)(&self.effect, self.rate, self.channels);
     }
 
@@ -58,7 +69,7 @@ impl Live {
         }
         self.effect = effect.clone();
         if !self.state.turn(effect) {
-            self.clear();
+            self.restart();
         }
         true
     }

@@ -14,6 +14,7 @@ pub const KIND: Kind = Kind {
     tail: None,
     times: None,
     trouble: None,
+    ready: None,
 };
 
 /// The rate, and where the wobble is.

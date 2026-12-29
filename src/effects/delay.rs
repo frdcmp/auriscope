@@ -25,6 +25,7 @@ pub const KIND: Kind = Kind {
     tail: Some(tail_secs),
     times: None,
     trouble: None,
+    ready: None,
 };
 
 const TIME: &str = "time_ms";

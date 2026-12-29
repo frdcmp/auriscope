@@ -15,8 +15,9 @@
 
 mod rates;
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use nam_rs::{Model, NamModel};
 
@@ -42,6 +43,7 @@ pub const KIND: Kind = Kind {
     tail: None,
     times: None,
     trouble: Some(trouble),
+    ready: Some(ready),
 };
 
 const MODEL: &str = "model";
@@ -67,6 +69,37 @@ fn model(file: &str) -> Result<Arc<NamModel>, String> {
     })
 }
 
+/// A model that is made already, for each file, and what it was made of: making
+/// one takes too long for where the sound is made.
+type Spares = HashMap<String, (Arc<NamModel>, Model)>;
+static SPARES: LazyLock<Mutex<Spares>> = LazyLock::new(Default::default);
+
+/// Makes a model ahead, for the next that is asked for: one that is chosen
+/// while it plays is there at once.
+fn ready(effect: &Effect) {
+    let Some((file, read)) = effect.file(MODEL).and_then(|f| Some((f, model(f).ok()?))) else {
+        return;
+    };
+    let spares = || SPARES.lock().unwrap_or_else(|e| e.into_inner());
+    if spares().get(file).is_some_and(|s| Arc::ptr_eq(&s.0, &read)) {
+        return;
+    }
+    // Not while the others wait.
+    if let Ok(made) = Model::from_nam(&read) {
+        spares().insert(file.to_owned(), (read, made));
+    }
+}
+
+/// The one that was made ahead, or one made now.
+fn made(file: &str, read: &Arc<NamModel>) -> Option<Model> {
+    let spare = SPARES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(file);
+    let spare = spare.filter(|s| Arc::ptr_eq(&s.0, read)).map(|s| s.1);
+    spare.or_else(|| Model::from_nam(read).ok())
+}
+
 /// What makes a model as loud as all of them are: one of ours says so itself,
 /// another when its file says how loud it is.
 fn level(file: &str, model: &Model) -> f32 {
@@ -89,19 +122,31 @@ struct Tone {
     level: f32,
     /// Takes away what does not move the air.
     still: Biquad,
+    /// Of the sound.
+    rate: f64,
 }
 
 impl Tone {
-    fn new(file: &str, read: &NamModel, rate: f64) -> Option<Self> {
-        let model = Model::from_nam(read).ok()?;
-        let theirs = model.expected_sample_rate();
-        let other = (theirs - rate).abs() > 0.5;
-        Some(Self {
-            rates: other.then(|| Rates::new(rate, theirs, BLOCK)),
+    fn new(file: &str, read: &Arc<NamModel>, rate: f64) -> Option<Self> {
+        let model = made(file, read)?;
+        let mut new = Self {
+            rates: None,
             level: level(file, &model),
             still: Biquad::new(Shape::HighPass, 5.0, 0.707, rate),
             model,
-        })
+            rate,
+        };
+        new.clear();
+        Some(new)
+    }
+
+    /// As it was when it was made, with the same model: that is not made again.
+    fn clear(&mut self) {
+        self.model.reset();
+        let (ours, theirs) = (self.rate, self.model.expected_sample_rate());
+        let other = (theirs - ours).abs() > 0.5;
+        self.rates = other.then(|| Rates::new(ours, theirs, BLOCK));
+        self.still = Biquad::new(Shape::HighPass, 5.0, 0.707, ours);
     }
 
     fn run(&mut self, x: &mut [f32]) {
@@ -139,6 +184,11 @@ impl Run for Amp {
     /// Another model: it begins again with it.
     fn turn(&mut self, effect: &Effect) -> bool {
         self.file == effect.files[0]
+    }
+
+    fn clear(&mut self) -> bool {
+        self.tone.iter_mut().for_each(Tone::clear);
+        true
     }
 
     fn run(&mut self, effect: &Effect, ch: &mut [Vec<f32>], n: usize) {
@@ -210,6 +260,27 @@ mod tests {
             let loud = out[0].iter().fold(0f32, |m, s| m.max(s.abs()));
             assert!(loud > 0.001 && loud < 4.0, "{rate}: {loud}");
         }
+        // Forgotten and played again, it is the same: the model is not made again.
+        for rate in [48_000.0, 44_100.0] {
+            let mut live = crate::effects::Live::new(&with[0], rate, 1).unwrap();
+            let mut play = || {
+                let mut x = tone(48_000);
+                live.run(&mut x, 24_000);
+                live.clear();
+                x
+            };
+            assert_eq!(play(), play(), "{rate}");
+        }
+        // One made ahead is the one that is played with, once.
+        let read = model(MODEL_FILE).unwrap();
+        ready(&with[0]);
+        let spare = || SPARES.lock().unwrap().contains_key(MODEL_FILE);
+        assert!(spare());
+        let ahead = apply(&with, tone(48_000), 48_000).unwrap();
+        assert!(!spare());
+        assert_eq!(ahead, apply(&with, tone(48_000), 48_000).unwrap());
+        assert!(made(MODEL_FILE, &read).is_some());
+
         // Two channels go in together, and come out the same.
         let two = vec![tone(48_000).remove(0), vec![0.0; 24_000]];
         let out = apply(&with, two, 48_000).unwrap();

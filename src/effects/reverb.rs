@@ -27,6 +27,7 @@ pub const KIND: Kind = Kind {
     tail: Some(|e| e.get(PRE) / 1000.0 + e.get("tail_secs")),
     times: None,
     trouble: None,
+    ready: None,
 };
 
 const SIZE: &str = "size";

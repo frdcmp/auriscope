@@ -126,6 +126,8 @@ pub struct Kind {
     pub times: Option<fn(&Effect) -> f64>,
     /// Why it can't work, when it has files: one is not there, or is not what it is to be.
     pub trouble: Option<fn(&Effect) -> Option<String>>,
+    /// Makes what takes long ahead, so that the sound does not wait for it.
+    pub ready: Option<fn(&Effect)>,
 }
 
 /// How an effect works on a sound.
@@ -239,9 +241,13 @@ impl Effect {
         new
     }
 
-    /// Reads its files, if it has not yet.
+    /// Reads its files, if it has not yet, and makes of them what it plays with.
+    /// Not for where the sound is made: it can take long.
     pub fn ready(&self) {
         self.trouble();
+        if let Some(ready) = self.kind.ready {
+            ready(self);
+        }
     }
 
     /// Why it can't work: a file of its is not there, or is not what it is to be.

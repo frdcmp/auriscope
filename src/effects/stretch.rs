@@ -13,6 +13,7 @@ pub const KIND: Kind = Kind {
     tail: None,
     times: Some(|e: &Effect| e.get(TIMES)),
     trouble: None,
+    ready: None,
 };
 
 const TIMES: &str = "times";

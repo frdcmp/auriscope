@@ -14,6 +14,7 @@ pub const KIND: Kind = Kind {
     tail: None,
     times: None,
     trouble: None,
+    ready: None,
 };
 
 fn normalize(e: &Effect, mut ch: Vec<Vec<f32>>, _rate: f64) -> Vec<Vec<f32>> {
