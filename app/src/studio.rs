@@ -2890,7 +2890,7 @@ impl Studio {
                 self.say(text::preset_added(&name));
             }
             SavePreset { name } => {
-                // Another project finds the files where this one has them.
+                // The project names its files from its folder; the preset takes them with it.
                 let home = self.session.as_ref().map(|s| s.folder().to_path_buf());
                 let home = home.unwrap_or_default();
                 let effects = self.racked().map_or(&[][..], |r| r.1);

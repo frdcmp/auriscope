@@ -591,7 +591,7 @@ fn bring_in(folder: &Path, file: &Path) -> Result<String> {
     let name = names
         .find(|n| {
             let there = folder.join(format!("{n}{ENDING}"));
-            !there.exists() || Preset::load(&there).is_ok_and(|p| p == new)
+            !there.exists() || Preset::load(&there).is_ok_and(|p| p.alike(&new))
         })
         .context("no free name")?;
     new.save(&folder.join(format!("{name}{ENDING}")))?;
@@ -604,6 +604,37 @@ const NO_FOLDER: &str = "there is no folder for presets";
 
 pub fn is_preset(file: &Path) -> bool {
     file.extension().is_some_and(|e| e == &ENDING[1..])
+}
+
+/// A file an effect works with, by its name from `dir`. One from elsewhere is
+/// copied in: once if the same is there, and with a number if another has its name.
+fn beside(dir: &Path, file: &Path) -> Result<String> {
+    let slashed = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    if let Ok(inside) = file.strip_prefix(dir) {
+        return Ok(slashed(inside));
+    }
+    let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+    let (stem, ending) = (part(file.file_stem()), part(file.extension()));
+    let names = std::iter::once(stem.clone()).chain((2..).map(|n| format!("{stem}_{n}")));
+    for name in names.map(|n| format!("{n}.{ending}")) {
+        let there = dir.join(&name);
+        if !there.exists() {
+            std::fs::copy(file, &there)
+                .with_context(|| format!("copy {} to {}", file.display(), there.display()))?;
+            return Ok(name);
+        }
+        if same_bytes(file, &there) {
+            return Ok(name);
+        }
+    }
+    bail!("no free name for {}", file.display())
+}
+
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    let long = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
+    long(a).is_some()
+        && long(a) == long(b)
+        && std::fs::read(a).is_ok_and(|x| std::fs::read(b).is_ok_and(|y| x == y))
 }
 
 /// How names are compared: `clean-voice` is `Clean voice`.
@@ -658,10 +689,17 @@ impl Preset {
         Ok(toml::from_str(text)?)
     }
 
+    /// A preset's file. The files its effects work with are named from its folder,
+    /// and come back with their whole path.
     pub fn load(path: &Path) -> Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-        Self::parse(&text).with_context(|| format!("in {}", path.display()))
+        let mut new = Self::parse(&text).with_context(|| format!("in {}", path.display()))?;
+        let home = std::path::absolute(path.parent().unwrap_or(Path::new("")))?;
+        for e in &mut new.effects {
+            *e = e.at_home(&home);
+        }
+        Ok(new)
     }
 
     /// By name, `Orc` or `Characters/Orc`, among the person's own and then the
@@ -701,11 +739,40 @@ impl Preset {
         Ok(toml::to_string_pretty(self)?)
     }
 
+    /// Writes it as a file. The files its effects work with go with it: those
+    /// from elsewhere are copied beside it, and it names them from there.
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        let dir = path.parent().unwrap_or(Path::new(""));
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        let dir = std::path::absolute(dir)?;
+        let mut own = self.clone();
+        for f in own.effects.iter_mut().flat_map(|e| &mut e.files) {
+            if Path::new(f).is_absolute() {
+                *f = beside(&dir, Path::new(f))?;
+            }
         }
-        std::fs::write(path, self.to_toml()?).with_context(|| format!("write {}", path.display()))
+        std::fs::write(path, own.to_toml()?).with_context(|| format!("write {}", path.display()))
+    }
+
+    /// The same effects, with the same files wherever they are.
+    fn alike(&self, other: &Self) -> bool {
+        let file = |a: &String, b: &String| a == b || same_bytes(Path::new(a), Path::new(b));
+        let effect = |a: &Effect, b: &Effect| {
+            let files = a.files.len() == b.files.len()
+                && a.files.iter().zip(&b.files).all(|(a, b)| file(a, b));
+            let b = Effect {
+                files: a.files.clone(),
+                ..b.clone()
+            };
+            files && *a == b
+        };
+        self.description == other.description
+            && self.effects.len() == other.effects.len()
+            && self
+                .effects
+                .iter()
+                .zip(&other.effects)
+                .all(|(a, b)| effect(a, b))
     }
 
     pub fn apply(&self, channels: &[Vec<f32>], rate: u32) -> Result<Vec<Vec<f32>>> {
@@ -835,6 +902,70 @@ mod tests {
         );
         assert_eq!((find("orc").len(), find("Orc 2")), (2, orc));
         assert!(bring_in(&own, &dir.join("Orc.toml")).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_preset_takes_its_files_with_it() {
+        let dir = std::env::temp_dir().join(format!("auriscope-files-{}", std::process::id()));
+        let (rig, own, given) = (dir.join("rig"), dir.join("own"), dir.join("given"));
+        std::fs::create_dir_all(&rig).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let at = rig.join(name);
+            std::fs::write(&at, bytes).unwrap();
+            at.to_string_lossy().into_owned()
+        };
+        let amp = TABLE.iter().find(|k| k.key == "amp").unwrap();
+        let mut e = Effect::new(amp);
+        e.files = vec![file("plexi.nam", b"a model"), file("cab.wav", b"a cabinet")];
+        // Another cabinet with the same name, from elsewhere.
+        std::fs::create_dir_all(own.join("Game")).unwrap();
+        std::fs::write(own.join("Game/cab.wav"), b"another").unwrap();
+
+        keep_in(&own, "Game/Plexi", vec![e.clone()]).unwrap();
+        let text = std::fs::read_to_string(own.join("Game/Plexi.aurifx")).unwrap();
+        assert!(text.contains("model = \"plexi.nam\"") && text.contains("cabinet = \"cab_2.wav\""));
+        let back = Preset::find_in("plexi", Some(&own)).unwrap().effects;
+        assert_eq!(
+            back[0].file("cabinet"),
+            Some(&*own.join("Game/cab_2.wav").to_string_lossy())
+        );
+        assert_eq!(
+            std::fs::read(back[0].file("model").unwrap()).unwrap(),
+            b"a model"
+        );
+        // Saved again from where it is: nothing more is copied.
+        keep_in(&own, "Game/Plexi", back.clone()).unwrap();
+        assert_eq!(std::fs::read_dir(own.join("Game")).unwrap().count(), 4);
+
+        // Given to somebody, with its files: it finds them where it is now.
+        std::fs::rename(&own, &given).unwrap();
+        let file = given.join("Game/Plexi.aurifx");
+        let there = Preset::load(&file).unwrap().effects;
+        assert!(
+            there[0]
+                .files
+                .iter()
+                .all(|f| Path::new(f).starts_with(&given))
+        );
+        let mine = dir.join("mine");
+        assert_eq!(bring_in(&mine, &file).unwrap(), "Plexi");
+        assert_eq!(
+            bring_in(&mine, &file).unwrap(),
+            "Plexi",
+            "it is there already"
+        );
+        let brought = Preset::load(&mine.join("Plexi.aurifx")).unwrap().effects;
+        assert_eq!(
+            std::fs::read(brought[0].file("cabinet").unwrap()).unwrap(),
+            b"a cabinet"
+        );
+        assert!(
+            brought[0]
+                .file("model")
+                .unwrap()
+                .starts_with(&*mine.to_string_lossy())
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

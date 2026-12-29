@@ -73,14 +73,17 @@ says how loud it is comes out at -18 dB, as in NAM's own plugin; one made at ano
 than the project's is played at its own.
 
 In a project the files are copied to `data/imported/effects/`, so the folder can be given to
-somebody. A preset names them where they are, with their whole path; one saved from a project
-names the project's copies.
+somebody. A preset takes them with it the same way: saving it copies them beside its
+`.aurifx` file, and it names them from there. Give the preset with its files, in one folder,
+and it works wherever it is put; importing it copies them into your presets folder too. A file
+with the name of another that is already there gets a number: `cab_2.wav`. A whole path still
+works, for a preset written by hand.
 
 ```toml
 [[effect]]
 type = "amp"
-model = "/home/me/amps/Plexi crunch.nam"
-cabinet = "/home/me/cabs/4x12 SM57.wav"
+model = "Plexi crunch.nam"
+cabinet = "4x12 SM57.wav"
 input_db = 3
 output_db = -2
 ```

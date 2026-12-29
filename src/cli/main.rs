@@ -948,7 +948,7 @@ fn fx(args: &Args) -> Result<()> {
     let wanted = args
         .str("preset")
         .context("which effects? --preset NAME, or --list")?;
-    // Seen from where the command is run.
+    // A file is seen from where the command is run; its effects' files from its folder.
     let preset = Preset::find(wanted)?;
     let from = source(args)?;
     let to = PathBuf::from(args.str("output").context("where to? -o OUT")?);
