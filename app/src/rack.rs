@@ -82,7 +82,10 @@ pub fn change(command: &Command, chain: Chain<'_>) -> Option<Result<(), String>>
                 })?;
                 let ending = slots[at].ending;
                 let is = |e: &std::ffi::OsStr| e.eq_ignore_ascii_case(ending);
-                if !file.is_empty() && !std::path::Path::new(file).extension().is_some_and(is) {
+                // One that comes with Auriscope is a name, not a file.
+                let ours = file.starts_with(effects::gear::OURS);
+                let other = !std::path::Path::new(file).extension().is_some_and(is);
+                if !file.is_empty() && !ours && other {
                     return Err(format!("{slot}: a .{ending} file"));
                 }
                 // Only this one is looked at: a project names the others from its folder.

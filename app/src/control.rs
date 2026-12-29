@@ -760,7 +760,8 @@ Control the open Auriscope window; it answers with its state, as JSON
   preset NAME|none     effects_on on|off          add_effect KIND
   remove_effect N      switch_effect N on|off     move_effect N TO
   knob N KEY VALUE     add_band N KIND            remove_band N BAND
-  band N BAND KIND     effect_file N model|cabinet FILE|none   (of an Amp or Cabinet Simulator)
+  band N BAND KIND     effect_file N model|cabinet FILE|none   (of an Amp or Cabinet Simulator;
+                       or one that comes with Auriscope: auriscope:Fender Twin Reverb)
   save_preset [FOLDER/]NAME                       import_preset FILE.aurifx
   save_sound FILE            picture FILE.png
 
@@ -1004,6 +1005,7 @@ pub fn parse(words: &[String]) -> Result<Command> {
             slot: word(2)?.into(),
             file: match word(3)? {
                 "none" => String::new(),
+                ours if ours.starts_with(auriscope::effects::gear::OURS) => words[3..].join(" "),
                 _ => path(3)?.to_string_lossy().into_owned(),
             },
         },
@@ -1488,6 +1490,13 @@ mod tests {
             panic!("it is about the file of an effect");
         };
         assert!(std::path::Path::new(&file).is_absolute() && file.ends_with("cab.wav"));
+        // One that comes with Auriscope is its name, with the spaces in it.
+        let Command::EffectFile { file, .. } =
+            cmd("effect_file 1 model auriscope:Vox AC15").unwrap()
+        else {
+            panic!("it is about the file of an effect");
+        };
+        assert_eq!(file, "auriscope:Vox AC15");
         for bad in [
             "effect_file 1 model",
             "wave_colour blue",

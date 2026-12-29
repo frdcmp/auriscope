@@ -16,8 +16,8 @@ mod convolve;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::files::{Shelf, kept};
-use super::{Effect, Group, Kind, Run, Slot, Work, amp};
+use super::files::{Shelf, kept, ours};
+use super::{Effect, Group, Kind, Run, Slot, Work, amp, gear};
 use crate::audio::{at_rate, decode_file};
 use convolve::{Cabinet, LONGEST_SECS};
 
@@ -50,6 +50,11 @@ struct Click {
 static CLICKS: Shelf<Click> = Shelf::new(Default::default);
 
 fn click(file: &str) -> Result<Arc<Click>, String> {
+    if let Some(one) = gear::named(gear::CABINETS, file) {
+        let one = one?;
+        let (taps, rate) = (one.click(), gear::CABINET_RATE);
+        return ours(&CLICKS, file, || Ok(Click { taps, rate }));
+    }
     kept(&CLICKS, Path::new(file), |path| {
         let sound = decode_file(path, &|_| {}).map_err(|e| format!("{e:#}"))?;
         let taps = sound.channels.first().cloned().unwrap_or_default();

@@ -18,11 +18,11 @@ use gpui_kit::{
 use crate::control::{Command, Part, Whose};
 use crate::keys::{self, Press};
 use crate::rack::knobs;
-use crate::side::{FILE_ROW, TROUBLE_ROW, editor};
+use crate::side::{FILE_ROW, GEAR_LIST, TROUBLE_ROW, editor};
 use crate::studio::{Beside, Floating};
 use crate::suite::Suite;
 use crate::window::{At, CONTEXT, Shell, clicked, follower};
-use crate::{press, script, text, theme, track};
+use crate::{gear, press, script, text, theme, track};
 
 /// The equaliser, and the others by how many knobs they have.
 const EQ: (f32, f32) = (700.0, 310.0);
@@ -92,7 +92,10 @@ fn size_of(e: &Effect, trouble: bool) -> Size<Pixels> {
         (_, true) => (TWO, AROUND + ROW * knobs.div_ceil(2) as f32),
         _ => (ONE, AROUND + ROW * knobs as f32),
     };
-    let files = FILE_ROW * e.kind.files.len() as f32;
+    let files = match e.kind.files.len() {
+        0 => 0.0,
+        n => gear::PICTURE + (FILE_ROW + GEAR_LIST) * n as f32,
+    };
     let trouble = if trouble { TROUBLE_ROW } else { 0.0 };
     size(px(wide), px(high + files + trouble))
 }

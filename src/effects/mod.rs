@@ -16,6 +16,7 @@
 //!   live.rs       an effect at work, a block at a time
 //!   dsp.rs        what they are made of: filters, delays, pitch and time
 //!   files.rs      the files some work with, read once
+//!   gear.rs       the amps, pedals and cabinets that come with Auriscope
 //!
 //!   eq.rs         Equaliser       gain.rs       Gain
 //!   normalize.rs  Normalise       gate.rs       Gate
@@ -46,6 +47,7 @@ mod files;
 mod flanger;
 mod gain;
 mod gate;
+pub mod gear;
 mod live;
 mod normalize;
 mod pitch;
@@ -227,10 +229,11 @@ impl Effect {
     }
 
     /// The same with its files in this folder, when they don't say where they are:
-    /// a project names them from its own.
+    /// a project names them from its own. What comes with Auriscope is nowhere.
     pub fn at_home(&self, home: &Path) -> Self {
         let mut new = self.clone();
-        for f in new.files.iter_mut().filter(|f| !f.is_empty()) {
+        let files = new.files.iter_mut();
+        for f in files.filter(|f| !f.is_empty() && !f.starts_with(gear::OURS)) {
             *f = home.join(&*f).to_string_lossy().into_owned();
         }
         new
@@ -496,6 +499,10 @@ built_in!(
     "Characters/Troll",
     "Characters/Witch",
     "Characters/Zombie",
+    "Guitar/Clean",
+    "Guitar/Crunch",
+    "Guitar/High gain",
+    "Guitar/Metal",
     "Voice/Clean voice",
     "Voice/Narrator",
     "Voice/Podcast",
@@ -723,9 +730,10 @@ impl Preset {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
         let mut new = Self::parse(&text).with_context(|| format!("in {}", path.display()))?;
-        let home = std::path::absolute(path.parent().unwrap_or(Path::new("")))?;
+        let file = std::path::absolute(path)?;
+        let home = file.parent().unwrap_or(Path::new(""));
         for e in &mut new.effects {
-            *e = e.at_home(&home);
+            *e = e.at_home(home);
         }
         Ok(new)
     }
@@ -770,13 +778,13 @@ impl Preset {
     /// Writes it as a file. The files its effects work with go with it: those
     /// from elsewhere are copied beside it, and it names them from there.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let dir = path.parent().unwrap_or(Path::new(""));
+        let file = std::path::absolute(path)?;
+        let dir = file.parent().unwrap_or(Path::new(""));
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-        let dir = std::path::absolute(dir)?;
         let mut own = self.clone();
         for f in own.effects.iter_mut().flat_map(|e| &mut e.files) {
             if Path::new(f).is_absolute() {
-                *f = beside(&dir, Path::new(f))?;
+                *f = beside(dir, Path::new(f))?;
             }
         }
         std::fs::write(path, own.to_toml()?).with_context(|| format!("write {}", path.display()))

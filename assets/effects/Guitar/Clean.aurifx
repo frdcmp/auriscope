@@ -1,0 +1,9 @@
+description = "A clean amp and its own speakers"
+
+[[effect]]
+type = "amp"
+model = "auriscope:Fender Twin Reverb"
+
+[[effect]]
+type = "cabinet"
+cabinet = "auriscope:Twin"

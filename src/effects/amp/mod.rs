@@ -21,8 +21,8 @@ use std::sync::Arc;
 use nam_rs::{Model, NamModel};
 
 use super::dsp::{Biquad, Shape};
-use super::files::{Shelf, kept};
-use super::{Effect, Group, Kind, Run, Slot, Work, amp, p};
+use super::files::{Shelf, kept, ours};
+use super::{Effect, Group, Kind, Run, Slot, Work, amp, gear, p};
 use rates::Rates;
 
 pub const KIND: Kind = Kind {
@@ -53,12 +53,26 @@ const BLOCK: usize = 256;
 static MODELS: Shelf<NamModel> = Shelf::new(Default::default);
 
 fn model(file: &str) -> Result<Arc<NamModel>, String> {
+    if let Some(one) = gear::named(gear::AMPS, file) {
+        let one = one?;
+        return ours(&MODELS, file, || {
+            NamModel::from_reader(one.model()).map_err(|e| e.to_string())
+        });
+    }
     kept(&MODELS, Path::new(file), |path| {
         let read = NamModel::from_file(path).map_err(|e| e.to_string())?;
         // One that can't be played is known now, not when it plays.
         Model::from_nam_without_prewarm(&read).map_err(|e| e.to_string())?;
         Ok(read)
     })
+}
+
+/// What makes a model as loud as all of them are: one of ours says so itself,
+/// another when its file says how loud it is.
+fn level(file: &str, model: &Model) -> f32 {
+    let ours = gear::named(gear::AMPS, file).and_then(Result::ok);
+    let theirs = || model.loudness().map(|l| LOUD_DB - f64::from(l));
+    amp(ours.map(|g| g.db).or_else(theirs).unwrap_or(0.0))
 }
 
 /// Why it can't work, if it can't.
@@ -78,15 +92,13 @@ struct Tone {
 }
 
 impl Tone {
-    fn new(read: &NamModel, rate: f64) -> Option<Self> {
+    fn new(file: &str, read: &NamModel, rate: f64) -> Option<Self> {
         let model = Model::from_nam(read).ok()?;
         let theirs = model.expected_sample_rate();
         let other = (theirs - rate).abs() > 0.5;
         Some(Self {
             rates: other.then(|| Rates::new(rate, theirs, BLOCK)),
-            level: model
-                .loudness()
-                .map_or(1.0, |l| amp(LOUD_DB - f64::from(l))),
+            level: level(file, &model),
             still: Biquad::new(Shape::HighPass, 5.0, 0.707, rate),
             model,
         })
@@ -113,9 +125,10 @@ struct Amp {
 impl Amp {
     /// A file that can't be used is left out: [`trouble`] says why.
     fn new(effect: &Effect, rate: f64) -> Self {
-        let read = effect.file(MODEL).and_then(|f| model(f).ok());
+        let file = effect.file(MODEL);
+        let read = file.and_then(|f| Some((f, model(f).ok()?)));
         Self {
-            tone: read.and_then(|m| Tone::new(&m, rate)),
+            tone: read.and_then(|(f, m)| Tone::new(f, &m, rate)),
             file: effect.files[0].clone(),
             one: vec![0.0; BLOCK],
         }

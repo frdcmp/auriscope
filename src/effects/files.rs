@@ -36,3 +36,22 @@ pub fn kept<T>(
     all.insert(path.to_path_buf(), kept);
     what
 }
+
+/// What one that comes with Auriscope holds: made once, and it never changes.
+pub fn ours<T>(
+    shelf: &Shelf<T>,
+    file: &str,
+    make: impl FnOnce() -> Result<T, String>,
+) -> Result<Arc<T>, String> {
+    let mut all = shelf.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = all.get(Path::new(file)) {
+        return k.what.clone();
+    }
+    let what = make().map(Arc::new);
+    let kept = Kept {
+        as_of: (None, 0),
+        what: what.clone(),
+    };
+    all.insert(file.into(), kept);
+    what
+}

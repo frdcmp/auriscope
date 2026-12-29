@@ -1,0 +1,9 @@
+description = "A British stack, breaking up"
+
+[[effect]]
+type = "amp"
+model = "auriscope:Marshall JCM900"
+
+[[effect]]
+type = "cabinet"
+cabinet = "auriscope:Marshall"

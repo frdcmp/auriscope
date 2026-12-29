@@ -1,0 +1,13 @@
+description = "A boost pedal, a 5150 and a V30 cabinet"
+
+[[effect]]
+type = "amp"
+model = "auriscope:Ibanez TS9"
+
+[[effect]]
+type = "amp"
+model = "auriscope:Peavey 5150"
+
+[[effect]]
+type = "cabinet"
+cabinet = "auriscope:Celestion V30"

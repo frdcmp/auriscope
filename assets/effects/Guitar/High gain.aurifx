@@ -1,0 +1,9 @@
+description = "A modern high-gain head on a 4x12"
+
+[[effect]]
+type = "amp"
+model = "auriscope:Marshall JVM"
+
+[[effect]]
+type = "cabinet"
+cabinet = "auriscope:4x12"

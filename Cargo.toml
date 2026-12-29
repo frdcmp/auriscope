@@ -58,6 +58,8 @@ vorbis_rs = "0.5"
 flacenc = { version = "0.5", default-features = false }
 # Plays Neural Amp Modeler files (.nam), for the Amp Simulator. Pure Rust.
 nam-rs = "0.5.1"
+# The amps that come with Auriscope are gzipped. Already here, for png and zip.
+flate2 = "1"
 
 # Dependencies at full optimisation even in debug builds. This is what makes
 # `cargo run` usable: FFT, decoding and resampling live in dependencies.

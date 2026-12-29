@@ -45,6 +45,7 @@ Those that come with Auriscope, `auriscope-cli fx --list` says what each is:
 | Folder | |
 | :--- | :--- |
 | `Characters` | Alien, Demon, Dragon, Fairy, Ghost, Giant, Goblin, Guardian, Orc, Robot, Swarm, Troll, Witch, Zombie |
+| `Guitar` | Clean, Crunch, High gain, Metal: an amp and its cabinet, see below |
 | `Voice` | Clean voice, Narrator, Podcast, Shout, Small speakers, Whisper |
 | `Spaces` | Bathroom, Booth, Cave, Church, Corridor, Dream, Dungeon, Hall, Room |
 | `Echoes` | Canyon, Echo, Into the distance, Slapback |
@@ -60,9 +61,9 @@ Two effects, under *Distortion*, that are put one after the other: an amp, and i
 
 **Amp Simulator**, `amp`: an amp, a pedal or a whole rig as somebody captured it.
 
-- **model**: a [Neural Amp Modeler](https://www.neuralampmodeler.com/) file, `.nam`. There are
-  thousands to download, for instance at [TONE3000](https://www.tone3000.com/); each is its
-  maker's, and none comes with Auriscope.
+- **model**: one of the 28 that come with Auriscope, from its list, or a
+  [Neural Amp Modeler](https://www.neuralampmodeler.com/) file, `.nam`. There are thousands to
+  download, for instance at [TONE3000](https://www.tone3000.com/); each is its maker's.
 - **input** and **output**, in dB. More input is more of the amp's own distortion.
 
 It is one channel: left and right go in together and come out the same. A model that says how
@@ -71,8 +72,9 @@ project's is played at its own.
 
 **Cabinet Simulator**, `cabinet`: a speaker cabinet and its microphone.
 
-- **cabinet**: an impulse response, `.wav`: what they answer to a click. Only its first half
-  second is used, and it is 18 dB quieter than its file, as in NAM's own plugin.
+- **cabinet**: one of the 19 that come with Auriscope, from its list, or an impulse response,
+  `.wav`: what they answer to a click. Only its first half second is used, and it is 18 dB
+  quieter than its file, as in NAM's own plugin.
 
 Most models are of the amp alone, and sound harsh without a cabinet. A cabinet alone is a
 small speaker, a megaphone or a room for a voice. Left and right each go through their own.
@@ -85,7 +87,24 @@ The order is that of a real rig: guitar, pedals, amp, effects loop, cabinet.
 | between the two | the amp's effects loop: chorus, flanger, delay, reverb |
 | after the Cabinet Simulator | what a studio adds: equaliser, a room, gain |
 
-In a project the files are copied to `data/imported/effects/`, so the folder can be given to
+**What comes with Auriscope.** The amps are listed as *Clean*, *Crunch*, *High gain* and
+*Bass*, with the same guitar each as loud as the others; the *Pedals* are as they were
+captured, since how hard a pedal pushes the amp is its sound. A pedal is an Amp Simulator of
+its own, before the amp's. They are in the program: a preset or a project names one as
+`auriscope:Fender Twin Reverb`, and has no copy of it. The window shows a photograph of the
+real thing, for those that have one. The chains under *Guitar* (Clean, Crunch, High gain,
+Metal) are made of them. Who made each, and its licence: `assets/gear/CREDITS.md`.
+
+| | |
+|---|---|
+| Clean | Fender Twin Reverb, Vox AC15, Magnatone Super 59, Marshall JCM2000 Clean |
+| Crunch | Marshall JCM2000 Crunch, Marshall JCM900, Friedman Dirty Shirley, Jet City JCA, Sovtek MIG-50, Laney GH100S |
+| High gain | Marshall JVM, Peavey 5150, Peavey 5150 Boosted, Peavey 6505+, EVH 5150 III, Mesa Boogie Mark IV, Bugera 6262, Splawn Pro Mod, Peavey XXX, Driftwood Purple Nightmare, KSR Ceres |
+| Bass | Tech 21 dUg |
+| Pedals | Ibanez TS9, Klon, Boss DS-1, Boss HM-2, Boss SD-1, Maxon OD808 |
+| Cabinets | 4x12, 2x12, 1x12, 4x10, 2x10, 1x15, 1x8, Twin, Bassman, Princeton, Marshall, AC30, Mesa, High Gain, Celestion V30, A2, Brilliant, Vitalize, Charisma |
+
+Your own files: in a project they are copied to `data/imported/effects/`, so the folder can be given to
 somebody. A preset takes them with it the same way: saving it copies them beside its
 `.aurifx` file, and it names them from there. Give the preset with its files, in one folder,
 and it works wherever it is put; importing it copies them into your presets folder too. A file
@@ -105,7 +124,7 @@ wet = 0.2
 
 [[effect]]
 type = "cabinet"
-cabinet = "4x12 SM57.wav"
+cabinet = "auriscope:Celestion V30"    # one that comes with Auriscope
 ```
 
 ## Writing one

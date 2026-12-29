@@ -5,6 +5,7 @@ mod adding;
 mod control;
 mod floating;
 mod flow;
+mod gear;
 mod history;
 mod incoming;
 mod keys;

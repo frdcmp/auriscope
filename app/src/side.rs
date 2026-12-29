@@ -8,7 +8,7 @@ use auriscope::analysis::stats::FileStats;
 use auriscope::analysis::stft::StftParams;
 use auriscope::analysis::window::WindowKind;
 use auriscope::audio::riff::WavHeader;
-use auriscope::effects::{self, BandKind, Effect, Known};
+use auriscope::effects::{self, BandKind, Effect, Known, gear};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::ColorPicker;
 use gpui_kit::component::input::Input;
@@ -17,8 +17,8 @@ use gpui_kit::component::{IconName, Selectable as _, Side, Sizable as _, h_flex,
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Bounds, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, ScrollEvent, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, canvas, div, px,
+    MouseButton, MouseDownEvent, ObjectFit, ParentElement, ScrollEvent, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledImage as _, Window, canvas, div, img, px,
 };
 
 use crate::control::{Command, OVERLAPS, Panel};
@@ -758,8 +758,28 @@ pub fn editor(
     let trouble = shell
         .trouble(at, e, cx)
         .map(|why| div().text_size(px(12.)).text_color(theme::red()).child(why));
+    // The real thing, when what was chosen has a picture; else its name.
+    let high = px(crate::gear::PICTURE - 8.0);
+    let picture = match crate::gear::picture(e) {
+        Some(p) => img(p)
+            .w_full()
+            .h(high)
+            .rounded_md()
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        None => h_flex()
+            .h(high)
+            .flex_none()
+            .justify_center()
+            .rounded_md()
+            .bg(theme::card())
+            .text_color(theme::dim())
+            .child(gear::shown(&e.files[0]))
+            .into_any_element(),
+    };
     v_flex()
         .gap_2()
+        .child(picture)
         .children(files(shell, at, e, cx))
         .children(trouble)
         .child(knobs)
@@ -769,13 +789,14 @@ pub fn editor(
 /// How tall the row of a file is, and one that says what is wrong.
 pub const FILE_ROW: f32 = 32.0;
 pub const TROUBLE_ROW: f32 = 24.0;
+/// How tall the list of what comes with Auriscope is, for a file.
+pub const GEAR_LIST: f32 = 176.0;
 
 /// What an effect works with: each file to be chosen, and to be taken away.
-fn files(shell: &Shell, at: &At, e: &Effect, cx: &mut Context<Shell>) -> Vec<gpui_kit::Div> {
+fn files(shell: &Shell, at: &At, e: &Effect, cx: &mut Context<Shell>) -> Vec<AnyElement> {
     let slots = e.kind.files.iter().zip(&e.files);
     let each = slots.map(|(slot, file)| {
-        let name = std::path::Path::new(file).file_stem();
-        let name = name.map(|n| n.to_string_lossy().into_owned());
+        let name = Some(gear::shown(file)).filter(|n| !n.is_empty());
         let (key, number) = (slot.key, at.number);
         let to = at.clone();
         let choose = press::button(format!("file-{key}-{number}"))
@@ -792,7 +813,7 @@ fn files(shell: &Shell, at: &At, e: &Effect, cx: &mut Context<Shell>) -> Vec<gpu
             file: String::new(),
         });
         let none = choice(&shell.suite, format!("no-{key}-{number}"), "✕", false, none);
-        h_flex()
+        let row = h_flex()
             .h(px(FILE_ROW - 8.0))
             .gap_1p5()
             .child(
@@ -804,9 +825,68 @@ fn files(shell: &Shell, at: &At, e: &Effect, cx: &mut Context<Shell>) -> Vec<gpu
                     .child(key),
             )
             .child(choose)
-            .when(name.is_some(), |h| h.child(none.tooltip(text::NO_FILE)))
+            .when(name.is_some(), |h| h.child(none.tooltip(text::NO_FILE)));
+        [ours(&shell.suite, at, key, file), row.into_any_element()]
     });
-    each.collect()
+    each.flatten().collect()
+}
+
+/// The amps and pedals, or the cabinets, that come with Auriscope, to choose
+/// one: the amps under what they are listed as.
+fn ours(suite: &Suite, at: &At, slot: &'static str, now: &str) -> AnyElement {
+    let all: &'static [gear::Gear] = match slot {
+        "model" => gear::AMPS,
+        _ => gear::CABINETS,
+    };
+    let number = at.number;
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let mut group = "";
+    for g in all {
+        if g.group != group {
+            group = g.group;
+            let title = div().px_2().pt_1p5().pb_0p5().text_size(px(11.));
+            rows.push(
+                title
+                    .text_color(theme::dim())
+                    .child(group)
+                    .into_any_element(),
+            );
+        }
+        let on = now.strip_prefix(gear::OURS) == Some(g.name);
+        let command = at.command(Command::EffectFile {
+            number,
+            slot: slot.into(),
+            file: g.file(),
+        });
+        let suite = suite.clone();
+        let row = h_flex()
+            .id(SharedString::from(format!(
+                "gear-{slot}-{number}-{}",
+                g.name
+            )))
+            .h(px(24.))
+            .flex_none()
+            .px_2()
+            .rounded(px(5.))
+            .text_size(px(13.))
+            .cursor_pointer()
+            .map(|d| match on {
+                true => d.bg(theme::accent().opacity(0.20)),
+                false => d.hover(|d| d.bg(theme::raised())),
+            })
+            .child(g.name)
+            .on_click(move |_, _, cx| suite.press(command.clone(), cx));
+        rows.push(row.into_any_element());
+    }
+    v_flex()
+        .id(SharedString::from(format!("gear-{slot}-{number}")))
+        .h(px(GEAR_LIST - 8.0))
+        .p_1()
+        .rounded_md()
+        .bg(theme::card())
+        .overflow_y_scroll()
+        .children(rows)
+        .into_any_element()
 }
 
 /// What there is to choose from.
