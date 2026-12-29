@@ -7,6 +7,7 @@ pub mod decoder;
 pub mod encode;
 pub mod engine;
 pub mod input;
+pub mod monitor;
 pub mod riff;
 
 pub use decoder::{DecodedAudio, FileInfo, decode_file, length_secs};
@@ -30,6 +31,21 @@ fn servers(devices: &[Device]) -> Vec<Device> {
         .into_iter()
         .map(|i| devices[i].clone())
         .collect()
+}
+
+/// The frames the system is asked to take or give at once where what is played
+/// is heard at once: the fewer, the sooner.
+const PERIOD: u32 = 128;
+
+/// As few frames at once as [`PERIOD`], where the device says it can; else as
+/// many as it likes.
+fn soon(cfg: &cpal::SupportedStreamConfig) -> cpal::BufferSize {
+    match cfg.buffer_size() {
+        cpal::SupportedBufferSize::Range { min, max } if (*min..=*max).contains(&PERIOD) => {
+            cpal::BufferSize::Fixed(PERIOD)
+        }
+        _ => cpal::BufferSize::Default,
+    }
 }
 
 fn name_of(device: &Device) -> String {

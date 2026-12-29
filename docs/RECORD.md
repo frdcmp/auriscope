@@ -232,6 +232,14 @@ Which ones is its **Input**, at the left when the track is chosen (`ctl input 2`
 mono track, *Inputs 1 + 2* of a stereo one. *Default* is what the settings say under **Audio**: at
 first *Automatic*, the louder of the inputs, and of a stereo track 1 and 2.
 
+**MON**, on the track (`ctl monitor on`), is its monitor: what comes in at its input is heard
+at once, through the track's effects, its fader, the groups it goes to and the master. A guitar
+is played through its Amp Simulator, a voice heard with its effects. What is recorded is still
+the sound as it came in. One track at a time; not switched while it records. While it is on,
+the system is asked for less sound at once, so that it is heard about a hundredth of a second
+later and not a tenth; with loudspeakers and a microphone in one room it howls, as it would
+anywhere.
+
 Press the rings to change it at any time (`ctl track_channels stereo`): no recording is
 touched. A sound dropped on an empty track makes it what the sound is.
 

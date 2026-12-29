@@ -17,10 +17,11 @@ use anyhow::{Context as _, Result, bail};
 use auriscope::analysis::db_to_amp;
 use auriscope::analysis::pyramid::WaveformPyramid;
 use auriscope::audio::input::Input;
+use auriscope::audio::monitor::Monitor;
 use auriscope::audio::{DecodedAudio, Engine, FileInfo, decode_file};
 use auriscope::edit::{Edit, MAX_GAIN, MIN_GAIN, SHORTEST, STRIP_STEP};
 use auriscope::export::{self, Made, Progress};
-use auriscope::mix::{Desk, Heard, Program, Ready, Recipe, audible};
+use auriscope::mix::{Desk, Heard, Program, Ready, Recipe, Way, Wire, audible};
 use auriscope::project::{
     self, Changed, Clip as Sheet, EXTENSION, GAP, HEIGHT, Incoming, MASTER, Marker, Project, Rack,
     Session, Snapshot, Start, Track, VOLUME, nothing_on_group, pair,
@@ -306,6 +307,8 @@ pub struct Studio {
 
     pub phase: Phase,
     pub mic: Result<Input, String>,
+    /// The track whose input is heard at once, and what lets it be.
+    monitor: Option<(String, Wire, Monitor)>,
     buffer: Vec<f32>,
     pub level: f32,
     pub live: Vec<(f32, f32)>,
@@ -524,6 +527,7 @@ impl Studio {
             gain_db: 0.0,
             phase: Phase::Idle,
             mic: Err(String::new()),
+            monitor: None,
             buffer: Vec::new(),
             level: 0.0,
             live: Vec::new(),
@@ -905,6 +909,7 @@ impl Studio {
         }
         self.opened += 1;
         self.session = None;
+        self.monitor = None;
         self.clips.clear();
         self.room = None;
         self.sounds.clear();
@@ -1613,6 +1618,13 @@ impl Studio {
     // ---- the microphone ----------------------------------------------------------
 
     pub fn open_mic(&mut self) {
+        self.open_mic_as(false);
+    }
+
+    /// `soon`: for what it hears to be heard at once.
+    fn open_mic_as(&mut self, soon: bool) {
+        // It heard the old one.
+        self.monitor = None;
         self.rest.clear();
         self.live.clear();
         // The old one is closed first: some cards open only once.
@@ -1620,7 +1632,7 @@ impl Studio {
         if cfg!(test) {
             return;
         }
-        self.mic = Input::open(self.prefs.mic.as_deref()).map_err(said);
+        self.mic = Input::open(self.prefs.mic.as_deref(), soon).map_err(said);
     }
 
     /// The Player is in front: nothing plays here, and the microphone's light
@@ -1629,6 +1641,7 @@ impl Studio {
         self.resting = true;
         self.run = None;
         self.stop();
+        self.monitor = None;
         self.mic = Err(String::new());
     }
 
@@ -1637,6 +1650,66 @@ impl Studio {
         self.resting = false;
         if self.session.is_some() && self.mic.is_err() {
             self.open_mic();
+        }
+    }
+
+    /// The track whose input is heard at once.
+    pub fn monitored(&self) -> Option<&str> {
+        self.monitor.as_ref().map(|m| m.0.as_str())
+    }
+
+    /// Lets what a track records from be heard at once, through its effects,
+    /// or no longer. One track at a time. The microphone is opened anew for it,
+    /// so not while it records.
+    fn monitor(&mut self, on: bool, track: Option<&str>) -> Result<(), String> {
+        let i = self.lane(track)?;
+        let t = self.project().and_then(|p| p.tracks.get(i));
+        let t = t.ok_or(text::NOTHING_OPEN)?.clone();
+        if !on && self.monitored() != Some(t.name.as_str()) {
+            return Ok(());
+        }
+        if !self.idle() {
+            return Err(text::NOT_NOW.into());
+        }
+        if !on {
+            self.open_mic();
+            return Ok(());
+        }
+        if t.group {
+            return Err(text::NOT_GROUP.into());
+        }
+        // The old one lets go of the microphone first.
+        self.monitor = None;
+        if !self.mic.as_ref().is_ok_and(|m| m.soon) {
+            self.open_mic_as(true);
+        }
+        let mic = self.mic.as_ref().map_err(Clone::clone)?;
+        let from = t.inputs().or_else(|| self.usual_inputs(t.stereo));
+        let from: Vec<usize> = from.map_or(vec![0], |all| all.iter().map(|n| n - 1).collect());
+        let s = self.session.as_ref().ok_or(text::NOTHING_OPEN)?;
+        let wire = Wire::new(Way::of(&s.project, s.folder(), i));
+        let through = wire.through(mic.sample_rate);
+        let out = Monitor::open(self.prefs.speakers.as_deref(), mic, &from, through);
+        let out = out.map_err(said)?;
+        out.set_gain(self.gain());
+        self.monitor = Some((t.name, wire, out));
+        Ok(())
+    }
+
+    /// The project changed: what is heard at once goes through it as it is now.
+    fn rewire(&mut self) {
+        let Some((name, wire, _)) = &self.monitor else {
+            return;
+        };
+        let track = self.session.as_ref().and_then(|s| {
+            let i = s.project.track(name)?;
+            Some(Way::of(&s.project, s.folder(), i))
+        });
+        match track {
+            Some(way) => wire.put(way),
+            // The track is gone, or has another name.
+            None if self.idle() => self.open_mic(),
+            None => self.monitor = None,
         }
     }
 
@@ -1926,6 +1999,9 @@ impl Studio {
         if let Some(e) = &self.engine {
             e.shared.set_gain(gain);
         }
+        if let Some((.., out)) = &self.monitor {
+            out.set_gain(gain);
+        }
     }
 
     /// The playhead goes back to where it started, or stays.
@@ -1952,6 +2028,7 @@ impl Studio {
     /// Makes ready the clips that changed, and gives the mixer what there is.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.stir = false;
+        self.rewire();
         let Some(s) = &self.session else { return };
         let dry = self.dry;
         // One of the references, by itself.
@@ -2857,6 +2934,7 @@ impl Studio {
             TrackEffects { on, track } => {
                 self.on_track("effects", track.as_deref(), |t| t.effects_on = on)?;
             }
+            self::Command::Monitor { on, track } => self.monitor(on, track.as_deref())?,
             TrackHeight { to, track, all } => {
                 let which = self.whose(track.as_deref().filter(|_| !all))?;
                 let master = self.project().map_or(0, |p| p.tracks.len());
@@ -3269,6 +3347,7 @@ impl Studio {
             script_step: self.run.as_ref().map(|r| r.step.name()),
             script_options: self.prefs.script,
             script_of: self.whose_lines().map(str::to_owned),
+            monitor: self.monitored().map(str::to_owned),
             effect_windows: self
                 .floating()
                 .map(|f| Shown {

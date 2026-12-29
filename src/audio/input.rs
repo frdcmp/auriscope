@@ -5,8 +5,8 @@
 //! drops when the ring is full, which is counted and reported rather than
 //! hidden. Whoever owns the [`Input`] drains it, normally once per UI frame.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -16,6 +16,18 @@ use rtrb::{Consumer, Producer, RingBuffer};
 /// How much the ring holds. Long enough that a window which stops painting for
 /// a while — dragged, minimised, on a hidden workspace — loses nothing.
 const RING_SECS: usize = 20;
+/// What the ring of an [`Ear`] holds is a part of a second: one in this many.
+const EAR_PART: usize = 4;
+
+/// What the microphone hears, once more, for whoever lets it be heard at once:
+/// a [`Monitor`](super::monitor::Monitor). Nothing is put in it while nobody
+/// listens.
+#[derive(Clone)]
+pub struct Ear {
+    /// Interleaved. Whoever listens keeps it locked for as long.
+    pub ring: Arc<Mutex<Consumer<f32>>>,
+    pub listening: Arc<AtomicBool>,
+}
 
 pub struct Input {
     _stream: cpal::Stream,
@@ -24,6 +36,9 @@ pub struct Input {
     failed: Arc<AtomicBool>,
     /// From the air to the callback, in microseconds.
     late: Arc<AtomicU64>,
+    ear: Ear,
+    /// It is taken a little at a time.
+    pub soon: bool,
     pub device_name: String,
     pub sample_rate: u32,
     pub channels: usize,
@@ -37,8 +52,10 @@ pub fn devices() -> Result<Vec<String>> {
 
 impl Input {
     /// Open a microphone: the system's default one, or the first whose name
-    /// contains `wanted`, whatever the case.
-    pub fn open(wanted: Option<&str>) -> Result<Self> {
+    /// contains `wanted`, whatever the case. `soon`: what it hears is to be
+    /// heard at once, so it is taken a little at a time, which is more work
+    /// for the system.
+    pub fn open(wanted: Option<&str>, soon: bool) -> Result<Self> {
         let host = cpal::default_host();
         let all = host.input_devices().context("list the microphones")?;
         let candidates = super::wanted(all, host.default_input_device(), wanted);
@@ -47,7 +64,7 @@ impl Input {
         }
         let mut failure = anyhow!("none is connected");
         for device in candidates {
-            match Self::open_device(&device) {
+            match Self::open_device(&device, soon) {
                 Ok(input) => return Ok(input),
                 Err(e) => failure = e.context(super::name_of(&device)),
             }
@@ -55,7 +72,7 @@ impl Input {
         Err(failure)
     }
 
-    fn open_device(device: &cpal::Device) -> Result<Self> {
+    fn open_device(device: &cpal::Device, soon: bool) -> Result<Self> {
         let cfg = device
             .default_input_config()
             .context("the microphone's configuration")?;
@@ -65,14 +82,24 @@ impl Input {
             bail!("the microphone has no channels");
         }
         let mut stream_cfg = cfg.config();
-        stream_cfg.buffer_size = BufferSize::Default;
+        stream_cfg.buffer_size = match soon {
+            true => super::soon(&cfg),
+            false => BufferSize::Default,
+        };
 
         let (prod, ring) = RingBuffer::new(sample_rate as usize * channels * RING_SECS);
         let dropped = Arc::new(AtomicU64::new(0));
         let failed = Arc::new(AtomicBool::new(false));
         let late = Arc::new(AtomicU64::new(0));
+        let (heard, ear) = RingBuffer::new(sample_rate as usize * channels / EAR_PART);
+        let ear = Ear {
+            ring: Arc::new(Mutex::new(ear)),
+            listening: Arc::default(),
+        };
         let tap = Tap {
             late: late.clone(),
+            heard,
+            listening: ear.listening.clone(),
             prod,
             channels,
             dropped: dropped.clone(),
@@ -94,6 +121,8 @@ impl Input {
             dropped,
             failed,
             late,
+            ear,
+            soon,
             device_name: super::name_of(device),
             sample_rate,
             channels,
@@ -105,6 +134,11 @@ impl Input {
         while let Ok(v) = self.ring.pop() {
             out.push(v);
         }
+    }
+
+    /// What it hears, for whoever lets it be heard at once.
+    pub fn ear(&self) -> Ear {
+        self.ear.clone()
     }
 
     /// Frames lost because nobody drained the ring in time.
@@ -127,6 +161,9 @@ impl Input {
 /// The realtime side.
 struct Tap {
     prod: Producer<f32>,
+    /// The same once more, while somebody listens.
+    heard: Producer<f32>,
+    listening: Arc<AtomicBool>,
     channels: usize,
     dropped: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
@@ -152,6 +189,13 @@ where
                 let frames = (tap.prod.slots() / tap.channels).min(data.len() / tap.channels);
                 for s in &data[..frames * tap.channels] {
                     tap.prod.push(f32::from_sample(*s)).ok();
+                }
+                if tap.listening.load(Ordering::Relaxed) {
+                    // What does not fit is old by the time it would be heard.
+                    let frames = (tap.heard.slots() / tap.channels).min(data.len() / tap.channels);
+                    for s in &data[..frames * tap.channels] {
+                        tap.heard.push(f32::from_sample(*s)).ok();
+                    }
                 }
                 let lost = data.len() / tap.channels - frames;
                 if lost > 0 {

@@ -477,6 +477,98 @@ fn rings(chain: &[Effect], rate: f64) -> usize {
     ((effects::tail_secs(chain) + SETTLE_SECS) * rate) as usize
 }
 
+/// The way of what is played or said now to the loudspeakers, through a track:
+/// its effects, those of the groups it goes to and the master's, each with its
+/// volume. It never changes: a new one takes its place.
+pub struct Way {
+    stages: Vec<Stage>,
+}
+
+struct Stage {
+    chain: Vec<Effect>,
+    gain: (f32, f32),
+    mono: bool,
+}
+
+impl Way {
+    /// Of a track of the project. All of its effects that work while it plays
+    /// are in it: there is no clip that the others were done to ahead.
+    /// `home`: the folder of the project.
+    pub fn of(project: &Project, home: &Path, track: usize) -> Self {
+        let heard = audible(project);
+        let live = |chain: &[Effect]| -> Vec<Effect> {
+            let on = chain.iter().filter(|e| e.on && !e.whole());
+            on.map(|e| e.at_home(home)).inspect(Effect::ready).collect()
+        };
+        let stage = |i: &usize| {
+            let t = &project.tracks[*i];
+            Stage {
+                chain: live(t.chain()),
+                gain: match heard.contains(i) {
+                    true => faders(t.volume_db, t.pan),
+                    false => (0.0, 0.0),
+                },
+                mono: t.group && !t.stereo,
+            }
+        };
+        let through = [track].into_iter().chain(project.above(track));
+        let mut stages: Vec<Stage> = through.collect::<Vec<_>>().iter().map(stage).collect();
+        let m = &project.master;
+        stages.push(Stage {
+            chain: live(m.chain()),
+            gain: faders(m.volume_db, m.pan),
+            mono: !m.stereo,
+        });
+        Self { stages }
+    }
+}
+
+/// Where a new [`Way`] is put while the sound goes through the old one.
+#[derive(Clone)]
+pub struct Wire {
+    way: Arc<Mutex<Arc<Way>>>,
+}
+
+impl Wire {
+    pub fn new(way: Way) -> Self {
+        Self {
+            way: Arc::new(Mutex::new(Arc::new(way))),
+        }
+    }
+
+    pub fn put(&self, way: Way) {
+        *self.way.lock().unwrap() = Arc::new(way);
+    }
+
+    /// What the sound goes through, at a rate: left and right, and so many
+    /// frames of them. Made where it is called, not where it works.
+    pub fn through(&self, rate: u32) -> impl FnMut(&mut [Vec<f32>], usize) + Send + 'static {
+        let (wire, rate) = (self.clone(), f64::from(rate));
+        let strips = move |way: &Way| -> Vec<Strip> {
+            let strip = |s: &Stage| Strip::new("", &s.chain, s.gain, s.mono, rate);
+            way.stages.iter().map(strip).collect()
+        };
+        let mut now = wire.way.lock().unwrap().clone();
+        let mut all = strips(&now);
+        move |buf, n| {
+            let new = wire.way.lock().unwrap().clone();
+            if !Arc::ptr_eq(&new, &now) {
+                match new.stages.len() == all.len() {
+                    true => {
+                        let each = all.iter_mut().zip(&new.stages);
+                        each.for_each(|(strip, stage)| strip.follow(&stage.chain, rate));
+                    }
+                    false => all = strips(&new),
+                }
+                now = new;
+            }
+            for (strip, stage) in all.iter_mut().zip(&now.stages) {
+                strip.run(buf, n, stage.gain, stage.mono);
+            }
+        }
+    }
+}
+
 /// Plays a [`Program`], and the next one when it changes.
 pub struct Mixer {
     desk: Desk,
@@ -870,5 +962,27 @@ mod tests {
         let since = std::time::Instant::now();
         program.render(0.0, 10.0);
         println!("10 s of sound in {:?}", since.elapsed());
+    }
+
+    #[test]
+    fn what_is_played_now_goes_through_its_track_and_the_master() {
+        let mut p = project();
+        p.tracks[0].volume_db = -6.0;
+        let wire = Wire::new(Way::of(&p, Path::new(""), 0));
+        let mut through = wire.through(RATE as u32);
+        let mut heard = || {
+            let mut buf = vec![vec![0.5f32; 64]; 2];
+            through(&mut buf, 64);
+            buf[0][63]
+        };
+        assert!((heard() - 0.5 * db_to_amp(-6.0)).abs() < 1e-4);
+        // The project changes: so does what is heard, within a block.
+        p.tracks[0].volume_db = 0.0;
+        wire.put(Way::of(&p, Path::new(""), 0));
+        assert!((heard() - 0.5).abs() < 1e-4);
+        // Another track alone: this one is not heard.
+        p.tracks[1].solo = true;
+        wire.put(Way::of(&p, Path::new(""), 0));
+        assert_eq!(heard(), 0.0);
     }
 }

@@ -327,6 +327,12 @@ pub enum Command {
         on: bool,
         track: Option<String>,
     },
+    /// What a track records from is heard at once, through its effects. One
+    /// track at a time.
+    Monitor {
+        on: bool,
+        track: Option<String>,
+    },
     /// On the screen, in pixels; `None` as at first.
     TrackHeight {
         to: Option<f32>,
@@ -657,6 +663,8 @@ pub struct StudioState {
     pub track: String,
     pub rack: Rack,
     pub script_window: bool,
+    /// The track whose input is heard at once.
+    pub monitor: Option<String>,
     /// rest, reference, count or record, while the script is recorded.
     pub script_step: Option<&'static str>,
     pub script_options: Flow,
@@ -787,6 +795,7 @@ Tracks    track NAME|N         add_track [NAME] [mono|stereo]
           the master is muted, alone and moved as a group is)
           add_group [NAME]     output GROUP|master [TRACK]
           track_effects on|off [TRACK]               track_colour RRGGBB [TRACK]
+          monitor on|off [TRACK]      (what it records from, heard through its effects)
           track_height PIXELS|auto [TRACK|all]       tracks_taller FACTOR
           track_alone          the chosen one tall, the others low; again: as before
 Effects   rack track|clip|master, then the commands for effects above
@@ -1104,6 +1113,10 @@ pub fn parse(words: &[String]) -> Result<Command> {
             track: more(2),
         },
         "solo" => Command::Solo {
+            on: on(1)?,
+            track: more(2),
+        },
+        "monitor" => Command::Monitor {
             on: on(1)?,
             track: more(2),
         },

@@ -57,6 +57,7 @@ pub const WAIT: &str = "Wait";
 pub const NO_SCRIPT_LINES: &str = "No lines yet: import a script";
 /// The references of a track, and the one of a line.
 pub const REF: &str = "REF";
+pub const MONITOR: &str = "MON";
 pub const PLAY_REFERENCE: &str = "Play the reference";
 pub const NO_LINE: &str = "Choose a line";
 pub const CLOSE: &str = "Close";
@@ -259,6 +260,8 @@ pub const PROJECT_CHANGED: &str =
 pub const NO_CLIP: &str = "No clip is chosen";
 pub const PLACES_FROM_ONE: &str = "places are counted from 1";
 pub const NOT_MASTER: &str = "the master can't do this: name a track";
+pub const NOT_GROUP: &str = "a group records nothing: name a track";
+pub const NOT_NOW: &str = "Stop first";
 pub const NO_UNDO: &str = "nothing to undo";
 pub const NO_REDO: &str = "nothing to redo";
 pub const NO_SELECTION: &str = "nothing is selected";

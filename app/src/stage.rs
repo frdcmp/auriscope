@@ -1829,6 +1829,7 @@ impl Shell {
         let into = s.project().and_then(|p| p.tracks.get(p.output(i)?));
         let into = into.map(|g| (g.name.clone(), track::colour(Some(g))));
         let has = s.references.iter().any(|r| r.1.lane == i);
+        let monitored = s.monitored() == Some(t.name.as_str());
         let track = Some(t.name.clone());
         let inside = s.project().map_or((0, 0), |p| {
             let clips = p.clips.iter().filter(|c| p.track(&c.track) == Some(i));
@@ -1891,6 +1892,15 @@ impl Shell {
                             h_flex()
                                 .gap_1()
                                 .children(self.switches(i, t))
+                                .when(!t.group, |h| {
+                                    let on = monitored;
+                                    let command = Command::Monitor {
+                                        on: !on,
+                                        track: track.clone(),
+                                    };
+                                    let (id, red) = (("monitor", i), theme::red());
+                                    h.child(switch(&suite, id, text::MONITOR, on, red, command))
+                                })
                                 .when(has, |h| {
                                     let shown = !t.references_folded;
                                     let command = Command::ShowReferences {

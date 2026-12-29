@@ -448,7 +448,7 @@ fn resampler(ratio: f64, channels: usize) -> Result<Async<f32>> {
     .map_err(|e| anyhow!("resampler: {e}"))
 }
 
-fn pick_config(
+pub(super) fn pick_config(
     device: &cpal::Device,
     default_cfg: &SupportedStreamConfig,
     file_rate: u32,
