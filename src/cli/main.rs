@@ -939,6 +939,9 @@ fn fx(args: &Args) -> Result<()> {
                     p.key, p.min, p.max, p.unit, p.default
                 );
             }
+            for f in kind.files {
+                println!("  {:<12} a .{} file", f.key, f.ending);
+            }
         }
         return Ok(());
     }

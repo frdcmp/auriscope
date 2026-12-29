@@ -308,6 +308,46 @@ impl Shell {
         .detach();
     }
 
+    /// A file for an effect to work with: the model of an amp, a cabinet.
+    pub fn ask_effect_file(&mut self, at: At, slot: &'static str, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let path = match paths.await {
+                Ok(Ok(paths)) => paths.and_then(|p| p.into_iter().next()),
+                Ok(Err(e)) => return no_dialog(&this, &e, cx),
+                Err(_) => None,
+            };
+            let Some(path) = path else { return };
+            let command = Command::EffectFile {
+                number: at.number,
+                slot: slot.into(),
+                file: path.to_string_lossy().into_owned(),
+            };
+            this.update(cx, |this, cx| this.run(at.command(command), cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Why an effect can't work: a file of its is gone, or can't be read.
+    pub fn trouble(&self, at: &At, e: &Effect, cx: &App) -> Option<String> {
+        if e.kind.files.is_empty() {
+            return None;
+        }
+        // In a project they are named from its folder.
+        let studio = at.whose.is_some() || self.suite.part(cx) == Part::Studio;
+        let session = self.studio.read(cx).session.as_ref().filter(|_| studio);
+        match session {
+            Some(s) => e.at_home(s.folder()).trouble(),
+            None => e.trouble(),
+        }
+    }
+
     // ---- the pointer -------------------------------------------------------
 
     fn frame_at(&self, x: Pixels, cx: &App) -> f64 {

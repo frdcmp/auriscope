@@ -54,6 +54,37 @@ Those that come with Auriscope, `auriscope-cli fx --list` says what each is:
 Those of *Spaces*, *Echoes* and *Master* leave the loudness alone, so they can go on the master
 too. The others end with a normalise.
 
+## The Amp Simulator
+
+An amp, a pedal or a whole rig as somebody captured it, and a cabinet after it. It is the
+effect `amp`, under *Distortion*:
+
+- **model**: a [Neural Amp Modeler](https://www.neuralampmodeler.com/) file, `.nam`. There are
+  thousands to download, for instance at [TONE3000](https://www.tone3000.com/); each is its
+  maker's, and none comes with Auriscope.
+- **cabinet**: an impulse response, `.wav`: what a cabinet and its microphone answer to a
+  click. Most models are of the amp alone, and sound harsh without one. Only its first half
+  second is used.
+- **input** and **output**, in dB. More input is more of the amp's own distortion.
+
+Either file can be left out: a cabinet alone is a small speaker, a megaphone or a room for a
+voice. It is one channel: left and right go in together and come out the same. A model that
+says how loud it is comes out at -18 dB, as in NAM's own plugin; one made at another rate
+than the project's is played at its own.
+
+In a project the files are copied to `data/imported/effects/`, so the folder can be given to
+somebody. A preset names them where they are, with their whole path; one saved from a project
+names the project's copies.
+
+```toml
+[[effect]]
+type = "amp"
+model = "/home/me/amps/Plexi crunch.nam"
+cabinet = "/home/me/cabs/4x12 SM57.wav"
+input_db = 3
+output_db = -2
+```
+
 ## Writing one
 
 ```toml

@@ -354,7 +354,7 @@ See [docs/RECORD.md](docs/RECORD.md).
 ## 🎛️ Effects
 
 The **Effects** tab holds a chain of effects — equaliser, pitch, a second voice, drive,
-compressor, delay, reverb and more — with presets such as Orc, Guardian or Cave. The file
+compressor, delay, reverb, an amp simulator for Neural Amp Modeler files and more — with presets such as Orc, Guardian or Cave. The file
 is never changed: switch the effects off to hear the original, or save a new WAV.
 The equaliser is drawn as a curve: drag its points, turn the wheel over one to make it narrower,
 double-click to add one. Presets are TOML files, and `auriscope-cli fx` uses the same ones on whole folders. See
@@ -473,7 +473,7 @@ Everything a distribution needs is in the repo: the desktop entry and AppStream 
 
 **GPL-3.0-or-later.** Anyone may use it. Anyone who changes it and distributes it must publish their changes under the same terms. See [LICENSE](LICENSE).
 
-The bundled JetBrains Mono Nerd Font (`assets/fonts/`) is © The JetBrains Mono Project Authors under the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`). The Nerd Fonts glyph patch is MIT. MP3 files are written by LAME (LGPL). Inter is © The Inter Project Authors under the same licence (`assets/fonts/OFL-Inter.txt`).
+The bundled JetBrains Mono Nerd Font (`assets/fonts/`) is © The JetBrains Mono Project Authors under the SIL Open Font License 1.1 (`assets/fonts/OFL.txt`). The Nerd Fonts glyph patch is MIT. MP3 files are written by LAME (LGPL). The Amp Simulator plays models with [nam-rs](https://github.com/OpenSauce/nam-rs) (MIT), a port of [Neural Amp Modeler](https://www.neuralampmodeler.com/) (MIT, Steven Atkinson); the small model its tests use, `src/effects/amp/test/lstm.nam`, is one of NAM's own examples. Inter is © The Inter Project Authors under the same licence (`assets/fonts/OFL-Inter.txt`).
 
 ### Open decisions
 

@@ -18,6 +18,7 @@ pub fn about(command: &Command) -> bool {
             | Command::MoveEffect { .. }
             | Command::SwitchEffect { .. }
             | Command::Knob { .. }
+            | Command::EffectFile { .. }
             | Command::AddBand { .. }
             | Command::RemoveBand { .. }
             | Command::Band { .. }
@@ -68,6 +69,29 @@ pub fn change(command: &Command, chain: Chain<'_>) -> Option<Result<(), String>>
                     format!("{key}: one of {}", all.join(", "))
                 })?;
                 turn(effect, key, value.clamp(knob.min, knob.max));
+            }
+            Command::EffectFile { number, slot, file } => {
+                let effect = effect(effects, *number)?;
+                let slots = effect.kind.files;
+                let at = slots.iter().position(|s| s.key == *slot).ok_or_else(|| {
+                    let all: Vec<_> = slots.iter().map(|s| s.key).collect();
+                    match all.is_empty() {
+                        true => format!("{} works with no file", effect.kind.label),
+                        false => format!("{slot}: one of {}", all.join(", ")),
+                    }
+                })?;
+                let ending = slots[at].ending;
+                let is = |e: &std::ffi::OsStr| e.eq_ignore_ascii_case(ending);
+                if !file.is_empty() && !std::path::Path::new(file).extension().is_some_and(is) {
+                    return Err(format!("{slot}: a .{ending} file"));
+                }
+                // Only this one is looked at: a project names the others from its folder.
+                let mut alone = Effect::new(effect.kind);
+                alone.files[at] = file.clone();
+                if let Some(why) = alone.trouble() {
+                    return Err(why);
+                }
+                effect.files[at] = file.clone();
             }
             Command::AddBand { number, kind } => bands(effects, *number)?.push(effects::Band {
                 kind: *kind,

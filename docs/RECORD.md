@@ -91,6 +91,7 @@ Orc voices/
     raw/                  recordings, 24 bit, and sounds that were brought in; never changed
       references/         what the lines are to sound like
     imported/scripts/     the spreadsheets that came in
+    imported/effects/     what effects work with: models of amps, cabinets
     extracted/audio/      what was exported, unless another folder was asked for
     extracted/scripts/    the scripts that were exported
 ```
@@ -177,6 +178,9 @@ Of a line of a script the marker also has `line` (its name there), `text`, `dire
 
 The master mixes everything as it plays, so effects that need a whole sound (normalize,
 pitch, speed, stretch, drive, double, reverse) go on audio tracks and clips. The same is true of groups.
+
+The **Amp Simulator** works with files: `ctl effect_file 1 model amp.nam`, `ctl effect_file 1 cabinet
+cab.wav`, `none` for neither. They are copied into the project. See [EFFECTS.md](EFFECTS.md).
 
 ## Exporting
 

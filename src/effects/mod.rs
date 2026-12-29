@@ -5,7 +5,16 @@
 //! ([`TABLE`]): the file is checked against it, and the window draws
 //! its knobs from it. The original samples are never changed; [`Preset::apply`]
 //! gives new ones, as many channels as there were.
+//!
+//! ```text
+//! effects/
+//!   mod.rs    every effect there is ([`TABLE`]), presets, and what needs a whole sound
+//!   live.rs   the effects that work on a sound as it goes by
+//!   dsp.rs    what they are made of: filters, delays, pitch and time
+//!   amp/      the Amp Simulator, which works with files
+//! ```
 
+pub mod amp;
 pub mod dsp;
 mod live;
 
@@ -138,6 +147,14 @@ pub struct Kind {
     pub group: Group,
     pub about: &'static str,
     pub params: &'static [Param],
+    pub files: &'static [Slot],
+}
+
+/// A file an effect works with: what it is called, and what its name ends in.
+#[derive(Debug)]
+pub struct Slot {
+    pub key: &'static str,
+    pub ending: &'static str,
 }
 
 const fn p(key: &'static str, default: f64, min: f64, max: f64, unit: &'static str) -> Param {
@@ -160,6 +177,7 @@ pub static TABLE: &[Kind] = &[
         group: Group::Tone,
         about: "Boosts or cuts frequencies, with any number of bands",
         params: &[],
+        files: &[],
     },
     Kind {
         key: "gain",
@@ -167,6 +185,7 @@ pub static TABLE: &[Kind] = &[
         group: Group::Level,
         about: "Turns the level up or down",
         params: &[p("db", 0.0, -60.0, 40.0, "dB")],
+        files: &[],
     },
     Kind {
         key: "normalize",
@@ -174,6 +193,7 @@ pub static TABLE: &[Kind] = &[
         group: Group::Level,
         about: "Brings the loudest peak to a set level",
         params: &[p("peak_db", -1.0, -40.0, 0.0, "dB")],
+        files: &[],
     },
     Kind {
         key: "gate",
@@ -181,6 +201,7 @@ pub static TABLE: &[Kind] = &[
         group: Group::Level,
         about: "Silences what is quieter than a threshold",
         params: &[p("under_db", -45.0, -90.0, 0.0, "dB")],
+        files: &[],
     },
     Kind {
         key: "compressor",
@@ -192,6 +213,7 @@ pub static TABLE: &[Kind] = &[
             p("ratio", 4.0, 1.0, 20.0, ""),
             p("makeup_db", 0.0, 0.0, 30.0, "dB"),
         ],
+        files: &[],
     },
     Kind {
         key: "pitch",
@@ -199,6 +221,7 @@ pub static TABLE: &[Kind] = &[
         group: Group::Pitch,
         about: "Higher or lower, same length",
         params: &[p("semitones", -4.0, -24.0, 24.0, "st")],
+        files: &[],
     },
     Kind {
         key: "speed",
@@ -206,6 +229,7 @@ pub static TABLE: &[Kind] = &[
         group: Group::Pitch,
         about: "Faster or slower like a tape, pitch included",
         params: &[p("times", 0.8, 0.25, 4.0, "x")],
+        files: &[],
     },
     Kind {
         key: "stretch",
@@ -213,6 +237,7 @@ pub static TABLE: &[Kind] = &[
         group: Group::Pitch,
         about: "Longer or shorter, same pitch",
         params: &[p("times", 1.3, 0.25, 4.0, "x")],
+        files: &[],
     },
     Kind {
         key: "double",
@@ -224,6 +249,7 @@ pub static TABLE: &[Kind] = &[
             p("delay_ms", 12.0, 0.0, 200.0, "ms"),
             p("db", -6.0, -40.0, 12.0, "dB"),
         ],
+        files: &[],
     },
     Kind {
         key: "drive",
@@ -231,6 +257,7 @@ pub static TABLE: &[Kind] = &[
         group: Group::Distortion,
         about: "Warm distortion, for a rough voice",
         params: &[p("amount", 3.0, 0.1, 30.0, ""), p("wet", 1.0, 0.0, 1.0, "")],
+        files: &[],
     },
     Kind {
         key: "crush",
@@ -241,7 +268,9 @@ pub static TABLE: &[Kind] = &[
             p("bits", 8.0, 1.0, 16.0, "bit"),
             p("rate_hz", 11025.0, 500.0, 48000.0, "Hz"),
         ],
+        files: &[],
     },
+    amp::KIND,
     Kind {
         key: "ring",
         label: "Ring modulator",
@@ -251,6 +280,7 @@ pub static TABLE: &[Kind] = &[
             p("hz", 60.0, 1.0, 4000.0, "Hz"),
             p("wet", 1.0, 0.0, 1.0, ""),
         ],
+        files: &[],
     },
     Kind {
         key: "tremolo",
@@ -258,6 +288,7 @@ pub static TABLE: &[Kind] = &[
         group: Group::Modulation,
         about: "The volume wobbles",
         params: &[p("hz", 5.0, 0.1, 60.0, "Hz"), p("depth", 0.6, 0.0, 1.0, "")],
+        files: &[],
     },
     Kind {
         key: "vibrato",
@@ -268,6 +299,7 @@ pub static TABLE: &[Kind] = &[
             p("hz", 5.0, 0.1, 20.0, "Hz"),
             p("depth_ms", 2.0, 0.0, 10.0, "ms"),
         ],
+        files: &[],
     },
     Kind {
         key: "chorus",
@@ -279,6 +311,7 @@ pub static TABLE: &[Kind] = &[
             p("hz", 0.6, 0.05, 10.0, "Hz"),
             p("wet", 0.5, 0.0, 1.0, ""),
         ],
+        files: &[],
     },
     Kind {
         key: "flanger",
@@ -291,6 +324,7 @@ pub static TABLE: &[Kind] = &[
             p("feedback", 0.5, 0.0, 0.95, ""),
             p("wet", 0.5, 0.0, 1.0, ""),
         ],
+        files: &[],
     },
     Kind {
         key: "delay",
@@ -303,6 +337,7 @@ pub static TABLE: &[Kind] = &[
             p("dark", 0.3, 0.0, 0.98, ""),
             p("wet", 0.35, 0.0, 1.0, ""),
         ],
+        files: &[],
     },
     Kind {
         key: "reverb",
@@ -316,6 +351,7 @@ pub static TABLE: &[Kind] = &[
             p("pre_ms", 0.0, 0.0, 500.0, "ms"),
             WET,
         ],
+        files: &[],
     },
     Kind {
         key: "reverse",
@@ -323,6 +359,7 @@ pub static TABLE: &[Kind] = &[
         group: Group::Pitch,
         about: "Plays it backwards",
         params: &[],
+        files: &[],
     },
 ];
 
@@ -336,14 +373,21 @@ pub struct Effect {
     pub values: Vec<f64>,
     /// An equaliser's.
     pub bands: Vec<Band>,
+    /// As many as the kind's `files`, in the same order; empty: none is chosen.
+    pub files: Vec<String>,
     /// Off: it stays in the preset, and does nothing.
     pub on: bool,
 }
 
 impl PartialEq for Effect {
     fn eq(&self, o: &Self) -> bool {
-        (self.kind.key, &self.values, &self.bands, self.on)
-            == (o.kind.key, &o.values, &o.bands, o.on)
+        (
+            self.kind.key,
+            &self.values,
+            &self.bands,
+            &self.files,
+            self.on,
+        ) == (o.kind.key, &o.values, &o.bands, &o.files, o.on)
     }
 }
 
@@ -353,7 +397,37 @@ impl Effect {
             kind,
             values: kind.params.iter().map(|p| p.default).collect(),
             bands: Vec::new(),
+            files: vec![String::new(); kind.files.len()],
             on: true,
+        }
+    }
+
+    /// The file that is chosen for a slot.
+    pub fn file(&self, key: &str) -> Option<&str> {
+        let i = self.kind.files.iter().position(|f| f.key == key)?;
+        Some(&*self.files[i]).filter(|f| !f.is_empty())
+    }
+
+    /// The same with its files in this folder, when they don't say where they are:
+    /// a project names them from its own.
+    pub fn at_home(&self, home: &Path) -> Self {
+        let mut new = self.clone();
+        for f in new.files.iter_mut().filter(|f| !f.is_empty()) {
+            *f = home.join(&*f).to_string_lossy().into_owned();
+        }
+        new
+    }
+
+    /// Reads its files, if it has not yet.
+    pub fn ready(&self) {
+        self.trouble();
+    }
+
+    /// Why it can't work: a file of its is not there, or is not what it is to be.
+    pub fn trouble(&self) -> Option<String> {
+        match self.kind.key {
+            "amp" => amp::trouble(self),
+            _ => None,
         }
     }
 
@@ -389,6 +463,7 @@ impl Effect {
                 };
                 (self.get("time_ms") / 1000.0 * (times + 1.0)).min(30.0)
             }
+            "amp" => amp::tail_secs(self),
             _ => 0.0,
         }
     }
@@ -418,6 +493,12 @@ impl Effect {
             && let Some(bands) = t.remove("band")
         {
             new.bands = bands.try_into().context("in the eq's bands")?;
+        }
+        for (slot, file) in kind.files.iter().zip(&mut new.files) {
+            if let Some(f) = t.remove(slot.key) {
+                let f = f.as_str().map(str::to_owned);
+                *file = f.with_context(|| format!("{key}: {} is the name of a file", slot.key))?;
+            }
         }
         for (k, v) in t {
             let at = kind.params.iter().position(|p| p.key == k);
@@ -467,6 +548,11 @@ impl Effect {
             && let Ok(bands) = toml::Value::try_from(&self.bands)
         {
             t.insert("band".into(), bands);
+        }
+        for (slot, file) in self.kind.files.iter().zip(&self.files) {
+            if !file.is_empty() {
+                t.insert(slot.key.into(), file.as_str().into());
+            }
         }
         t
     }
@@ -560,6 +646,9 @@ pub fn apply(chain: &[Effect], channels: Vec<Vec<f32>>, rate: u32) -> Result<Vec
         bail!("there is no sound in it");
     }
     for e in chain.iter().filter(|e| e.on) {
+        if let Some(why) = e.trouble() {
+            bail!("{}: {why}", e.kind.key);
+        }
         ch = e.apply(ch, f64::from(rate));
         if ch.iter().flatten().any(|s| !s.is_finite()) {
             bail!("{}: it ran away; use gentler values", e.kind.key);

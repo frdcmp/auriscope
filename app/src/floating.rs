@@ -18,7 +18,7 @@ use gpui_kit::{
 use crate::control::{Command, Part, Whose};
 use crate::keys::{self, Press};
 use crate::rack::knobs;
-use crate::side::editor;
+use crate::side::{FILE_ROW, TROUBLE_ROW, editor};
 use crate::studio::{Beside, Floating};
 use crate::suite::Suite;
 use crate::window::{At, CONTEXT, Shell, clicked, follower};
@@ -85,14 +85,16 @@ fn shut(which: Beside, window: AnyWindowHandle, suite: &Suite, cx: &mut App) {
 }
 
 /// How large the window of an effect is.
-fn size_of(e: &Effect) -> Size<Pixels> {
+fn size_of(e: &Effect, trouble: bool) -> Size<Pixels> {
     let knobs = knobs(e).len();
     let (wide, high) = match (e.kind.key, two(knobs)) {
         ("eq", _) => EQ,
         (_, true) => (TWO, AROUND + ROW * knobs.div_ceil(2) as f32),
         _ => (ONE, AROUND + ROW * knobs as f32),
     };
-    size(px(wide), px(high))
+    let files = FILE_ROW * e.kind.files.len() as f32;
+    let trouble = if trouble { TROUBLE_ROW } else { 0.0 };
+    size(px(wide), px(high + files + trouble))
 }
 
 fn open(shell: Entity<Shell>, which: Beside, cx: &mut App) {
@@ -107,9 +109,11 @@ fn open(shell: Entity<Shell>, which: Beside, cx: &mut App) {
             let Some(f) = studio.floating().find(|f| f.id == id) else {
                 return;
             };
-            let Some(size) = s.effect(&at(f), cx).map(|e| size_of(&e)) else {
+            let at = at(f);
+            let Some(e) = s.effect(&at, cx) else {
                 return;
             };
+            let size = size_of(&e, s.trouble(&at, &e, cx).is_some());
             (size, size, f.bounds, (id - 1) % 8)
         }
     };

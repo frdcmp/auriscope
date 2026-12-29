@@ -204,6 +204,12 @@ pub enum Command {
         key: String,
         value: f64,
     },
+    /// What an effect works with: the model of an amp, a cabinet. No file: none.
+    EffectFile {
+        number: usize,
+        slot: String,
+        file: String,
+    },
     /// A band of an equaliser; both counted from 1.
     AddBand {
         number: usize,
@@ -754,7 +760,7 @@ Control the open Auriscope window; it answers with its state, as JSON
   preset NAME|none     effects_on on|off          add_effect KIND
   remove_effect N      switch_effect N on|off     move_effect N TO
   knob N KEY VALUE     add_band N KIND            remove_band N BAND
-  band N BAND KIND
+  band N BAND KIND     effect_file N model|cabinet FILE|none   (of an Amp Simulator)
   save_preset [FOLDER/]NAME                       import_preset FILE.aurifx
   save_sound FILE            picture FILE.png
 
@@ -992,6 +998,14 @@ pub fn parse(words: &[String]) -> Result<Command> {
             number: count(1)?,
             key: word(2)?.into(),
             value: num(3)?,
+        },
+        "effect_file" => Command::EffectFile {
+            number: count(1)?,
+            slot: word(2)?.into(),
+            file: match word(3)? {
+                "none" => String::new(),
+                _ => path(3)?.to_string_lossy().into_owned(),
+            },
         },
         "add_band" => Command::AddBand {
             number: count(1)?,
@@ -1461,7 +1475,21 @@ mod tests {
                 kind: BandKind::LowShelf
             }
         );
+        assert_eq!(
+            cmd("effect_file 2 model none").unwrap(),
+            Command::EffectFile {
+                number: 2,
+                slot: "model".into(),
+                file: String::new()
+            }
+        );
+        let Command::EffectFile { file, .. } = cmd("effect_file 1 cabinet a/cab.wav").unwrap()
+        else {
+            panic!("it is about the file of an effect");
+        };
+        assert!(std::path::Path::new(&file).is_absolute() && file.ends_with("cab.wav"));
         for bad in [
+            "effect_file 1 model",
             "wave_colour blue",
             "wave_colour ééé",
             "add_band 1 middle",

@@ -10,6 +10,7 @@
 //!     raw/                the recordings, and the sounds that were brought in
 //!       references/       what the lines are to sound like
 //!     imported/scripts/   the spreadsheets, as they came
+//!     imported/effects/   what the effects work with: models of amps, cabinets
 //!     extracted/audio/    what was exported, unless another folder was asked for
 //!     extracted/scripts/  the lines as spreadsheets
 //! ```
@@ -45,6 +46,7 @@ const BACKUPS: &str = "backups";
 const RAW: &str = "data/raw";
 const REFERENCES: &str = "data/raw/references";
 const SCRIPTS: &str = "data/imported/scripts";
+const EFFECT_FILES: &str = "data/imported/effects";
 pub const EXTRACTED: &str = "data/extracted/audio";
 const EXTRACTED_SCRIPTS: &str = "data/extracted/scripts";
 /// Of the file. A project with another number is not opened.
@@ -680,6 +682,20 @@ impl Project {
         all.retain(|i| *i != master);
         self.tracks = all.iter().map(|i| self.tracks[*i].clone()).collect();
         Ok(all.iter().position(|i| *i == track).unwrap_or(master))
+    }
+
+    /// An effect that is heard and can't work: whose it is, and why. `home`: the
+    /// folder of the project.
+    pub fn effect_trouble(&self, home: &Path) -> Option<String> {
+        let tracks = self.tracks.iter().chain([&self.master]);
+        let tracks = tracks.map(|t| (&t.name, t.chain()));
+        let clips = self.clips.iter().map(|c| (&c.name, c.chain()));
+        let mut all = tracks.chain(clips);
+        all.find_map(|(name, chain)| {
+            let on = chain.iter().filter(|e| e.on);
+            let why = on.map(|e| e.at_home(home).trouble()).find_map(|w| w)?;
+            Some(format!("{name}: {why}"))
+        })
     }
 
     /// `like`: `Track`, `Group`.
@@ -1663,6 +1679,35 @@ impl Session {
         }
     }
 
+    /// A file an effect works with, named from elsewhere, is copied into the
+    /// project, and is its own from then on. One that can't be used is not taken.
+    pub fn own_effect_files(&mut self) -> Result<()> {
+        let home = self.folder().to_path_buf();
+        let mut copies = Copies::default();
+        let p = &mut self.project;
+        let tracks = p.tracks.iter_mut().map(|t| &mut t.effects);
+        let clips = p.clips.iter_mut().map(|c| &mut c.effects);
+        for e in tracks.chain([&mut p.master.effects]).chain(clips).flatten() {
+            for i in 0..e.files.len() {
+                let from = PathBuf::from(&e.files[i]);
+                if !from.is_absolute() {
+                    continue;
+                }
+                let mut alone = Effect::new(e.kind);
+                alone.files[i] = e.files[i].clone();
+                if let Some(why) = alone.trouble() {
+                    bail!(why);
+                }
+                let own = match from.strip_prefix(&home) {
+                    Ok(inside) => inside.to_path_buf(),
+                    Err(_) => copies.place(&home, EFFECT_FILES, &from)?,
+                };
+                e.files[i] = own.to_string_lossy().replace('\\', "/");
+            }
+        }
+        copies.make(&home)
+    }
+
     /// The spreadsheets, where they are.
     pub fn sheets(&self) -> Vec<PathBuf> {
         let all = self.project.scripts.iter();
@@ -2047,7 +2092,13 @@ pub fn create(folder: &Path, name: &str, start: Start<'_>, rate: Option<u32>) ->
     if let (Start::Audio(path), None) = (&start, rate) {
         project.sample_rate = decode_file(path, &|_| {})?.sample_rate();
     }
-    for folder in [REFERENCES, SCRIPTS, EXTRACTED, EXTRACTED_SCRIPTS] {
+    for folder in [
+        REFERENCES,
+        SCRIPTS,
+        EFFECT_FILES,
+        EXTRACTED,
+        EXTRACTED_SCRIPTS,
+    ] {
         std::fs::create_dir_all(home.join(folder))
             .with_context(|| format!("create {}", home.display()))?;
     }
@@ -2243,6 +2294,60 @@ track = 'Orc'
         s.add_take(clip, &[voice.to_vec()], RATE).unwrap();
         s.project.fit_marker(marker, clip);
         s.project.follow_change(&before);
+    }
+
+    #[test]
+    fn what_an_effect_works_with_is_copied_into_the_project() {
+        let dir = dir("effect-files");
+        let csv = dir.join("lines.csv");
+        std::fs::write(&csv, "File,Text\nORC/a,One\n").unwrap();
+        let mut click = vec![0.0; 480];
+        click[0] = 0.5;
+        let (cabinet, other) = (dir.join("cab.wav"), dir.join("more/cab.wav"));
+        std::fs::create_dir_all(dir.join("more")).unwrap();
+        write_wav_i16(&cabinet, RATE, &[click.clone()]).unwrap();
+        write_wav_i16(&other, RATE, &[click[..240].to_vec()]).unwrap();
+        let mut s = Session::open(&csv).unwrap();
+        let amp = |cabinet: &Path| {
+            let kind = effects::TABLE.iter().find(|k| k.key == "amp").unwrap();
+            let mut amp = Effect::new(kind);
+            amp.files[1] = cabinet.to_string_lossy().into_owned();
+            amp
+        };
+        s.project.tracks[0].effects.push(amp(&cabinet));
+        s.own_effect_files().unwrap();
+        let own = "data/imported/effects/cab.wav";
+        assert_eq!(s.project.tracks[0].effects[0].file("cabinet"), Some(own));
+        assert!(s.folder().join(own).exists());
+        assert_eq!(s.project.effect_trouble(s.folder()), None);
+        // The same once more is the same file; another of its name has a number.
+        s.project.master.effects = vec![amp(&cabinet), amp(&other)];
+        s.own_effect_files().unwrap();
+        let files: Vec<_> = s
+            .project
+            .master
+            .effects
+            .iter()
+            .map(|e| e.files[1].clone())
+            .collect();
+        assert_eq!(files, [own, "data/imported/effects/cab_2.wav"]);
+        // It is read again as it was written, and what is gone is said.
+        s.save().unwrap();
+        let mut s = Session::open(&s.file).unwrap();
+        assert_eq!(
+            s.project.master.effects[1].file("cabinet"),
+            Some(&*files[1])
+        );
+        std::fs::remove_file(s.folder().join(own)).unwrap();
+        let why = s.project.effect_trouble(s.folder());
+        assert_eq!(why.as_deref(), Some("ORC: cab.wav is missing"));
+        s.project.tracks[0].effects_on = false;
+        s.project.master.effects.remove(0);
+        assert_eq!(s.project.effect_trouble(s.folder()), None);
+        // One that is no cabinet is not taken.
+        s.project.master.effects.push(amp(&csv));
+        assert!(s.own_effect_files().is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

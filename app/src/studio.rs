@@ -1586,7 +1586,7 @@ impl Studio {
             if let Some(Err(e)) = rack::change(command, chain) {
                 bail!(e);
             }
-            Ok(())
+            s.own_effect_files()
         });
         if done.is_ok()
             && let Some(whose) = self.named(at)
@@ -1966,7 +1966,7 @@ impl Studio {
         let mut missing = Vec::new();
         for (i, c) in clips.iter().enumerate() {
             let key = (c.name.clone(), dry);
-            let Some(recipe) = Recipe::of(&project, i, dry) else {
+            let Some(recipe) = Recipe::of(&project, s.folder(), i, dry) else {
                 self.made.remove(&key);
                 continue;
             };
@@ -2034,7 +2034,8 @@ impl Studio {
             let key = (clips[i].name.clone(), self.dry);
             self.made.get(&key).map(|m| m.1.clone())
         };
-        let program = Program::new(project, ready, &Heard::all(self.dry));
+        let home = self.session.as_ref().map_or(Path::new(""), |s| s.folder());
+        let program = Program::new(project, home, ready, &Heard::all(self.dry));
         // What plays goes at one rate: with another it starts anew.
         let other = |d: &Desk| d.rate() != program.rate();
         if self.desk.as_ref().is_some_and(other) {
@@ -2889,7 +2890,11 @@ impl Studio {
                 self.say(text::preset_added(&name));
             }
             SavePreset { name } => {
-                let effects = self.racked().map_or(Vec::new(), |r| r.1.to_vec());
+                // Another project finds the files where this one has them.
+                let home = self.session.as_ref().map(|s| s.folder().to_path_buf());
+                let home = home.unwrap_or_default();
+                let effects = self.racked().map_or(&[][..], |r| r.1);
+                let effects = effects.iter().map(|e| e.at_home(&home)).collect();
                 let (name, again) = effects::keep(&name, effects).map_err(said)?;
                 self.say(text::preset_saved(&name, again));
             }

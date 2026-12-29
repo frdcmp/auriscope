@@ -3,6 +3,7 @@
 
 use std::f64::consts::TAU;
 
+use super::amp::Amp;
 use super::dsp::{Biquad, Comb, Pass};
 use super::{Effect, amp};
 
@@ -73,6 +74,7 @@ enum State {
     /// And the highs that were taken away so far.
     Echo(Vec<(Past, f32)>),
     Room(Vec<Room>),
+    Amp(Box<Amp>),
 }
 
 /// An effect at work.
@@ -126,6 +128,7 @@ impl Live {
                 State::Echo(vec![(line, 0.0); n])
             }
             "reverb" => State::Room((0..n).map(|side| self.room(side)).collect()),
+            "amp" => State::Amp(Box::new(Amp::new(&self.effect, rate))),
             _ => State::Plain,
         };
     }
@@ -176,6 +179,7 @@ impl Live {
             State::Room(rooms) if rooms.iter().any(|r| r.size != effect.get("size")) => {
                 self.clear();
             }
+            State::Amp(amp) if !amp.is_of(effect) => self.clear(),
             _ => {}
         }
         true
@@ -293,6 +297,7 @@ impl Live {
                     }
                 }
             }
+            (State::Amp(amp), _) => amp.run(e, ch, n),
             (State::Plain, "gain") => {
                 let by = amp(v("db"));
                 ch.iter_mut()

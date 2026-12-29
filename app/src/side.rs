@@ -748,11 +748,65 @@ pub fn editor(
             .child(slid(&k, held, cx))
     });
     let each: Vec<_> = each.collect();
-    match wide {
+    let knobs = match wide {
         true => h_flex().flex_wrap().gap_x_6().gap_y_3().children(each),
         false => v_flex().gap_2().children(each),
+    };
+    if e.kind.files.is_empty() {
+        return knobs.into_any_element();
     }
-    .into_any_element()
+    let trouble = shell
+        .trouble(at, e, cx)
+        .map(|why| div().text_size(px(12.)).text_color(theme::red()).child(why));
+    v_flex()
+        .gap_2()
+        .children(files(shell, at, e, cx))
+        .children(trouble)
+        .child(knobs)
+        .into_any_element()
+}
+
+/// How tall the row of a file is, and one that says what is wrong.
+pub const FILE_ROW: f32 = 32.0;
+pub const TROUBLE_ROW: f32 = 24.0;
+
+/// What an effect works with: each file to be chosen, and to be taken away.
+fn files(shell: &Shell, at: &At, e: &Effect, cx: &mut Context<Shell>) -> Vec<gpui_kit::Div> {
+    let slots = e.kind.files.iter().zip(&e.files);
+    let each = slots.map(|(slot, file)| {
+        let name = std::path::Path::new(file).file_stem();
+        let name = name.map(|n| n.to_string_lossy().into_owned());
+        let (key, number) = (slot.key, at.number);
+        let to = at.clone();
+        let choose = press::button(format!("file-{key}-{number}"))
+            .small()
+            .flex_1()
+            .min_w_0()
+            .label(name.clone().unwrap_or_else(|| text::CHOOSE.into()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.ask_effect_file(to.clone(), key, cx);
+            }));
+        let none = at.command(Command::EffectFile {
+            number,
+            slot: key.into(),
+            file: String::new(),
+        });
+        let none = choice(&shell.suite, format!("no-{key}-{number}"), "✕", false, none);
+        h_flex()
+            .h(px(FILE_ROW - 8.0))
+            .gap_1p5()
+            .child(
+                div()
+                    .w(px(56.))
+                    .flex_none()
+                    .text_size(px(13.))
+                    .text_color(theme::dim())
+                    .child(key),
+            )
+            .child(choose)
+            .when(name.is_some(), |h| h.child(none.tooltip(text::NO_FILE)))
+    });
+    each.collect()
 }
 
 /// What there is to choose from.

@@ -7,7 +7,7 @@
 //! heard.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -43,8 +43,9 @@ pub struct Recipe {
 }
 
 impl Recipe {
-    /// `None`: nothing is recorded. `dry`: without any effect.
-    pub fn of(project: &Project, clip: usize, dry: bool) -> Option<Self> {
+    /// `None`: nothing is recorded. `dry`: without any effect. `home`: the folder
+    /// of the project, where the files of its effects are.
+    pub fn of(project: &Project, home: &Path, clip: usize, dry: bool) -> Option<Self> {
         let c = &project.clips[clip];
         let take = c.chosen()?;
         let edit = take.edit();
@@ -57,7 +58,7 @@ impl Recipe {
         Some(Self {
             file: take.file.clone(),
             edit,
-            chain: chain.filter(on).cloned().collect(),
+            chain: chain.filter(on).map(|e| e.at_home(home)).collect(),
             rate: project.sample_rate,
             mono: project.track_of(clip).is_some_and(|t| !t.stereo),
         })
@@ -192,14 +193,20 @@ impl Heard {
 
 impl Program {
     /// `ready` gives each clip as its [`Recipe`] makes it; one that is not
-    /// there yet is not heard.
-    pub fn new(project: &Project, ready: impl Fn(usize) -> Option<Ready>, how: &Heard) -> Self {
+    /// there yet is not heard. `home`: the folder of the project.
+    pub fn new(
+        project: &Project,
+        home: &Path,
+        ready: impl Fn(usize) -> Option<Ready>,
+        how: &Heard,
+    ) -> Self {
         let rate = project.sample_rate;
         let tracks = how.tracks.clone().unwrap_or_else(|| audible(project));
         let frame = |secs: f64| (secs * f64::from(rate)).round() as usize;
         let live = |chain: &[Effect]| -> Vec<Effect> {
             let on = chain.iter().filter(|e| e.on && !how.dry);
-            on.cloned().collect()
+            // Their files are read now, and not while it plays.
+            on.map(|e| e.at_home(home)).inspect(Effect::ready).collect()
         };
         let mut lanes = Vec::new();
         let (mut end, mut rung) = (0, 0);
@@ -583,7 +590,7 @@ mod tests {
 
     fn heard(p: &Project) -> Vec<Vec<f32>> {
         let x = tone(1.0);
-        let program = Program::new(p, |_| Some(x.clone()), &Heard::all(false));
+        let program = Program::new(p, Path::new(""), |_| Some(x.clone()), &Heard::all(false));
         program.render(0.0, program.rung_secs())
     }
 
@@ -656,7 +663,7 @@ mod tests {
             tracks: Some(vec![0]),
             ..Heard::all(false)
         };
-        let out = Program::new(&p, |_| Some(x.clone()), &how).render(0.0, 1.0);
+        let out = Program::new(&p, Path::new(""), |_| Some(x.clone()), &how).render(0.0, 1.0);
         assert!((out[0][i] - x[0][i]).abs() < 1e-5);
         // An echo of a group rings after the end.
         let end = heard(&p)[0].len();
@@ -682,7 +689,7 @@ mod tests {
             master: false,
             ..Heard::all(false)
         };
-        let out = Program::new(&p, |_| Some(x.clone()), &how).render(0.0, 1.0);
+        let out = Program::new(&p, Path::new(""), |_| Some(x.clone()), &how).render(0.0, 1.0);
         assert!((out[0][i] - two[0][i]).abs() < 1e-5);
     }
 
@@ -691,7 +698,12 @@ mod tests {
         let mut p = project();
         p.tracks[0].volume_db = -6.0;
         let x = tone(1.0);
-        let desk = Desk::new(Program::new(&p, |_| Some(x.clone()), &Heard::all(false)));
+        let desk = Desk::new(Program::new(
+            &p,
+            Path::new(""),
+            |_| Some(x.clone()),
+            &Heard::all(false),
+        ));
         let mut out = vec![vec![0.0; BLOCK]; 2];
         let mut mixer = Mixer::new(desk.clone());
         for i in 0..8 {
@@ -714,7 +726,12 @@ mod tests {
         assert!(out[0][RATE * 3 / 2..].iter().any(|s| s.abs() > 0.01));
 
         let x = tone(1.0);
-        let desk = Desk::new(Program::new(&p, |_| Some(x.clone()), &Heard::all(false)));
+        let desk = Desk::new(Program::new(
+            &p,
+            Path::new(""),
+            |_| Some(x.clone()),
+            &Heard::all(false),
+        ));
         let mut m = Mixer::new(desk);
         let mut block = vec![vec![0.0; 256]; 2];
         m.read((RATE + 1000) as u64, &mut block, 256);
@@ -728,13 +745,21 @@ mod tests {
         p.tracks[0].effects = crate::effects::Preset::find("orc").unwrap().effects;
         let all = p.tracks[0].effects.len();
         assert_eq!(p.tracks[0].effects.last().unwrap().kind.key, "normalize");
-        assert_eq!(Recipe::of(&p, 0, false).unwrap().chain.len(), all);
+        assert_eq!(
+            Recipe::of(&p, Path::new(""), 0, false).unwrap().chain.len(),
+            all
+        );
         p.tracks[0].effects.last_mut().unwrap().on = false;
-        let ahead = Recipe::of(&p, 0, false).unwrap().chain.len();
+        let ahead = Recipe::of(&p, Path::new(""), 0, false).unwrap().chain.len();
         assert_eq!(ahead, 2, "pitch and drive");
         assert_eq!(rest_of(&p.tracks[0]).len(), all - 2);
         p.tracks[0].effects_on = false;
-        assert!(Recipe::of(&p, 0, false).unwrap().chain.is_empty());
+        assert!(
+            Recipe::of(&p, Path::new(""), 0, false)
+                .unwrap()
+                .chain
+                .is_empty()
+        );
     }
 
     /// Not a promise about every computer, only that it is far from the limit.
@@ -756,7 +781,7 @@ mod tests {
             p.clips.push(c);
         }
         let x = tone(10.0);
-        let program = Program::new(&p, |_| Some(x.clone()), &Heard::all(false));
+        let program = Program::new(&p, Path::new(""), |_| Some(x.clone()), &Heard::all(false));
         let since = std::time::Instant::now();
         program.render(0.0, 10.0);
         println!("10 s of sound in {:?}", since.elapsed());

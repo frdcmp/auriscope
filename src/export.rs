@@ -488,6 +488,9 @@ pub fn run(
     progress: &Progress,
 ) -> Result<Vec<Made>> {
     with.check()?;
+    if let Some(why) = project.effect_trouble(folder).filter(|_| with.effects) {
+        bail!(why);
+    }
     let files = with.files(project, name);
     if files.is_empty() {
         bail!("there is nothing to export: no sound on the channels and markers that are chosen");
@@ -558,7 +561,7 @@ impl Job<'_> {
     }
 
     fn ready(&self, clip: usize) -> Result<Option<Ready>> {
-        let made = Recipe::of(self.project, clip, !self.with.effects).map(|r| {
+        let made = Recipe::of(self.project, self.folder, clip, !self.with.effects).map(|r| {
             let sound = r.make(&*self.sound(&r.file)?);
             sound.with_context(|| self.project.clips[clip].name.clone())
         });
@@ -578,7 +581,7 @@ impl Job<'_> {
             Ok(_) => ready.get(&i).cloned().flatten(),
             Err(_) => None,
         };
-        let program = Program::new(self.project, sound, &how);
+        let program = Program::new(self.project, self.folder, sound, &how);
         let (from, end) = file.span;
         let to = match with.tail && program.end_secs() <= end + 1e-3 {
             true => program.rung_secs().max(end),

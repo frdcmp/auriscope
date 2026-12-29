@@ -196,6 +196,7 @@ pub const MEDIUM: &str = "Medium";
 pub const LOUD: &str = "Loud";
 pub const WAVE_COLOUR: &str = "Waveform colour";
 pub const RESET: &str = "Reset";
+pub const NO_FILE: &str = "None";
 pub const FREQUENCY: &str = "frequency";
 pub const ADD_BAND: &str = "Add a band";
 pub const REMOVE_BAND: &str = "Remove the band";
