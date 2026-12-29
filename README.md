@@ -354,7 +354,7 @@ See [docs/RECORD.md](docs/RECORD.md).
 ## 🎛️ Effects
 
 The **Effects** tab holds a chain of effects — equaliser, pitch, a second voice, drive,
-compressor, delay, reverb, an amp simulator for Neural Amp Modeler files and more — with presets such as Orc, Guardian or Cave. The file
+compressor, delay, reverb, an amp simulator for Neural Amp Modeler files, a cabinet simulator and more — with presets such as Orc, Guardian or Cave. The file
 is never changed: switch the effects off to hear the original, or save a new WAV.
 The equaliser is drawn as a curve: drag its points, turn the wheel over one to make it narrower,
 double-click to add one. Presets are TOML files, and `auriscope-cli fx` uses the same ones on whole folders. See

@@ -15,20 +15,25 @@
 //!   mod.rs        what an effect is, every one there is (TABLE), and presets
 //!   live.rs       an effect at work, a block at a time
 //!   dsp.rs        what they are made of: filters, delays, pitch and time
+//!   files.rs      the files some work with, read once
 //!
 //!   eq.rs         Equaliser       gain.rs       Gain
 //!   normalize.rs  Normalise       gate.rs       Gate
 //!   compressor.rs Compressor      pitch.rs      Pitch
 //!   speed.rs      Speed           stretch.rs    Stretch
 //!   double.rs     Double          drive.rs      Drive
-//!   crush.rs      Bit crusher     amp/          Amp Simulator, which works with files
-//!   ring.rs       Ring modulator  tremolo.rs    Tremolo
-//!   vibrato.rs    Vibrato         chorus.rs     Chorus
-//!   flanger.rs    Flanger         delay.rs      Delay / echo
-//!   reverb.rs     Reverb          reverse.rs    Reverse
+//!   crush.rs      Bit crusher     ring.rs       Ring modulator
+//!   tremolo.rs    Tremolo         vibrato.rs    Vibrato
+//!   chorus.rs     Chorus          flanger.rs    Flanger
+//!   delay.rs      Delay / echo    reverb.rs     Reverb
+//!   reverse.rs    Reverse
+//!
+//!   amp/          Amp Simulator: a model of an amp, a file
+//!   cabinet/      Cabinet Simulator: what a cabinet answers to a click, a file
 //! ```
 
 pub mod amp;
+mod cabinet;
 mod chorus;
 mod compressor;
 mod crush;
@@ -37,6 +42,7 @@ mod double;
 mod drive;
 pub mod dsp;
 mod eq;
+mod files;
 mod flanger;
 mod gain;
 mod gate;
@@ -57,7 +63,7 @@ pub use live::{Live, Run};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// A value of an effect: what it is called in a file, and its limits.
 #[derive(Debug, Clone, Copy)]
@@ -164,6 +170,7 @@ pub static TABLE: &[Kind] = &[
     drive::KIND,
     crush::KIND,
     amp::KIND,
+    cabinet::KIND,
     ring::KIND,
     tremolo::KIND,
     vibrato::KIND,
@@ -374,6 +381,27 @@ impl From<Effect> for toml::Table {
     }
 }
 
+/// Reads a list of effects. An Amp Simulator as it was written at first, with its
+/// cabinet in it, is the two it is now: the amp, and a Cabinet Simulator after it.
+pub fn read_chain<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Effect>, D::Error> {
+    let wrong = |e: anyhow::Error| serde::de::Error::custom(format!("{e:#}"));
+    let mut chain = Vec::new();
+    for mut table in Vec::<toml::Table>::deserialize(from)? {
+        let amp = table.get("type").and_then(|t| t.as_str()) == Some(amp::KIND.key);
+        let cabinet = amp.then(|| table.remove(cabinet::KIND.key)).flatten();
+        let on = table.get("on").cloned();
+        chain.push(Effect::from_table(table).map_err(wrong)?);
+        if let Some(file) = cabinet {
+            let mut table = toml::Table::new();
+            table.insert("type".into(), cabinet::KIND.key.into());
+            table.insert(cabinet::KIND.key.into(), file);
+            table.extend(on.map(|on| ("on".to_owned(), on)));
+            chain.push(Effect::from_table(table).map_err(wrong)?);
+        }
+    }
+    Ok(chain)
+}
+
 /// How long a chain goes on after a sound.
 pub fn tail_secs(chain: &[Effect]) -> f64 {
     let on = chain.iter().filter(|e| e.on);
@@ -442,7 +470,7 @@ fn mix(dry: &[f32], wet: &[f32], k: f64) -> Vec<f32> {
 pub struct Preset {
     #[serde(default)]
     pub description: String,
-    #[serde(default, rename = "effect")]
+    #[serde(default, rename = "effect", deserialize_with = "read_chain")]
     pub effects: Vec<Effect>,
 }
 
@@ -915,19 +943,23 @@ mod tests {
             std::fs::write(&at, bytes).unwrap();
             at.to_string_lossy().into_owned()
         };
-        let amp = TABLE.iter().find(|k| k.key == "amp").unwrap();
-        let mut e = Effect::new(amp);
-        e.files = vec![file("plexi.nam", b"a model"), file("cab.wav", b"a cabinet")];
+        let new = |key: &str, file: String| {
+            let mut e = Effect::new(TABLE.iter().find(|k| k.key == key).unwrap());
+            e.files = vec![file];
+            e
+        };
+        let amp = new("amp", file("plexi.nam", b"a model"));
+        let chain = vec![amp, new("cabinet", file("cab.wav", b"a cabinet"))];
         // Another cabinet with the same name, from elsewhere.
         std::fs::create_dir_all(own.join("Game")).unwrap();
         std::fs::write(own.join("Game/cab.wav"), b"another").unwrap();
 
-        keep_in(&own, "Game/Plexi", vec![e.clone()]).unwrap();
+        keep_in(&own, "Game/Plexi", chain).unwrap();
         let text = std::fs::read_to_string(own.join("Game/Plexi.aurifx")).unwrap();
         assert!(text.contains("model = \"plexi.nam\"") && text.contains("cabinet = \"cab_2.wav\""));
         let back = Preset::find_in("plexi", Some(&own)).unwrap().effects;
         assert_eq!(
-            back[0].file("cabinet"),
+            back[1].file("cabinet"),
             Some(&*own.join("Game/cab_2.wav").to_string_lossy())
         );
         assert_eq!(
@@ -957,7 +989,7 @@ mod tests {
         );
         let brought = Preset::load(&mine.join("Plexi.aurifx")).unwrap().effects;
         assert_eq!(
-            std::fs::read(brought[0].file("cabinet").unwrap()).unwrap(),
+            std::fs::read(brought[1].file("cabinet").unwrap()).unwrap(),
             b"a cabinet"
         );
         assert!(

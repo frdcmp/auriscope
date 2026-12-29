@@ -12,6 +12,7 @@ const PART: usize = 128;
 /// What is longer than this is not of a cabinet, and is cut.
 pub const LONGEST_SECS: f64 = 0.5;
 
+#[derive(Clone)]
 pub struct Cabinet {
     /// The first taps, the last of them first.
     head: Vec<f32>,

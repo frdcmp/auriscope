@@ -54,23 +54,36 @@ Those that come with Auriscope, `auriscope-cli fx --list` says what each is:
 Those of *Spaces*, *Echoes* and *Master* leave the loudness alone, so they can go on the master
 too. The others end with a normalise.
 
-## The Amp Simulator
+## The Amp Simulator and the Cabinet Simulator
 
-An amp, a pedal or a whole rig as somebody captured it, and a cabinet after it. It is the
-effect `amp`, under *Distortion*:
+Two effects, under *Distortion*, that are put one after the other: an amp, and its cabinet.
+
+**Amp Simulator**, `amp`: an amp, a pedal or a whole rig as somebody captured it.
 
 - **model**: a [Neural Amp Modeler](https://www.neuralampmodeler.com/) file, `.nam`. There are
   thousands to download, for instance at [TONE3000](https://www.tone3000.com/); each is its
   maker's, and none comes with Auriscope.
-- **cabinet**: an impulse response, `.wav`: what a cabinet and its microphone answer to a
-  click. Most models are of the amp alone, and sound harsh without one. Only its first half
-  second is used.
 - **input** and **output**, in dB. More input is more of the amp's own distortion.
 
-Either file can be left out: a cabinet alone is a small speaker, a megaphone or a room for a
-voice. It is one channel: left and right go in together and come out the same. A model that
-says how loud it is comes out at -18 dB, as in NAM's own plugin; one made at another rate
-than the project's is played at its own.
+It is one channel: left and right go in together and come out the same. A model that says how
+loud it is comes out at -18 dB, as in NAM's own plugin; one made at another rate than the
+project's is played at its own.
+
+**Cabinet Simulator**, `cabinet`: a speaker cabinet and its microphone.
+
+- **cabinet**: an impulse response, `.wav`: what they answer to a click. Only its first half
+  second is used, and it is 18 dB quieter than its file, as in NAM's own plugin.
+
+Most models are of the amp alone, and sound harsh without a cabinet. A cabinet alone is a
+small speaker, a megaphone or a room for a voice. Left and right each go through their own.
+
+The order is that of a real rig: guitar, pedals, amp, effects loop, cabinet.
+
+| Where | What goes there |
+|---|---|
+| before the Amp Simulator | the pedals: gate, compressor, drive, pitch |
+| between the two | the amp's effects loop: chorus, flanger, delay, reverb |
+| after the Cabinet Simulator | what a studio adds: equaliser, a room, gain |
 
 In a project the files are copied to `data/imported/effects/`, so the folder can be given to
 somebody. A preset takes them with it the same way: saving it copies them beside its
@@ -83,9 +96,16 @@ works, for a preset written by hand.
 [[effect]]
 type = "amp"
 model = "Plexi crunch.nam"
-cabinet = "4x12 SM57.wav"
 input_db = 3
 output_db = -2
+
+[[effect]]
+type = "reverb"
+wet = 0.2
+
+[[effect]]
+type = "cabinet"
+cabinet = "4x12 SM57.wav"
 ```
 
 ## Writing one

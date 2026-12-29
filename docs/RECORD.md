@@ -179,8 +179,10 @@ Of a line of a script the marker also has `line` (its name there), `text`, `dire
 The master mixes everything as it plays, so effects that need a whole sound (normalize,
 pitch, speed, stretch, drive, double, reverse) go on audio tracks and clips. The same is true of groups.
 
-The **Amp Simulator** works with files: `ctl effect_file 1 model amp.nam`, `ctl effect_file 1 cabinet
-cab.wav`, `none` for neither. They are copied into the project. See [EFFECTS.md](EFFECTS.md).
+The **Amp Simulator** and the **Cabinet Simulator** work with files: `ctl effect_file 1 model
+amp.nam` on the amp, `ctl effect_file 2 cabinet cab.wav` on the cabinet after it, `none` for
+neither. They are copied into the project. What is between the two is in the amp's effects
+loop. See [EFFECTS.md](EFFECTS.md).
 
 ## Exporting
 

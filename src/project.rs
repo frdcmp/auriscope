@@ -207,7 +207,12 @@ pub struct Track {
     /// What its lines are to sound like is not seen under its clips.
     #[serde(default, skip_serializing_if = "is_false")]
     pub references_folded: bool,
-    #[serde(default, rename = "effect", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        rename = "effect",
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "effects::read_chain"
+    )]
     pub effects: Vec<Effect>,
 }
 
@@ -285,7 +290,12 @@ pub struct Clip {
     /// Effects of its own, before the track's.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub effects_on: bool,
-    #[serde(default, rename = "effect", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        rename = "effect",
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "effects::read_chain"
+    )]
     pub effects: Vec<Effect>,
     #[serde(default, rename = "recording", skip_serializing_if = "Vec::is_empty")]
     pub takes: Vec<Take>,
@@ -2309,9 +2319,9 @@ track = 'Orc'
         write_wav_i16(&other, RATE, &[click[..240].to_vec()]).unwrap();
         let mut s = Session::open(&csv).unwrap();
         let amp = |cabinet: &Path| {
-            let kind = effects::TABLE.iter().find(|k| k.key == "amp").unwrap();
+            let kind = effects::TABLE.iter().find(|k| k.key == "cabinet").unwrap();
             let mut amp = Effect::new(kind);
-            amp.files[1] = cabinet.to_string_lossy().into_owned();
+            amp.files[0] = cabinet.to_string_lossy().into_owned();
             amp
         };
         s.project.tracks[0].effects.push(amp(&cabinet));
@@ -2328,7 +2338,7 @@ track = 'Orc'
             .master
             .effects
             .iter()
-            .map(|e| e.files[1].clone())
+            .map(|e| e.files[0].clone())
             .collect();
         assert_eq!(files, [own, "data/imported/effects/cab_2.wav"]);
         // It is read again as it was written, and what is gone is said.

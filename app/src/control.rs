@@ -760,7 +760,7 @@ Control the open Auriscope window; it answers with its state, as JSON
   preset NAME|none     effects_on on|off          add_effect KIND
   remove_effect N      switch_effect N on|off     move_effect N TO
   knob N KEY VALUE     add_band N KIND            remove_band N BAND
-  band N BAND KIND     effect_file N model|cabinet FILE|none   (of an Amp Simulator)
+  band N BAND KIND     effect_file N model|cabinet FILE|none   (of an Amp or Cabinet Simulator)
   save_preset [FOLDER/]NAME                       import_preset FILE.aurifx
   save_sound FILE            picture FILE.png
 
