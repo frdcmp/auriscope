@@ -6,6 +6,9 @@
 #
 # A build that fails leaves the window that is open alone, and so does a
 # recording until it is over. Closing the window ends it. Needs jq.
+#
+# While there is a file target/dev.hold nothing is built or opened: `touch` it before
+# many changes and remove it after the last, and the window opens anew only once.
 set -uo pipefail
 cd "$(dirname "$(realpath "$0")")"
 
@@ -28,6 +31,7 @@ start "$@"
 
 while kill -0 "$PID" 2>/dev/null; do
   sleep 1
+  [ ! -e target/dev.hold ] || continue
   changed || continue
   # Whoever is writing may not be done yet.
   while changed; do touch "$SEEN"; sleep 3; done
