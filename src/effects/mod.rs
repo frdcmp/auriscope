@@ -6,95 +6,58 @@
 //! its knobs from it. The original samples are never changed; [`Preset::apply`]
 //! gives new ones, as many channels as there were.
 //!
+//! Each effect is a file of its own, with its [`Kind`] and its sound. Most work on
+//! a sound as it goes by, a block at a time ([`Live`]); some need the whole of it
+//! ([`Work::Whole`]).
+//!
 //! ```text
 //! effects/
-//!   mod.rs    every effect there is ([`TABLE`]), presets, and what needs a whole sound
-//!   live.rs   the effects that work on a sound as it goes by
-//!   dsp.rs    what they are made of: filters, delays, pitch and time
-//!   amp/      the Amp Simulator, which works with files
+//!   mod.rs        what an effect is, every one there is (TABLE), and presets
+//!   live.rs       an effect at work, a block at a time
+//!   dsp.rs        what they are made of: filters, delays, pitch and time
+//!
+//!   eq.rs         Equaliser       gain.rs       Gain
+//!   normalize.rs  Normalise       gate.rs       Gate
+//!   compressor.rs Compressor      pitch.rs      Pitch
+//!   speed.rs      Speed           stretch.rs    Stretch
+//!   double.rs     Double          drive.rs      Drive
+//!   crush.rs      Bit crusher     amp/          Amp Simulator, which works with files
+//!   ring.rs       Ring modulator  tremolo.rs    Tremolo
+//!   vibrato.rs    Vibrato         chorus.rs     Chorus
+//!   flanger.rs    Flanger         delay.rs      Delay / echo
+//!   reverb.rs     Reverb          reverse.rs    Reverse
 //! ```
 
 pub mod amp;
+mod chorus;
+mod compressor;
+mod crush;
+mod delay;
+mod double;
+mod drive;
 pub mod dsp;
+mod eq;
+mod flanger;
+mod gain;
+mod gate;
 mod live;
+mod normalize;
+mod pitch;
+mod reverb;
+mod reverse;
+mod ring;
+mod speed;
+mod stretch;
+mod tremolo;
+mod vibrato;
 
-pub use live::Live;
+pub use eq::{Band, BandKind, eq_response_db};
+pub use live::{Live, Run};
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-
-use dsp::Shape;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BandKind {
-    Bell,
-    LowShelf,
-    HighShelf,
-    /// Takes away what is under `hz`.
-    LowCut,
-    /// Takes away what is over `hz`.
-    HighCut,
-}
-
-impl BandKind {
-    pub const ALL: [BandKind; 5] = [
-        BandKind::LowCut,
-        BandKind::LowShelf,
-        BandKind::Bell,
-        BandKind::HighShelf,
-        BandKind::HighCut,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            BandKind::Bell => "Bell",
-            BandKind::LowShelf => "Low shelf",
-            BandKind::HighShelf => "High shelf",
-            BandKind::LowCut => "Low cut",
-            BandKind::HighCut => "High cut",
-        }
-    }
-}
-
-/// One band of an equaliser.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Band {
-    pub kind: BandKind,
-    pub hz: f64,
-    /// How much up or down; the cuts have none.
-    #[serde(default)]
-    pub db: f64,
-    #[serde(default = "band_q")]
-    pub q: f64,
-}
-
-fn band_q() -> f64 {
-    0.7
-}
-
-impl Band {
-    pub fn shape(&self) -> Shape {
-        match self.kind {
-            BandKind::Bell => Shape::Bell(self.db),
-            BandKind::LowShelf => Shape::LowShelf(self.db),
-            BandKind::HighShelf => Shape::HighShelf(self.db),
-            BandKind::LowCut => Shape::HighPass,
-            BandKind::HighCut => Shape::LowPass,
-        }
-    }
-}
-
-/// What a whole equaliser does to one frequency, in dB.
-pub fn eq_response_db(bands: &[Band], rate: f64, at_hz: f64) -> f64 {
-    bands
-        .iter()
-        .map(|b| dsp::response_db(b.shape(), b.hz, b.q, rate, at_hz))
-        .sum()
-}
 
 /// A value of an effect: what it is called in a file, and its limits.
 #[derive(Debug, Clone, Copy)]
@@ -148,7 +111,27 @@ pub struct Kind {
     pub about: &'static str,
     pub params: &'static [Param],
     pub files: &'static [Slot],
+    pub work: Work,
+    /// How long it goes on after the sound; none: it stops with it.
+    pub tail: Option<fn(&Effect) -> f64>,
+    /// How much longer it makes a sound, without its tail; none: as long.
+    pub times: Option<fn(&Effect) -> f64>,
+    /// Why it can't work, when it has files: one is not there, or is not what it is to be.
+    pub trouble: Option<fn(&Effect) -> Option<String>>,
 }
+
+/// How an effect works on a sound.
+#[derive(Debug, Clone, Copy)]
+pub enum Work {
+    /// As it goes by, a block at a time.
+    Live(live::Start),
+    /// All of it at once: how loud its loudest instant is, or what comes after,
+    /// changes what it does. It gives the new channels, of any length.
+    Whole(Whole),
+}
+
+/// The channels with an effect on them, at a rate.
+pub type Whole = fn(&Effect, Vec<Vec<f32>>, f64) -> Vec<Vec<f32>>;
 
 /// A file an effect works with: what it is called, and what its name ends in.
 #[derive(Debug)]
@@ -167,200 +150,28 @@ const fn p(key: &'static str, default: f64, min: f64, max: f64, unit: &'static s
     }
 }
 
-const WET: Param = p("wet", 0.3, 0.0, 1.0, "");
-
 /// Every effect there is.
 pub static TABLE: &[Kind] = &[
-    Kind {
-        key: "eq",
-        label: "Equaliser",
-        group: Group::Tone,
-        about: "Boosts or cuts frequencies, with any number of bands",
-        params: &[],
-        files: &[],
-    },
-    Kind {
-        key: "gain",
-        label: "Gain",
-        group: Group::Level,
-        about: "Turns the level up or down",
-        params: &[p("db", 0.0, -60.0, 40.0, "dB")],
-        files: &[],
-    },
-    Kind {
-        key: "normalize",
-        label: "Normalise",
-        group: Group::Level,
-        about: "Brings the loudest peak to a set level",
-        params: &[p("peak_db", -1.0, -40.0, 0.0, "dB")],
-        files: &[],
-    },
-    Kind {
-        key: "gate",
-        label: "Gate",
-        group: Group::Level,
-        about: "Silences what is quieter than a threshold",
-        params: &[p("under_db", -45.0, -90.0, 0.0, "dB")],
-        files: &[],
-    },
-    Kind {
-        key: "compressor",
-        label: "Compressor",
-        group: Group::Level,
-        about: "Evens out loud and quiet parts",
-        params: &[
-            p("over_db", -20.0, -60.0, 0.0, "dB"),
-            p("ratio", 4.0, 1.0, 20.0, ""),
-            p("makeup_db", 0.0, 0.0, 30.0, "dB"),
-        ],
-        files: &[],
-    },
-    Kind {
-        key: "pitch",
-        label: "Pitch",
-        group: Group::Pitch,
-        about: "Higher or lower, same length",
-        params: &[p("semitones", -4.0, -24.0, 24.0, "st")],
-        files: &[],
-    },
-    Kind {
-        key: "speed",
-        label: "Speed",
-        group: Group::Pitch,
-        about: "Faster or slower like a tape, pitch included",
-        params: &[p("times", 0.8, 0.25, 4.0, "x")],
-        files: &[],
-    },
-    Kind {
-        key: "stretch",
-        label: "Stretch",
-        group: Group::Pitch,
-        about: "Longer or shorter, same pitch",
-        params: &[p("times", 1.3, 0.25, 4.0, "x")],
-        files: &[],
-    },
-    Kind {
-        key: "double",
-        label: "Double",
-        group: Group::Pitch,
-        about: "Adds a second voice at another pitch",
-        params: &[
-            p("semitones", -12.0, -24.0, 24.0, "st"),
-            p("delay_ms", 12.0, 0.0, 200.0, "ms"),
-            p("db", -6.0, -40.0, 12.0, "dB"),
-        ],
-        files: &[],
-    },
-    Kind {
-        key: "drive",
-        label: "Drive",
-        group: Group::Distortion,
-        about: "Warm distortion, for a rough voice",
-        params: &[p("amount", 3.0, 0.1, 30.0, ""), p("wet", 1.0, 0.0, 1.0, "")],
-        files: &[],
-    },
-    Kind {
-        key: "crush",
-        label: "Bit crusher",
-        group: Group::Distortion,
-        about: "Low bit depth and sample rate, like an old console",
-        params: &[
-            p("bits", 8.0, 1.0, 16.0, "bit"),
-            p("rate_hz", 11025.0, 500.0, 48000.0, "Hz"),
-        ],
-        files: &[],
-    },
+    eq::KIND,
+    gain::KIND,
+    normalize::KIND,
+    gate::KIND,
+    compressor::KIND,
+    pitch::KIND,
+    speed::KIND,
+    stretch::KIND,
+    double::KIND,
+    drive::KIND,
+    crush::KIND,
     amp::KIND,
-    Kind {
-        key: "ring",
-        label: "Ring modulator",
-        group: Group::Distortion,
-        about: "Metallic, robot voices",
-        params: &[
-            p("hz", 60.0, 1.0, 4000.0, "Hz"),
-            p("wet", 1.0, 0.0, 1.0, ""),
-        ],
-        files: &[],
-    },
-    Kind {
-        key: "tremolo",
-        label: "Tremolo",
-        group: Group::Modulation,
-        about: "The volume wobbles",
-        params: &[p("hz", 5.0, 0.1, 60.0, "Hz"), p("depth", 0.6, 0.0, 1.0, "")],
-        files: &[],
-    },
-    Kind {
-        key: "vibrato",
-        label: "Vibrato",
-        group: Group::Modulation,
-        about: "The pitch wobbles",
-        params: &[
-            p("hz", 5.0, 0.1, 20.0, "Hz"),
-            p("depth_ms", 2.0, 0.0, 10.0, "ms"),
-        ],
-        files: &[],
-    },
-    Kind {
-        key: "chorus",
-        label: "Chorus",
-        group: Group::Modulation,
-        about: "Sounds like several voices together",
-        params: &[
-            p("depth_ms", 3.0, 0.0, 20.0, "ms"),
-            p("hz", 0.6, 0.05, 10.0, "Hz"),
-            p("wet", 0.5, 0.0, 1.0, ""),
-        ],
-        files: &[],
-    },
-    Kind {
-        key: "flanger",
-        label: "Flanger",
-        group: Group::Modulation,
-        about: "A sweeping, metallic whoosh",
-        params: &[
-            p("depth_ms", 2.0, 0.0, 10.0, "ms"),
-            p("hz", 0.25, 0.05, 10.0, "Hz"),
-            p("feedback", 0.5, 0.0, 0.95, ""),
-            p("wet", 0.5, 0.0, 1.0, ""),
-        ],
-        files: &[],
-    },
-    Kind {
-        key: "delay",
-        label: "Delay / echo",
-        group: Group::Space,
-        about: "Repeats that fade away",
-        params: &[
-            p("time_ms", 300.0, 1.0, 3000.0, "ms"),
-            p("feedback", 0.4, 0.0, 0.95, ""),
-            p("dark", 0.3, 0.0, 0.98, ""),
-            p("wet", 0.35, 0.0, 1.0, ""),
-        ],
-        files: &[],
-    },
-    Kind {
-        key: "reverb",
-        label: "Reverb",
-        group: Group::Space,
-        about: "The sound of a space: room, hall, cave",
-        params: &[
-            p("size", 0.5, 0.0, 1.0, ""),
-            p("tail_secs", 1.2, 0.1, 15.0, "s"),
-            p("dark", 0.4, 0.0, 0.98, ""),
-            p("pre_ms", 0.0, 0.0, 500.0, "ms"),
-            WET,
-        ],
-        files: &[],
-    },
-    Kind {
-        key: "reverse",
-        label: "Reverse",
-        group: Group::Pitch,
-        about: "Plays it backwards",
-        params: &[],
-        files: &[],
-    },
+    ring::KIND,
+    tremolo::KIND,
+    vibrato::KIND,
+    chorus::KIND,
+    flanger::KIND,
+    delay::KIND,
+    reverb::KIND,
+    reverse::KIND,
 ];
 
 /// One step of a preset. In a file it is a table with its `type`, `on` when it
@@ -425,10 +236,7 @@ impl Effect {
 
     /// Why it can't work: a file of its is not there, or is not what it is to be.
     pub fn trouble(&self) -> Option<String> {
-        match self.kind.key {
-            "amp" => amp::trouble(self),
-            _ => None,
-        }
+        self.kind.trouble.and_then(|f| f(self))
     }
 
     pub fn get(&self, key: &str) -> f64 {
@@ -443,38 +251,17 @@ impl Effect {
     /// It needs the sound from the beginning to the end: how loud its loudest
     /// instant is, or what comes after. The others are [`Live`].
     pub fn whole(&self) -> bool {
-        matches!(
-            self.kind.key,
-            "normalize" | "drive" | "pitch" | "speed" | "stretch" | "double" | "reverse"
-        )
+        matches!(self.kind.work, Work::Whole(_))
     }
 
     /// How long it goes on after the sound.
     pub fn tail_secs(&self) -> f64 {
-        match self.kind.key {
-            "reverb" => self.get("pre_ms") / 1000.0 + self.get("tail_secs"),
-            "delay" => {
-                let back = self.get("feedback");
-                // Until it has died by 40 dB, or by thirty seconds.
-                let times = if back > 0.01 {
-                    (0.01f64.ln() / back.ln()).ceil()
-                } else {
-                    1.0
-                };
-                (self.get("time_ms") / 1000.0 * (times + 1.0)).min(30.0)
-            }
-            "amp" => amp::tail_secs(self),
-            _ => 0.0,
-        }
+        self.kind.tail.map_or(0.0, |f| f(self))
     }
 
     /// How much longer it makes a sound, without its tail.
     pub fn times(&self) -> f64 {
-        match self.kind.key {
-            "speed" => 1.0 / self.get("times"),
-            "stretch" => self.get("times"),
-            _ => 1.0,
-        }
+        self.kind.times.map_or(1.0, |f| f(self))
     }
 
     fn from_table(mut t: toml::Table) -> Result<Self> {
@@ -558,57 +345,17 @@ impl Effect {
     }
 
     fn apply(&self, mut ch: Vec<Vec<f32>>, rate: f64) -> Vec<Vec<f32>> {
-        if let Some(mut live) = Live::new(self, rate, ch.len()) {
-            let n = ch[0].len() + (self.tail_secs() * rate) as usize;
-            ch.iter_mut().for_each(|c| c.resize(n, 0.0));
-            live.run(&mut ch, n);
-            return ch;
-        }
-        let v = |key: &str| self.get(key);
-        let each = |ch: Vec<Vec<f32>>, f: &dyn Fn(&[f32]) -> Vec<f32>| -> Vec<Vec<f32>> {
-            ch.iter().map(|c| f(c)).collect()
-        };
-        let peak = ch
-            .iter()
-            .flatten()
-            .fold(0f32, |p, s| p.max(s.abs()))
-            .max(1e-6);
-        let n = ch[0].len();
-        match self.kind.key {
-            "normalize" => {
-                let by = amp(v("peak_db")) / peak;
-                ch.iter_mut().flatten().for_each(|s| *s *= by);
+        match self.kind.work {
+            Work::Whole(f) => f(self, ch, rate),
+            Work::Live(_) => {
+                let Some(mut live) = Live::new(self, rate, ch.len()) else {
+                    return ch;
+                };
+                let n = ch[0].len() + (self.tail_secs() * rate) as usize;
+                ch.iter_mut().for_each(|c| c.resize(n, 0.0));
+                live.run(&mut ch, n);
                 ch
             }
-            "pitch" => dsp::pitch(&ch, v("semitones"), rate),
-            "speed" => each(ch, &|x| dsp::resample(x, v("times"), rate)),
-            "stretch" => dsp::stretch(&ch, v("times"), rate),
-            "double" => {
-                let second = dsp::pitch(&ch, v("semitones"), rate);
-                let late = (v("delay_ms") / 1000.0 * rate) as usize;
-                let gain = amp(v("db"));
-                for (a, b) in ch.iter_mut().zip(&second) {
-                    a.resize(n + late, 0.0);
-                    let late = a[late..].iter_mut().zip(b);
-                    late.for_each(|(o, s)| *o += s * gain);
-                }
-                ch
-            }
-            "drive" => each(ch, &|x| {
-                let k = v("amount") as f32;
-                // Leaning to one side is what makes it warm; then the lean is
-                // taken away again.
-                let lean = 0.1f32.tanh();
-                let y: Vec<f32> = x
-                    .iter()
-                    .map(|s| (s / peak * k + 0.1).tanh() - lean)
-                    .collect();
-                let y = dsp::filter(&y, Shape::HighPass, 20.0, 0.7, rate);
-                let y: Vec<f32> = y.iter().map(|s| s / k.tanh() * peak).collect();
-                mix(x, &y, v("wet"))
-            }),
-            "reverse" => each(ch, &|x| x.iter().rev().copied().collect()),
-            _ => ch,
         }
     }
 }
@@ -666,6 +413,19 @@ fn names() -> String {
 
 fn amp(db: f64) -> f32 {
     10f64.powf(db / 20.0) as f32
+}
+
+/// The loudest sample of them all, and never quite silence.
+fn peak(ch: &[Vec<f32>]) -> f32 {
+    ch.iter()
+        .flatten()
+        .fold(0f32, |p, s| p.max(s.abs()))
+        .max(1e-6)
+}
+
+/// The same on each channel.
+fn each(ch: Vec<Vec<f32>>, f: impl Fn(&[f32]) -> Vec<f32>) -> Vec<Vec<f32>> {
+    ch.iter().map(|c| f(c)).collect()
 }
 
 fn mix(dry: &[f32], wet: &[f32], k: f64) -> Vec<f32> {

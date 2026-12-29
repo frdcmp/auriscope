@@ -288,3 +288,69 @@ impl Pass {
         y - z * 0.5
     }
 }
+
+/// The last samples of a channel, read at places between them.
+#[derive(Clone)]
+pub struct Past {
+    line: Vec<f32>,
+    /// Where the next one goes.
+    k: usize,
+}
+
+impl Past {
+    pub fn new(long: usize) -> Self {
+        Self {
+            line: vec![0.0; long.max(8)],
+            k: 0,
+        }
+    }
+
+    pub fn push(&mut self, v: f32) {
+        self.line[self.k] = v;
+        self.k = (self.k + 1) % self.line.len();
+    }
+
+    /// `back` samples ago; 1 is the last that was put in.
+    pub fn ago(&self, back: usize) -> f32 {
+        let n = self.line.len();
+        self.line[(self.k + n - back.clamp(1, n)) % n]
+    }
+
+    /// Cubic, `late` samples behind the one that is about to be put in.
+    pub fn at(&self, late: f64) -> f32 {
+        let late = late.clamp(3.0, self.line.len() as f64 - 3.0);
+        let i = late.ceil() as usize;
+        let t = (i as f64 - late) as f32;
+        let (a, b, c, d) = (
+            self.ago(i + 1),
+            self.ago(i),
+            self.ago(i - 1),
+            self.ago(i - 2),
+        );
+        b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+    }
+}
+
+/// The longest a delayed sound of vibrato, chorus or flanger goes back.
+pub const BACK_SECS: f64 = 0.06;
+
+/// What goes round and round, as a wobble does: where it is, in turns.
+#[derive(Clone, Copy, Default)]
+pub struct Wobble {
+    at: f64,
+}
+
+impl Wobble {
+    /// For a block of `n` samples at `hz`: where each of them is, in turns.
+    /// The next block goes on from there.
+    pub fn block(&mut self, hz: f64, rate: f64, n: usize) -> impl Fn(usize) -> f64 + use<> {
+        let (from, step) = (self.at, hz / rate);
+        self.at = (from + step * n as f64).fract();
+        move |i| from + step * i as f64
+    }
+}
+
+/// A sine at a place, in turns.
+pub fn sine(turn: f64) -> f32 {
+    (TAU * turn).sin() as f32
+}

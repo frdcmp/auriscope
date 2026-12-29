@@ -25,7 +25,7 @@ use std::time::SystemTime;
 use nam_rs::{Model, NamModel};
 
 use super::dsp::{Biquad, Shape};
-use super::{Effect, Group, Kind, Slot, amp, p};
+use super::{Effect, Group, Kind, Run, Slot, Work, amp, p};
 use crate::audio::{at_rate, decode_file};
 use cabinet::{Cabinet, LONGEST_SECS};
 use rates::Rates;
@@ -49,6 +49,10 @@ pub const KIND: Kind = Kind {
             ending: "wav",
         },
     ],
+    work: Work::Live(|e, rate, _| Box::new(Amp::new(e, rate))),
+    tail: Some(tail_secs),
+    times: None,
+    trouble: Some(trouble),
 };
 
 const MODEL: &str = "model";
@@ -118,13 +122,13 @@ fn click(file: &str) -> Result<Arc<Click>, String> {
 }
 
 /// Why it can't work, if it can't.
-pub fn trouble(effect: &Effect) -> Option<String> {
+fn trouble(effect: &Effect) -> Option<String> {
     let model = effect.file(MODEL).and_then(|f| model(f).err());
     model.or_else(|| effect.file(CABINET).and_then(|f| click(f).err()))
 }
 
 /// What a cabinet rings on after the sound.
-pub fn tail_secs(effect: &Effect) -> f64 {
+fn tail_secs(effect: &Effect) -> f64 {
     let click = effect.file(CABINET).and_then(|f| click(f).ok());
     let long = click.map_or(0.0, |c| c.taps.len() as f64 / f64::from(c.rate));
     long.min(LONGEST_SECS)
@@ -168,7 +172,7 @@ impl Tone {
 }
 
 /// The effect at work.
-pub struct Amp {
+struct Amp {
     tone: Option<Tone>,
     cabinet: Option<Cabinet>,
     files: Vec<String>,
@@ -177,7 +181,7 @@ pub struct Amp {
 
 impl Amp {
     /// A file that can't be used is left out: [`trouble`] says why.
-    pub fn new(effect: &Effect, rate: f64) -> Self {
+    fn new(effect: &Effect, rate: f64) -> Self {
         let read = effect.file(MODEL).and_then(|f| model(f).ok());
         let click = effect.file(CABINET).and_then(|f| click(f).ok());
         Self {
@@ -187,14 +191,15 @@ impl Amp {
             one: vec![0.0; BLOCK],
         }
     }
+}
 
-    /// Whether it works with the files this one has.
-    pub fn is_of(&self, effect: &Effect) -> bool {
+impl Run for Amp {
+    /// Other files: it begins again with them.
+    fn turn(&mut self, effect: &Effect) -> bool {
         self.files == effect.files
     }
 
-    /// Works on the first `n` samples of each channel, in place.
-    pub fn run(&mut self, effect: &Effect, ch: &mut [Vec<f32>], n: usize) {
+    fn run(&mut self, effect: &Effect, ch: &mut [Vec<f32>], n: usize) {
         let (input, output) = (amp(effect.get("input_db")), amp(effect.get("output_db")));
         let by = input / ch.len().max(1) as f32;
         let mut at = 0;
