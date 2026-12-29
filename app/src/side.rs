@@ -424,9 +424,15 @@ pub fn slid(k: &Knob, held: Held, cx: &mut Context<Shell>) -> impl IntoElement +
 /// How large a knob that is turned is, with its name and its number.
 pub const DIAL: (f32, f32) = (60.0, 84.0);
 
-/// A number and its knob, to be turned: pulled up it is more.
-fn dialled(k: &Knob, at: &At, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+/// A number and its knob, to be turned: pulled up it is more, and pressed
+/// twice it is back where it is at first.
+fn dialled(k: &Knob, first: f64, at: &At, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     let held = Held::Dial(at.clone(), k.key.clone());
+    let back = at.command(Command::Knob {
+        number: at.number,
+        key: k.key.clone(),
+        value: first,
+    });
     let place = k.place();
     // One that goes both ways is lit from its middle.
     let from = if k.min < 0.0 && k.max > 0.0 { 0.5 } else { 0.0 };
@@ -445,8 +451,9 @@ fn dialled(k: &Knob, at: &At, cx: &mut Context<Shell>) -> impl IntoElement + use
                 .child(views::dial(place, from))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, e: &MouseDownEvent, _, _| {
-                        this.hold_dial(held.clone(), place, e.position);
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| match e.click_count {
+                        2 => this.run(back.clone(), cx),
+                        _ => this.hold_dial(held.clone(), place, e.position),
                     }),
                 ),
         )
@@ -792,9 +799,10 @@ pub fn editor(
         return div().h(px(CHOOSER)).child(list).into_any_element();
     }
     // An amp's and a cabinet's are turned, in a row, as on the real thing.
-    let dials = crate::rack::knobs(e)
-        .into_iter()
-        .map(|k| dialled(&k, at, cx));
+    let dials = crate::rack::knobs(e).into_iter().map(|k| {
+        let param = e.kind.params.iter().find(|p| p.key == k.key);
+        dialled(&k, param.map_or(k.value, |p| p.default), at, cx)
+    });
     let knobs = h_flex()
         .flex_wrap()
         .justify_around()
