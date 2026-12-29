@@ -438,6 +438,54 @@ pub fn knob(place: f64, lane: Lane) -> impl IntoElement {
     .size_full()
 }
 
+/// A knob as an amp has them: turned from seven o'clock to five. What is lit
+/// is how far it is from where it starts, and that is the middle for one that
+/// goes both ways.
+pub fn dial(place: f64, from: f64) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |b, (), window, _| {
+            let r = f32::from(b.size.width.min(b.size.height)) / 2.0 - 2.0;
+            let at = |place: f32, r: f32| {
+                let turn = std::f32::consts::TAU * (0.375 + 0.75 * place.clamp(0.0, 1.0));
+                let (y, x) = turn.sin_cos();
+                b.center() + point(px(x * r), px(y * r))
+            };
+            let mut arc = |(a, z): (f32, f32), ink: Hsla| {
+                let steps = ((z - a).abs() * 48.0).ceil().max(1.0) as usize;
+                let mut path = PathBuilder::stroke(px(3.0));
+                path.move_to(at(a, r));
+                for i in 1..=steps {
+                    path.line_to(at(a + (z - a) * i as f32 / steps as f32, r));
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, ink);
+                }
+            };
+            let (place, from) = (place as f32, from as f32);
+            arc((0.0, 1.0), theme::raised());
+            arc((from.min(place), from.max(place)), theme::accent());
+            // The cap, and the line on it that says where it points.
+            let cap = r - 6.0;
+            let c = b.center();
+            let round = rect(
+                f32::from(c.x) - cap,
+                f32::from(c.y) - cap,
+                cap * 2.0,
+                cap * 2.0,
+            );
+            window.paint_quad(fill(round, theme::raised()).corner_radii(px(cap)));
+            let mut line = PathBuilder::stroke(px(2.5));
+            line.move_to(at(place, cap * 0.35));
+            line.line_to(at(place, cap - 2.0));
+            if let Ok(line) = line.build() {
+                window.paint_path(line, theme::ink());
+            }
+        },
+    )
+    .size_full()
+}
+
 fn bars(bins: &[Bin], ink: &Ink, (x, w): (f32, f32), (mid, half): (f32, f32), window: &mut Window) {
     let wide = w / bins.len().max(1) as f32;
     let hair = 1.0 / window.scale_factor();

@@ -10,7 +10,7 @@ use gpui_kit::RenderImage;
 
 /// How tall a picture is in the window of an effect, with the room under it.
 /// One with no picture has its name there.
-pub const PICTURE: f32 = 132.0;
+pub const PICTURE: f32 = 152.0;
 
 macro_rules! pictures {
     ($(($kind:literal, $name:literal, $file:literal)),* $(,)?) => {

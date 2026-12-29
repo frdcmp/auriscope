@@ -421,6 +421,38 @@ pub fn slid(k: &Knob, held: Held, cx: &mut Context<Shell>) -> impl IntoElement +
     )
 }
 
+/// How large a knob that is turned is, with its name and its number.
+pub const DIAL: (f32, f32) = (60.0, 84.0);
+
+/// A number and its knob, to be turned: pulled up it is more.
+fn dialled(k: &Knob, at: &At, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    let held = Held::Dial(at.clone(), k.key.clone());
+    let place = k.place();
+    // One that goes both ways is lit from its middle.
+    let from = if k.min < 0.0 && k.max > 0.0 { 0.5 } else { 0.0 };
+    let small = || div().text_size(px(11.)).text_color(theme::dim());
+    v_flex()
+        .w(px(DIAL.0))
+        .h(px(DIAL.1))
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .child(small().child(k.label.clone()))
+        .child(
+            div()
+                .size(px(44.))
+                .cursor_ns_resize()
+                .child(views::dial(place, from))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &MouseDownEvent, _, _| {
+                        this.hold_dial(held.clone(), place, e.position);
+                    }),
+                ),
+        )
+        .child(small().font_family(theme::MONO).child(k.shown()))
+}
+
 /// The three colours of one's own palette, and the way back.
 fn own_palette(shell: &Shell, suite: &Suite) -> impl IntoElement + use<> {
     let names = [text::QUIET, text::MEDIUM, text::LOUD];
@@ -759,6 +791,15 @@ pub fn editor(
         let list = chooser(c, e, cx);
         return div().h(px(CHOOSER)).child(list).into_any_element();
     }
+    // An amp's and a cabinet's are turned, in a row, as on the real thing.
+    let dials = crate::rack::knobs(e)
+        .into_iter()
+        .map(|k| dialled(&k, at, cx));
+    let knobs = h_flex()
+        .flex_wrap()
+        .justify_around()
+        .gap_y_2()
+        .children(dials.collect::<Vec<_>>());
     let trouble = shell
         .trouble(at, e, cx)
         .map(|why| div().text_size(px(12.)).text_color(theme::red()).child(why));

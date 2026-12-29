@@ -18,7 +18,7 @@ use gpui_kit::{
 use crate::control::{Command, Part, Whose};
 use crate::keys::{self, Press};
 use crate::rack::knobs;
-use crate::side::{TROUBLE_ROW, chooser, editor};
+use crate::side::{DIAL, TROUBLE_ROW, chooser, editor};
 use crate::studio::{Beside, Floating};
 use crate::suite::Suite;
 use crate::window::{At, CONTEXT, Shell, clicked, follower};
@@ -28,6 +28,8 @@ use crate::{gear, press, script, text, theme, track};
 const EQ: (f32, f32) = (700.0, 310.0);
 const ONE: f32 = 290.0;
 const TWO: f32 = 500.0;
+/// One that works with a file: five knobs in a row.
+const FILED: f32 = 340.0;
 /// The script's, and the least it can be.
 const SCRIPT: (f32, f32) = (580.0, 440.0);
 const SCRIPT_LEAST: (f32, f32) = (440.0, 340.0);
@@ -95,13 +97,13 @@ fn size_of(e: &Effect, trouble: bool) -> Size<Pixels> {
         (_, true) => (TWO, AROUND + ROW * knobs.div_ceil(2) as f32),
         _ => (ONE, AROUND + ROW * knobs as f32),
     };
-    // What it works with: its picture, or its name as large.
-    let files = match e.kind.files.is_empty() {
-        true => 0.0,
-        false => gear::PICTURE,
-    };
     let trouble = if trouble { TROUBLE_ROW } else { 0.0 };
-    size(px(wide), px(high + files + trouble))
+    // An amp or a cabinet: its picture, or its name as large, and its knobs
+    // in a row under it.
+    if !e.kind.files.is_empty() {
+        return size(px(FILED), px(AROUND + gear::PICTURE + DIAL.1 + trouble));
+    }
+    size(px(wide), px(high + trouble))
 }
 
 fn open(shell: Entity<Shell>, which: Beside, cx: &mut App) {

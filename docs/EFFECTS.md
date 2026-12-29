@@ -102,8 +102,9 @@ captured, since how hard a pedal pushes the amp is its sound. A pedal is an Amp 
 its own, before the amp's. They are in the program: a preset or a project names one as
 `auriscope:Fender Twin Reverb`, and has no copy of it. The window shows the one that is
 chosen, as a photograph of the real thing for those that have one; pressed, it is the list
-to choose another from, a file of your own, or none. The chains under *Guitar* (Clean, Crunch, High gain,
-Metal) are made of them. Who made each, and its licence: `assets/gear/CREDITS.md`.
+to choose another from, a file of your own, or none. Under it are its knobs, turned by
+pulling them up or down. The chains under *Guitar* (Clean, Crunch, High gain, Metal) are made
+of them. Who made each, and its licence: `assets/gear/CREDITS.md`.
 
 | | |
 |---|---|

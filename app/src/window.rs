@@ -95,6 +95,8 @@ impl At {
 #[derive(Clone)]
 pub enum Held {
     Effect(At, String),
+    /// The same as a knob that is turned: up is more.
+    Dial(At, String),
     View(Slide),
     /// Of a track, or of the master.
     Fader(String),
@@ -464,6 +466,15 @@ impl Shell {
         self.drag = Some(Drag::Knob(held, lane));
     }
 
+    /// A knob that is turned goes on from where it is: up is more, and this far
+    /// is all the way.
+    pub fn hold_dial(&mut self, held: Held, place: f64, at: Point<Pixels>) {
+        const ALL: f32 = 160.0;
+        let top = at.y - px(ALL * (1.0 - place.clamp(0.0, 1.0) as f32));
+        let lane = Bounds::new(gpui_kit::point(at.x, top), gpui_kit::size(px(1.0), px(ALL)));
+        self.drag = Some(Drag::Knob(held, Lane::new(lane.into())));
+    }
+
     /// A fader taken by its cap does not move until the pointer does.
     pub fn hold_fader(
         &mut self,
@@ -488,7 +499,9 @@ impl Shell {
         let off = at - b.origin;
         // A fader goes up, all the others to the right.
         let place = match held {
-            Held::Fader(_) => 1.0 - f32::from(off.y) / f32::from(b.size.height).max(1.0),
+            Held::Fader(_) | Held::Dial(..) => {
+                1.0 - f32::from(off.y) / f32::from(b.size.height).max(1.0)
+            }
             _ => f32::from(off.x) / f32::from(b.size.width).max(1.0),
         };
         let place = f64::from(place);
@@ -498,7 +511,7 @@ impl Shell {
                 let value = slide.knob(drawing).at(place);
                 Some(slide.command(value, drawing))
             }
-            Held::Effect(of, key) => {
+            Held::Effect(of, key) | Held::Dial(of, key) => {
                 let all = self.effect(of, cx).map(|e| knobs(&e));
                 let all = all.unwrap_or_default();
                 all.iter().find(|k| k.key == *key).map(|k| {
