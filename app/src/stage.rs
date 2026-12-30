@@ -1896,54 +1896,65 @@ impl Shell {
                     })
                     .child(channels(&self.suite, i, t)),
             )
-            // A low one has only its name.
+            // A low one has only its name. Then what it records and what is heard
+            // of it; with more room, its effects and where it goes.
             .when(high >= LOW, |v| {
+                let [mute, solo, effects] = self.switches(i, t);
+                // A group records nothing: its three are in one row, as the master's.
+                let (beside, under) = match t.group {
+                    true => (Some(effects), None),
+                    false => (None, Some(effects)),
+                };
+                let records = (!t.group).then(|| {
+                    // The red dot of a recorder.
+                    let (on, red) = (t.armed, theme::red());
+                    let command = Command::Arm {
+                        on: !on,
+                        track: track.clone(),
+                    };
+                    let dot = match on {
+                        true => theme::on_accent(),
+                        false => red,
+                    };
+                    let dot = div().size(px(9.)).rounded_full().bg(dot);
+                    let arm = drawn(&suite, ("arm", i), dot, on, red, command);
+                    let (on, accent) = (monitored, theme::accent());
+                    let command = Command::Monitor {
+                        on: !on,
+                        track: track.clone(),
+                    };
+                    let ink = match on {
+                        true => theme::on_accent(),
+                        false => theme::ink(),
+                    };
+                    let speaker = Icon::new(IconName::Volume2).size(px(13.)).text_color(ink);
+                    let monitor = drawn(&suite, ("monitor", i), speaker, on, accent, command);
+                    h_flex().gap_1().mr_1p5().child(arm).child(monitor)
+                });
+                let shows = has.then(|| {
+                    let shown = !t.references_folded;
+                    let command = Command::ShowReferences {
+                        on: !shown,
+                        track: track.clone(),
+                    };
+                    let (id, accent) = (("references", i), theme::accent());
+                    switch(&suite, id, text::REF, shown, accent, command)
+                });
+                let goes = into.map(|(name, colour)| {
+                    div()
+                        .min_w_0()
+                        .text_size(px(11.5))
+                        .text_color(colour)
+                        .truncate()
+                        .child(text::goes_to(&name))
+                });
                 v.child(
                     h_flex()
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .when(!t.group, |h| {
-                                    // The red dot of a recorder.
-                                    let (on, red) = (t.armed, theme::red());
-                                    let command = Command::Arm {
-                                        on: !on,
-                                        track: track.clone(),
-                                    };
-                                    let dot = match on {
-                                        true => theme::on_accent(),
-                                        false => red,
-                                    };
-                                    let dot = div().size(px(9.)).rounded_full().bg(dot);
-                                    h.child(drawn(&suite, ("arm", i), dot, on, red, command))
-                                })
-                                .children(self.switches(i, t))
-                                .when(!t.group, |h| {
-                                    let (on, accent) = (monitored, theme::accent());
-                                    let command = Command::Monitor {
-                                        on: !on,
-                                        track: track.clone(),
-                                    };
-                                    let ink = match on {
-                                        true => theme::on_accent(),
-                                        false => theme::ink(),
-                                    };
-                                    let speaker =
-                                        Icon::new(IconName::Volume2).size(px(13.)).text_color(ink);
-                                    let id = ("monitor", i);
-                                    h.child(drawn(&suite, id, speaker, on, accent, command))
-                                })
-                                .when(has, |h| {
-                                    let shown = !t.references_folded;
-                                    let command = Command::ShowReferences {
-                                        on: !shown,
-                                        track: track.clone(),
-                                    };
-                                    let id = ("references", i);
-                                    let accent = theme::accent();
-                                    h.child(switch(&suite, id, text::REF, shown, accent, command))
-                                }),
-                        )
+                        .gap_1()
+                        .children(records)
+                        .child(mute)
+                        .child(solo)
+                        .children(beside)
                         .child(div().flex_1())
                         .child(
                             div()
@@ -1953,14 +1964,17 @@ impl Shell {
                                 .child(text::signed(t.volume_db)),
                         ),
                 )
+                .when(high >= LOW + 24.0, |v| {
+                    v.child(
+                        h_flex()
+                            .gap_1()
+                            .children(under)
+                            .children(shows)
+                            .child(div().flex_1())
+                            .children(goes),
+                    )
+                })
             })
-            .children(into.filter(|_| high >= LOW + 22.0).map(|(name, colour)| {
-                div()
-                    .text_size(px(11.5))
-                    .text_color(colour)
-                    .truncate()
-                    .child(text::goes_to(&name))
-            }))
             .overflow_hidden()
             .child(self.edge(i, high, cx))
             .on_mouse_down(
