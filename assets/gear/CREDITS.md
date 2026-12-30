@@ -56,7 +56,8 @@ Impulse responses, as 32-bit floats at 48 kHz, each made as loud as the others.
 ## Pictures (`pictures/`)
 
 Photographs from Wikimedia Commons, each cut to its amp or cabinet and made
-smaller. A cut one is under the licence of its photograph.
+smaller. A cut one is under the licence of its photograph. The others, after
+this table, are the makers' and shops' own.
 
 | Here | Photograph | By | Licence |
 |---|---|---|---|
@@ -67,3 +68,36 @@ smaller. A cut one is under the licence of its photograph.
 | `amps/Sovtek MIG-50 (a MIG-60)` | [Sovtek MiG-60 Lead Tube Amplifier front.jpg](https://commons.wikimedia.org/wiki/File:Sovtek_MiG-60_Lead_Tube_Amplifier_front.jpg) | Roadside Guitars | CC BY-SA 2.0 |
 | `cabinets/Twin` | [1973 Twin Reverb.jpg](https://commons.wikimedia.org/wiki/File:1973_Twin_Reverb.jpg) | Micahmedia | CC BY 3.0 |
 | `cabinets/Marshall` | [Marshall JCM900 4100 + 1960A Lead - Simokitazawa MOSAIC, 2013-11-23 20.00.09 (by Junya Ogura).jpg](https://commons.wikimedia.org/wiki/File:Marshall_JCM900_4100_%2B_1960A_Lead_-_Simokitazawa_MOSAIC,_2013-11-23_20.00.09_(by_Junya_Ogura).jpg) | Junya Ogura from Tokyo, Japan | CC BY-SA 2.0 |
+
+| Here | From |
+|---|---|
+| `amps/Boss DS-1` | [Boss](https://www.boss.info/global/products/ds-1/) |
+| `amps/Boss SD-1` | [Boss](https://www.boss.info/global/products/sd-1/) |
+| `amps/Boss HM-2` | [Reverb](https://reverb.com/p/boss-hm-2-heavy-metal) |
+| `amps/Ibanez TS9` | [Ibanez](https://www.ibanez.com/eu/products/detail/ts9_99.html) |
+| `amps/Maxon OD808` | [Reverb](https://reverb.com/p/maxon-od-808-overdrive-2010s-green) |
+| `amps/Vox AC15` | [Reverb](https://reverb.com/p/vox-ac15c1-custom-2-channel-15-watt-1x12-guitar-combo) |
+| `amps/EVH 5150 III` | [EVH](https://www.evhgear.com/gear/amplifiers/head/5150iii-50w-6l6-head) |
+| `amps/Bugera 6262` | [Reverb](https://reverb.com/p/bugera-6262-infinium-120w-2-channel-valve-amp-head) |
+| `amps/Friedman Dirty Shirley` | [Reverb](https://reverb.com/p/friedman-dirty-shirley-mini) |
+| `amps/Jet City JCA` | [Reverb](https://reverb.com/item/99027520-used-jet-city-jca20h-blue-guitar-amp-head-very-good-condition) |
+| `amps/KSR Ceres` | [Reverb](https://reverb.com/p/ksr-amplification-ceres-preamp) |
+| `amps/Klon` | [Reverb](https://reverb.com/p/klon-centaur-non-horsie) |
+| `amps/Laney GH100S` (a GH100L) | [Reverb](https://reverb.com/item/105267520-laney-gh100l-1990-s-black) |
+| `amps/Magnatone Super 59` | [Reverb](https://reverb.com/p/magnatone-super-fifty-nine-mk-ii-2-channel-45-watt-guitar-amp-head) |
+| `amps/Mesa Boogie Mark IV` | [Reverb](https://reverb.com/p/mesa-boogie-mark-iv-head) |
+| `amps/Peavey 5150` | [Reverb](https://reverb.com/p/peavey-5150-block-letter-2-channel-120-watt-guitar-amp-head) |
+| `amps/Peavey 6505+` | [Reverb](https://reverb.com/p/peavey-6505-plus-2-channel-120-watt-guitar-amp-head) |
+| `amps/Peavey XXX` | [Reverb](https://reverb.com/item/98327773-peavey-triple-xxx) |
+| `amps/Splawn Pro Mod` | [Reverb](https://reverb.com/item/102320999-splawn-pro-mod-100-stack-w-412-2004) |
+| `amps/Tech 21 dUg` | [Reverb](https://reverb.com/p/tech-21-dp-3x-dug-pinnick-signature-bass-distortion) |
+| `cabinets/1x12` (an Orange PPC112) | [Reverb](https://reverb.com/p/orange-ppc112-1x12-60w-guitar-cabinet-orange) |
+| `cabinets/1x15` (an Ampeg SVT-15E) | [Reverb](https://reverb.com/p/ampeg-svt-15e-cabinet-2012) |
+| `cabinets/2x10` (an Ampeg SVT-210AV) | [Reverb](https://reverb.com/p/ampeg-svt-210av-bass-cabinet) |
+| `cabinets/2x12` (an Orange PPC212) | [Reverb](https://reverb.com/p/orange-ppc212-2x12-120w-guitar-cabinet-orange) |
+| `cabinets/4x10` (an Ampeg SVT-410HLF) | [Reverb](https://reverb.com/p/ampeg-svt-410hlf-classic-series-4x10-bass-amp-cabinet) |
+| `cabinets/AC30` | [Reverb](https://reverb.com/p/vox-ac30c2-custom-2-channel-30-watt-2x12-guitar-combo) |
+| `cabinets/Bassman` | [Reverb](https://reverb.com/p/fender-59-bassman-ltd-4x10-guitar-combo-amp) |
+| `cabinets/Celestion V30` | [Reverb](https://reverb.com/p/celestion-g12-vintage-30-12-60-watt-8ohm-guitar-amp-speaker) |
+| `cabinets/Mesa` | [Reverb](https://reverb.com/p/mesa-boogie-rectifier-standard-4x12-straight-guitar-speaker-cabinet) |
+| `cabinets/Princeton` | [Reverb](https://reverb.com/p/fender-65-princeton-reverb-reissue-12-watt-1x10-guitar-combo) |
