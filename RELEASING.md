@@ -33,10 +33,13 @@ this computer, from a clean copy of the last commit, in a container
 - **Windows:** cross-compiled with the MinGW of a recent Debian (an old one makes programs
   that stop at once), and refused if it needs a library that
   Windows does not have;
+- **macOS:** built on the Mac mini (`ssh macmini`, or `AURISCOPE_MAC`) from the
+  same copy, by `packaging/release/mac.sh`: `Auriscope.app`, signed by itself
+  (not by an Apple developer), tried there and zipped;
 - **tried:** both archives are unpacked and run, the Windows one with Wine: the
   version, making a project, opening it. The window itself is not tried.
 
-`publish` tags only what was built and tried, and the release appears with all four
+`publish` tags only what was built and tried, and the release appears with all six
 files at once. If it stops halfway, the same command goes on from there. It needs
 Docker, Wine and `gh`, signed in. The logs and what it keeps between builds are in
 `target/release-build`.

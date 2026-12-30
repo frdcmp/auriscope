@@ -1373,7 +1373,13 @@ mod socket {
             std::fs::create_dir_all(&dir)?;
             return Ok(dir.join("control.sock"));
         }
-        let dir = std::env::var_os("XDG_RUNTIME_DIR").context("no XDG_RUNTIME_DIR")?;
+        // macOS has no runtime folder; its temporary one is the person's own.
+        let runtime = if cfg!(target_os = "macos") {
+            "TMPDIR"
+        } else {
+            "XDG_RUNTIME_DIR"
+        };
+        let dir = std::env::var_os(runtime).with_context(|| format!("no {runtime}"))?;
         Ok(PathBuf::from(dir).join("auriscope.sock"))
     }
 

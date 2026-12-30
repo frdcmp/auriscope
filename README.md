@@ -56,7 +56,7 @@ Both scripts check the release SHA-256 and install for the current user only, in
 <details>
 <summary><b>Manual download, installer flags and file associations</b></summary>
 
-Every release carries `auriscope-<version>-x86_64-windows.zip` and `auriscope-<version>-x86_64-linux.tar.gz`, each with a `.sha256` beside it. Unpack anywhere and run it. There is nothing to install. Windows will warn that the publisher is unknown, because the binary is not code-signed: choose *More info → Run anyway*. The app checks once a day for a newer release and updates itself when its notice is pressed, so a hand-installed copy is not a dead end.
+Every release carries `auriscope-<version>-x86_64-windows.zip`, `auriscope-<version>-x86_64-linux.tar.gz` and `auriscope-<version>-x86_64-macos.zip`, each with a `.sha256` beside it. On a Mac, unzip it and move `Auriscope.app` to Applications. It is not signed by an Apple developer, so macOS refuses it the first time: open it once with right-click → *Open*, or, on macOS 15 and newer, *System Settings → Privacy & Security → Open Anyway*. On Apple silicon it runs through Rosetta. Unpack anywhere and run it. There is nothing to install. Windows will warn that the publisher is unknown, because the binary is not code-signed: choose *More info → Run anyway*. The app checks once a day for a newer release and updates itself when its notice is pressed, so a hand-installed copy is not a dead end.
 
 | Flag | What it does |
 | :--- | :--- |

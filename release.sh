@@ -5,7 +5,8 @@
 #   ./release.sh publish    the same, then tag it, push, and make the GitHub release
 #
 # The version is the one in Cargo.toml. Needs Docker (or Podman as docker), Wine
-# to try the Windows program, and gh, signed in, to publish. The first time takes
+# to try the Windows program, a Mac to reach with ssh for the macOS one (macmini,
+# or AURISCOPE_MAC), and gh, signed in, to publish. The first time takes
 # longer; everything it keeps is in target/release-build, safe to delete.
 # RELEASING.md has the whole procedure.
 set -euo pipefail
@@ -30,10 +31,13 @@ WORK=$PWD/target/release-build
 DIST=$WORK/dist
 LINUX=auriscope-$TAG-x86_64-linux.tar.gz
 WINDOWS=auriscope-$TAG-x86_64-windows.zip
+MACOS=auriscope-$TAG-x86_64-macos.zip
+MAC=${AURISCOPE_MAC:-macmini}
 
 # ---- before the long part ---------------------------------------------------
 
-need git; need docker; need wine; need sha256sum
+need git; need docker; need wine; need sha256sum; need ssh
+ssh -o BatchMode=yes -o ConnectTimeout=15 "$MAC" true 2>/dev/null || die "the Mac ($MAC) does not answer"
 [ -z "$(git status --porcelain)" ] || die "commit first: what is released is a commit"
 grep -q "^version = \"$VERSION\"$" app/Cargo.toml || die "the version in app/Cargo.toml is not $VERSION"
 grep -q "^pkgver=$VERSION$" packaging/arch/auriscope/PKGBUILD || die "pkgver in PKGBUILD is not $VERSION"
@@ -73,20 +77,28 @@ else
   git -C "$WORK/src" clean -qfdx
   git -C "$WORK/src" tag -f "$TAG" >/dev/null
 
+  # The Mac builds where it is, from the same copy: it tries the programs itself.
+  on_mac() {
+    git -C "$WORK/src" archive HEAD | ssh -o BatchMode=yes "$MAC" \
+      'rm -rf auriscope-build/src && mkdir -p auriscope-build/src && tar -x -C auriscope-build/src'
+    ssh -o BatchMode=yes "$MAC" "cd auriscope-build/src && bash packaging/release/mac.sh $TAG"
+    scp -q -o BatchMode=yes "$MAC:auriscope-build/$MACOS" "$DIST/"
+  }
   inside() {
+    if [ "$1" = mac ]; then on_mac >"$WORK/mac.log" 2>&1; return; fi
     local image=auriscope-release-linux:$RUST
     [ "$1" != windows ] || image=auriscope-release-windows:$RUST
     docker run --rm --init --user "$(id -u):$(id -g)" -v "$WORK:/work" -w /work/src \
       -e HOME=/work -e CARGO_HOME=/work/cargo -e TAG="$TAG" \
       "$image" packaging/release/inside.sh "$1" >"$WORK/$1.log" 2>&1
   }
-  say "Auriscope $VERSION: checks, Linux and Windows, together (logs in target/release-build)"
+  say "Auriscope $VERSION: checks, Linux, Windows and macOS, together (logs in target/release-build)"
   pids=()
   trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
-  for part in check linux windows; do inside "$part" & pids+=($!); done
+  for part in check linux windows mac; do inside "$part" & pids+=($!); done
   failed=""
   i=0
-  for part in check linux windows; do
+  for part in check linux windows mac; do
     if wait "${pids[$i]}"; then
       say "  $part: done, ${SECONDS} s"
     else
@@ -125,7 +137,7 @@ else
   attempt linux ""
   attempt windows .exe wine
 
-  (cd "$DIST" && for f in "$LINUX" "$WINDOWS"; do sha256sum "$f" >"$f.sha256"; done)
+  (cd "$DIST" && for f in "$LINUX" "$WINDOWS" "$MACOS"; do sha256sum "$f" >"$f.sha256"; done)
   echo "$HEAD" >"$DIST/commit"
 fi
 (cd "$DIST" && sha256sum -c --quiet ./*.sha256) || die "the archives changed since they were built"
@@ -141,5 +153,6 @@ fi
 git push -q origin main "$TAG"
 # gh keeps it a draft until every file is up: nobody finds half a release.
 gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes \
-  "$DIST/$LINUX" "$DIST/$LINUX.sha256" "$DIST/$WINDOWS" "$DIST/$WINDOWS.sha256"
+  "$DIST/$LINUX" "$DIST/$LINUX.sha256" "$DIST/$WINDOWS" "$DIST/$WINDOWS.sha256" \
+  "$DIST/$MACOS" "$DIST/$MACOS.sha256"
 say "Auriscope $VERSION is published, ${SECONDS} s"
