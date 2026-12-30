@@ -83,6 +83,7 @@
         <p>Tracks are armed with their red dot, and what is recorded goes on the armed ones, several at once, each from its own input.</p>
         <p>The loudspeaker on a track lets what comes in at its input be heard at once, through its effects.</p>
         <p>A track's output is chosen on the track. A saved FX chain takes its files with it.</p>
+        <p>Auriscope updates itself: press the notice of a new version, and it is downloaded, checked and in place at the next start.</p>
       </description>
     </release>
     <release version="0.6.0" date="2026-12-28">
