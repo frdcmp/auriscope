@@ -1379,8 +1379,15 @@ mod socket {
 
     pub fn serve(tx: async_channel::Sender<Request>) -> Result<()> {
         let path = path()?;
-        // The first window answers; one that comes later leaves it alone.
-        if UnixStream::connect(&path).is_ok() {
+        // The first window answers; one that comes later leaves it alone. One
+        // that starts as the last one goes, after an update, waits for it.
+        let answered = || UnixStream::connect(&path).is_ok();
+        let waits = std::env::var_os(crate::update::AFTER).is_some();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while waits && answered() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        if answered() {
             bail!("another window already answers");
         }
         std::fs::remove_file(&path).ok();

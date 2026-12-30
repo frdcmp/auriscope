@@ -45,6 +45,7 @@ const USAGE: &str = "\
 Usage: auriscope [FILE]               a sound in the Player; a script (.xlsx, .csv)
                                       or a project (.auri) in the Studio
        auriscope ctl COMMAND ...      control the open window
+       auriscope --update             put the newest release in place of this one
 
   -V, --version  print the version and exit
   -h, --help     print this help and exit";
@@ -54,6 +55,7 @@ const LOG: &str = "warn,fontdb=error,gpui::text_system=error,zbus=error";
 
 fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(LOG)).init();
+    update::begin();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let words = || -> Vec<String> {
         let rest = args.iter().skip(1);
@@ -95,6 +97,7 @@ fn main() -> ExitCode {
             println!("{}", update::version_line());
             return ExitCode::SUCCESS;
         }
+        Some("--update") => return update_now().map_or_else(fail, |()| ExitCode::SUCCESS),
         _ => args.first().and_then(|a| std::path::absolute(a).ok()),
     };
     gpui_kit::application()
@@ -154,6 +157,24 @@ fn open(file: Option<PathBuf>, cx: &mut App) {
         cx.new(|cx| Shell::new(suite, window, cx))
     })
     .detach();
+}
+
+/// From a terminal: the newest release, if this is not it.
+fn update_now() -> anyhow::Result<()> {
+    let Some(release) = update::newer()? else {
+        println!("Auriscope {} is the newest", update::CURRENT);
+        return Ok(());
+    };
+    if release.archive.is_none() {
+        anyhow::bail!("{}: {}", text::no_archive(&release.version), release.url);
+    }
+    println!("{}", text::getting(&release.version));
+    update::put(&release)?;
+    println!(
+        "Auriscope {} is in place: it starts with the next start",
+        release.version
+    );
+    Ok(())
 }
 
 /// Commands from outside, one after the other.

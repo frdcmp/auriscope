@@ -137,6 +137,15 @@ pub const SAVED: &str = "Saved";
 pub fn newer(version: &str) -> String {
     format!("Auriscope {version} is out")
 }
+pub fn getting(version: &str) -> String {
+    format!("Getting Auriscope {version}…")
+}
+pub fn restart_for(version: &str) -> String {
+    format!("Restart for Auriscope {version}")
+}
+pub fn no_archive(version: &str) -> String {
+    format!("Auriscope {version} has no download for this system")
+}
 
 pub const TO_START: &str = "Back to the start (Home)";
 pub const PLAY: &str = "Play or pause";

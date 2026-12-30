@@ -137,6 +137,7 @@ pub struct Shell {
     /// Quiet, medium and loud of the person's palette, and the waveform.
     pub colours: [Entity<ColorPickerState>; 4],
     newer: Option<Release>,
+    updating: Updating,
     drag: Option<Drag>,
     pub hover: Option<Point<Pixels>>,
     /// Those of the effects that are open, by their number of the Studio.
@@ -270,6 +271,7 @@ impl Shell {
             choosing: None,
             colours,
             newer: None,
+            updating: Updating::No,
             drag: None,
             hover: None,
             floats: Floats::default(),
@@ -986,13 +988,18 @@ impl Shell {
             .justify_end()
             .gap_4()
             .children(newer.map(|r| {
+                let label = match self.updating {
+                    Updating::Getting => text::getting(&r.version),
+                    Updating::Done => text::restart_for(&r.version),
+                    Updating::No | Updating::Failed => text::newer(&r.version),
+                };
                 clicked(
                     press::button("newer")
                         .ghost()
                         .small()
-                        .label(text::newer(&r.version))
+                        .label(label)
                         .text_color(theme::accent())
-                        .on_click(move |_, _, cx| cx.open_url(&r.url)),
+                        .on_click(cx.listener(move |this, _, _, cx| this.update_to(&r, cx))),
                 )
             }))
             .when(studio, |h| {
@@ -1414,6 +1421,58 @@ impl Shell {
                     .icon(IconName::FolderOpen)
                     .on_click(cx.listener(|this, _, _, cx| this.ask_file(cx))),
             )
+    }
+}
+
+/// Where an update is.
+#[derive(Clone, Copy, PartialEq)]
+enum Updating {
+    No,
+    Getting,
+    /// In place: it is there at the next start.
+    Done,
+    /// It opens the release's page instead.
+    Failed,
+}
+
+impl Shell {
+    /// The notice was pressed: the release is put in place of this one, or,
+    /// when it can't be, its page opens.
+    fn update_to(&mut self, release: &Release, cx: &mut Context<Self>) {
+        match self.updating {
+            Updating::Getting => {}
+            Updating::Done => {
+                if let Err(e) = update::restart() {
+                    return self.suite.complain(&format!("{e:#}"), cx);
+                }
+                // As when the window is closed.
+                self.suite.leave(cx);
+                cx.quit();
+            }
+            Updating::Failed => cx.open_url(&release.url),
+            Updating::No if release.archive.is_none() => cx.open_url(&release.url),
+            Updating::No => {
+                self.updating = Updating::Getting;
+                cx.notify();
+                let release = release.clone();
+                let work = cx.background_spawn(async move { update::put(&release) });
+                cx.spawn(async move |this, cx| {
+                    let done = work.await;
+                    this.update(cx, |this, cx| {
+                        this.updating = match done {
+                            Ok(()) => Updating::Done,
+                            Err(e) => {
+                                this.suite.complain(&format!("{e:#}"), cx);
+                                Updating::Failed
+                            }
+                        };
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
     }
 }
 

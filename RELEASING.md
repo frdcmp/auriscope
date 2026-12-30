@@ -63,7 +63,8 @@ files at its root). `auriscope-git` needs no change per release.
 
 The zip on the GitHub release is the Windows distribution. People who
 downloaded it get the in-app notice on their next launch, at most one check a
-day, pointing at the release page. A winget manifest, so `winget upgrade`
+day; pressing it downloads the zip, checks it and replaces the programs. The
+names of the archives are what it looks for: keep them as `release.sh` makes them. A winget manifest, so `winget upgrade`
 handles it too, is the planned next step — see the roadmap in the README.
 
 ## Checklist

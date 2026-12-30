@@ -51,12 +51,12 @@ curl -fsSL https://raw.githubusercontent.com/frdcmp/auriscope/main/install.sh | 
 irm https://raw.githubusercontent.com/frdcmp/auriscope/main/install.ps1 | iex
 ```
 
-Both scripts check the release SHA-256 and install for the current user only, into `~/.local` or `%LOCALAPPDATA%\Programs\Auriscope`, with a launcher entry, icons and file associations. **To update, run the same command again.** It does nothing if you already have the newest version.
+Both scripts check the release SHA-256 and install for the current user only, into `~/.local` or `%LOCALAPPDATA%\Programs\Auriscope`, with a launcher entry, icons and file associations. **To update, run the same command again**, or press the notice in the title bar when a new version is out. It does nothing if you already have the newest version.
 
 <details>
 <summary><b>Manual download, installer flags and file associations</b></summary>
 
-Every release carries `auriscope-<version>-x86_64-windows.zip` and `auriscope-<version>-x86_64-linux.tar.gz`, each with a `.sha256` beside it. Unpack anywhere and run it. There is nothing to install. Windows will warn that the publisher is unknown, because the binary is not code-signed: choose *More info → Run anyway*. The app checks once a day for a newer release, so a hand-installed copy is not a dead end.
+Every release carries `auriscope-<version>-x86_64-windows.zip` and `auriscope-<version>-x86_64-linux.tar.gz`, each with a `.sha256` beside it. Unpack anywhere and run it. There is nothing to install. Windows will warn that the publisher is unknown, because the binary is not code-signed: choose *More info → Run anyway*. The app checks once a day for a newer release and updates itself when its notice is pressed, so a hand-installed copy is not a dead end.
 
 | Flag | What it does |
 | :--- | :--- |
@@ -459,7 +459,7 @@ Everything a distribution needs is in the repo: the desktop entry and AppStream 
 <details>
 <summary><b>Update check, Arch and Windows specifics</b></summary>
 
-**Update check.** Builds with the `update-check` feature, on by default and present in the release archives, ask `api.github.com` for the latest release at startup, at most once a day, and show a small button in the title bar. Nothing is downloaded, and nothing about the machine is sent beyond an ordinary HTTPS request. Distribution packages leave it out (`--no-default-features`), since their package manager is the update channel.
+**Update check.** Builds with the `update-check` feature, on by default and present in the release archives, ask `api.github.com` for the latest release at startup, at most once a day, and show a small button in the title bar. Pressed, it downloads this system's archive from the release, checks its SHA-256, puts its `auriscope` and `auriscope-cli` in place of the ones beside the running program, and then offers to restart. `auriscope --update` does the same from a terminal. Builds of a checkout only open the release's page. Nothing about the machine is sent beyond ordinary HTTPS requests. Distribution packages leave it out (`--no-default-features`), since their package manager is the update channel.
 
 **Arch.** `packaging/arch/auriscope/PKGBUILD` builds the tagged release. `packaging/arch/auriscope-git/PKGBUILD` builds `main` and needs no release and no AUR account. To publish: `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, then push to `ssh://aur@aur.archlinux.org/auriscope.git`.
 
