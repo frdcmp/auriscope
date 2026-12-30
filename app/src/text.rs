@@ -551,10 +551,6 @@ pub const NEW_GROUP: &str = "New group";
 pub const NO_INPUT: &str = "Nothing yet. Choose this group as the output of a track.";
 pub const REMOVE_GROUP_IS: &str =
     "Its tracks stay, and go to the group's own output instead. Undo brings it back.";
-pub fn goes_to(group: &str) -> String {
-    format!("→ {group}")
-}
-
 /// What became of a script that was imported.
 pub fn lines_taken(of: &auriscope::project::Outcome) -> String {
     let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}"));

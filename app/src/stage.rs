@@ -1840,6 +1840,7 @@ impl Shell {
         let only = s.project().is_none_or(|p| p.only_track(i));
         let into = s.project().and_then(|p| p.tracks.get(p.output(i)?));
         let into = into.map(|g| (g.name.clone(), track::colour(Some(g))));
+        let outputs = s.project().and_then(|p| menus::Outputs::of(p, i));
         let has = s.references.iter().any(|r| r.1.lane == i);
         let monitored = s.monitored() == Some(t.name.as_str());
         let track = Some(t.name.clone());
@@ -1940,40 +1941,61 @@ impl Shell {
                     let (id, accent) = (("references", i), theme::accent());
                     switch(&suite, id, text::REF, shown, accent, command)
                 });
-                let goes = into.map(|(name, colour)| {
-                    div()
-                        .min_w_0()
-                        .text_size(px(11.5))
+                // Where it goes, from its effects to the end of the row above.
+                let goes = outputs.map(|outputs| {
+                    let (now, colour) = match &into {
+                        Some((name, colour)) => (name.clone(), *colour),
+                        None => (MASTER.to_owned(), theme::ink()),
+                    };
+                    let button = press::button(("track-output", i))
+                        .xsmall()
+                        .h(px(18.))
+                        .w_full()
                         .text_color(colour)
-                        .truncate()
-                        .child(text::goes_to(&name))
+                        .label(now)
+                        .dropdown_caret(true);
+                    let suite = suite.clone();
+                    let menu = press::menu(button, Side::Left, move |menu, _, _| {
+                        outputs.menu(&suite, menu)
+                    });
+                    div().flex_1().w_0().child(menu)
                 });
+                let number = div()
+                    .h(px(18.))
+                    .flex()
+                    .items_center()
+                    .font_family(theme::MONO)
+                    .text_size(px(11.))
+                    .text_color(theme::dim())
+                    .child(text::signed(t.volume_db));
+                let more = high >= LOW + 24.0;
+                let first = h_flex()
+                    .gap_1()
+                    .children(records)
+                    .child(mute)
+                    .child(solo)
+                    .children(beside);
+                let second = h_flex().gap_1().children(under).children(goes);
                 v.child(
                     h_flex()
-                        .gap_1()
-                        .children(records)
-                        .child(mute)
-                        .child(solo)
-                        .children(beside)
+                        .items_start()
+                        .child(
+                            v_flex()
+                                .flex_none()
+                                .gap_1p5()
+                                .child(first)
+                                .when(more, |v| v.child(second)),
+                        )
                         .child(div().flex_1())
                         .child(
-                            div()
-                                .font_family(theme::MONO)
-                                .text_size(px(11.))
-                                .text_color(theme::dim())
-                                .child(text::signed(t.volume_db)),
+                            v_flex()
+                                .flex_none()
+                                .items_end()
+                                .gap_1p5()
+                                .child(number)
+                                .when(more, |v| v.children(shows)),
                         ),
                 )
-                .when(high >= LOW + 24.0, |v| {
-                    v.child(
-                        h_flex()
-                            .gap_1()
-                            .children(under)
-                            .children(shows)
-                            .child(div().flex_1())
-                            .children(goes),
-                    )
-                })
             })
             .overflow_hidden()
             .child(self.edge(i, high, cx))
