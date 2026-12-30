@@ -141,6 +141,24 @@ pub enum Phase {
     Testing(Instant),
 }
 
+/// What the microphone heard, all its inputs one after the other.
+struct Inputs {
+    all: Vec<f32>,
+    channels: usize,
+}
+
+impl Inputs {
+    /// Of these inputs, from 1; of none: the one the voice is in.
+    fn of(&self, from: Option<Vec<usize>>) -> Vec<Vec<f32>> {
+        let channels = self.channels.max(1);
+        let of = |c: usize| self.all.iter().skip(c).step_by(channels).copied().collect();
+        match from {
+            Some(all) => all.into_iter().map(|n| of(n - 1)).collect(),
+            None => vec![voice_channel(&self.all, self.channels)],
+        }
+    }
+}
+
 /// Where a recording goes, and how long it may be.
 #[derive(Clone, Copy, Debug)]
 pub struct Room {
@@ -312,7 +330,11 @@ pub struct Studio {
     buffer: Vec<f32>,
     pub level: f32,
     pub live: Vec<(f32, f32)>,
+    /// The same, of each input by itself.
+    pub live_of: Vec<Vec<(f32, f32)>>,
     rest: Vec<f32>,
+    /// The other tracks that record with the one that has the room.
+    pub with: Vec<usize>,
 
     /// Each clip with its effects, by its name, and whether they are left out.
     made: HashMap<(String, bool), (Recipe, Ready)>,
@@ -531,6 +553,8 @@ impl Studio {
             buffer: Vec::new(),
             level: 0.0,
             live: Vec::new(),
+            live_of: Vec::new(),
+            with: Vec::new(),
             rest: Vec::new(),
             made: HashMap::new(),
             making: HashSet::new(),
@@ -1626,7 +1650,7 @@ impl Studio {
         // It heard the old one.
         self.monitor = None;
         self.rest.clear();
-        self.live.clear();
+        self.unseen();
         // The old one is closed first: some cards open only once.
         self.mic = Err(String::new());
         if cfg!(test) {
@@ -1738,7 +1762,13 @@ impl Studio {
         }
         let step = ((f64::from(rate) * BIN_SECS) as usize * channels).max(1);
         let whole = self.rest.len() - self.rest.len() % step;
-        self.live.extend(self.rest[..whole].chunks(step).map(edges));
+        self.live_of.resize(channels, Vec::new());
+        for heard in self.rest[..whole].chunks(step) {
+            self.live.push(edges(heard.iter()));
+            for (c, of) in self.live_of.iter_mut().enumerate() {
+                of.push(edges(heard.iter().skip(c).step_by(channels)));
+            }
+        }
         self.rest.drain(..whole);
         self.level = peak.max(self.level * 0.88);
         // While the others play: which moment of them the first sample was
@@ -1787,18 +1817,49 @@ impl Studio {
                 });
             }
         }
-        // At the playhead; over another clip of the track, after it.
+        // At the playhead, on the armed tracks; over a clip of one, after it.
+        let armed = self.armed();
         let mut at = self.head.max(0.0);
-        while let Some(c) = self.under(at, self.track) {
+        while let Some(c) = armed.iter().find_map(|l| self.under(at, *l)) {
             at = c.end() + GAP;
         }
         Some(Room {
             marker: None,
             of: None,
-            lane: self.track,
+            lane: *armed.first()?,
             at,
             long: 2.0,
         })
+    }
+
+    /// The tracks that are armed.
+    pub fn armed(&self) -> Vec<usize> {
+        let tracks = self.project().map_or(&[][..], |p| &p.tracks);
+        let armed = |(_, t): &(usize, &Track)| t.armed && !t.group;
+        let all = tracks.iter().enumerate().filter(armed);
+        all.map(|(i, _)| i).collect()
+    }
+
+    /// The tracks a recording there goes on: a marker's own, or the armed ones.
+    fn lanes(&self, room: &Room) -> Vec<usize> {
+        match room.marker {
+            Some(_) => vec![room.lane],
+            None => self.armed(),
+        }
+    }
+
+    fn arm(&mut self, on: bool, track: Option<&str>) -> Result<(), String> {
+        let lane = self.lane(track)?;
+        if self.project().is_some_and(|p| p.tracks[lane].group) {
+            return Err(text::NOT_GROUP.into());
+        }
+        self.on_track("arm", track, |t| t.armed = on)
+    }
+
+    /// Nothing of what is being said is shown.
+    fn unseen(&mut self) {
+        self.live.clear();
+        self.live_of.clear();
     }
 
     fn record(&mut self, again: bool) -> Result<(), String> {
@@ -1807,9 +1868,14 @@ impl Studio {
             Phase::Testing(_) => return Ok(()),
             Phase::Idle => {}
         }
-        let to = self.room_for(again).zip(self.project());
-        let to = to.and_then(|(r, p)| p.tracks.get(r.lane));
-        if let Some(t) = to.filter(|t| t.group) {
+        self.project().ok_or(text::NOTHING_OPEN)?;
+        let room = self.room_for(again).ok_or(text::ARM_FIRST)?;
+        let lanes = self.lanes(&room);
+        let tracks = |s: &Self| -> Vec<Track> {
+            let all = s.project().map_or(&[][..], |p| &p.tracks);
+            lanes.iter().filter_map(|l| all.get(*l).cloned()).collect()
+        };
+        if let Some(t) = tracks(self).iter().find(|t| t.group) {
             return Err(nothing_on_group(&t.name));
         }
         if self.mic.is_err() {
@@ -1820,18 +1886,17 @@ impl Studio {
             self.error = Some(e.clone());
             return Err(e);
         }
-        let to = self.room_for(again).zip(self.project());
-        let to = to.and_then(|(r, p)| p.tracks.get(r.lane));
         let has = self.mic.as_ref().map_or(0, |m| m.channels);
-        if let Some((t, all)) = to.and_then(|t| Some((t, t.inputs()?)))
-            && all.iter().any(|n| *n > has)
-        {
-            return Err(text::no_such_input(&t.name, &all, has));
+        for t in tracks(self) {
+            if let Some(all) = t.inputs().filter(|all| all.iter().any(|n| *n > has)) {
+                return Err(text::no_such_input(&t.name, &all, has));
+            }
         }
         self.stop();
         self.error = None;
         self.selection = None;
-        self.room = self.room_for(again);
+        self.room = Some(room);
+        self.with = lanes.into_iter().filter(|l| *l != room.lane).collect();
         self.begin();
         Ok(())
     }
@@ -1840,7 +1905,7 @@ impl Studio {
         let along = self.others_play();
         self.listen();
         self.buffer.clear();
-        self.live.clear();
+        self.unseen();
         self.rest.clear();
         let track = self.room.and_then(|r| self.project()?.tracks.get(r.lane));
         let session = self.session.as_ref();
@@ -1899,16 +1964,14 @@ impl Studio {
     }
 
     /// These inputs, or the one the voice is in.
-    fn heard(&mut self, from: Option<Vec<usize>>) -> Option<(Vec<Vec<f32>>, u32)> {
+    /// What the microphone heard, and its rate; nothing is left of it here.
+    fn heard(&mut self) -> Option<(Inputs, u32)> {
         let mic = self.mic.as_ref().ok()?;
-        let heard = std::mem::take(&mut self.buffer);
-        let channels = mic.channels;
-        let of = |c: usize| heard.iter().skip(c).step_by(channels).copied().collect();
-        let sound = match from {
-            Some(all) => all.into_iter().map(|n| of(n - 1)).collect(),
-            None => vec![voice_channel(&heard, channels)],
+        let heard = Inputs {
+            all: std::mem::take(&mut self.buffer),
+            channels: mic.channels,
         };
-        Some((sound, mic.sample_rate))
+        Some((heard, mic.sample_rate))
     }
 
     fn finish(&mut self) {
@@ -1927,55 +1990,68 @@ impl Studio {
             all.sort_by(f64::total_cmp);
             all.get(all.len() / 2).copied()
         });
-        let track = self.room.and_then(|r| self.project()?.tracks.get(r.lane));
-        let from = track.and_then(|t| t.inputs().or_else(|| self.usual_inputs(t.stereo)));
-        if let Some((samples, rate)) = self.heard(from)
-            && let Err(e) = self.take_in(samples, rate, first)
-        {
+        let with = std::mem::take(&mut self.with);
+        let (Some(room), Some((heard, rate))) = (self.room.take(), self.heard()) else {
+            return;
+        };
+        let lanes = std::iter::once(room.lane).chain(with);
+        let takes = lanes.filter_map(|lane| {
+            let t = self.project()?.tracks.get(lane)?;
+            let from = t.inputs().or_else(|| self.usual_inputs(t.stereo));
+            Some((lane, heard.of(from)))
+        });
+        let takes = takes.collect();
+        if let Err(e) = self.takes_in(room, takes, rate, first) {
             self.error = Some(e);
         }
     }
 
-    /// A new take on the track, all of it. `first`: where its first sample
-    /// goes, when it was said to other tracks.
-    fn take_in(
+    /// New takes, all of them, one on each of the tracks: the first on the
+    /// room's. `first`: where their first sample goes, when it was said to
+    /// other tracks.
+    fn takes_in(
         &mut self,
-        samples: Vec<Vec<f32>>,
+        room: Room,
+        takes: Vec<(usize, Vec<Vec<f32>>)>,
         hz: u32,
         first: Option<f64>,
     ) -> Result<(), String> {
-        self.live.clear();
-        let Some(room) = self.room.take().or_else(|| self.room_for(false)) else {
-            return Ok(());
-        };
-        let (of, file) = self.change("", |s| {
-            let track = s.project.tracks[room.lane].name.clone();
-            let of = match room.of {
-                Some(of) => of,
-                None => s.record(&track, room.at),
-            };
-            s.add_take(of, &samples, hz)?;
-            let c = &mut s.project.clips[of];
-            let take = c.chosen_mut().context(text::NO_RECORDING)?;
-            let file = take.file.clone();
-            if let Some(first) = first {
-                // What was heard before it was to begin is cut away.
-                let early = (room.at - first).max(0.0);
-                if early > 0.0 && early < take.secs {
-                    take.pieces = Edit::span(early, take.secs, 0.0).pieces;
+        self.unseen();
+        let made = self.change("", |s| {
+            let mut made = Vec::new();
+            for (n, (lane, samples)) in takes.iter().enumerate() {
+                let track = s.project.tracks[*lane].name.clone();
+                let of = match room.of.filter(|_| n == 0) {
+                    Some(of) => of,
+                    None => s.record(&track, room.at),
+                };
+                s.add_take(of, samples, hz)?;
+                let c = &mut s.project.clips[of];
+                let take = c.chosen_mut().context(text::NO_RECORDING)?;
+                let file = take.file.clone();
+                if let Some(first) = first {
+                    // What was heard before it was to begin is cut away.
+                    let early = (room.at - first).max(0.0);
+                    if early > 0.0 && early < take.secs {
+                        take.pieces = Edit::span(early, take.secs, 0.0).pieces;
+                    }
+                    c.start = first + early;
                 }
-                c.start = first + early;
+                let (name, p) = (c.name.clone(), &mut s.project);
+                let there = p.span(of).unwrap_or_default();
+                match room.marker.filter(|_| n == 0) {
+                    Some(m) => p.fit_marker(m, of),
+                    None => drop(p.add_marker(&name, &track, there)?),
+                }
+                made.push((of, file));
             }
-            let (name, p) = (c.name.clone(), &mut s.project);
-            let there = p.span(of).unwrap_or_default();
-            match room.marker {
-                Some(m) => p.fit_marker(m, of),
-                None => drop(p.add_marker(&name, &track, there)?),
-            }
-            Ok((of, file))
+            Ok(made)
         })?;
-        let sound = Sound::new(sound(samples, hz));
-        self.sounds.insert(file, sound);
+        let first = made.first().map(|m| m.0);
+        for ((_, file), (_, samples)) in made.into_iter().zip(takes) {
+            self.sounds.insert(file, Sound::new(sound(samples, hz)));
+        }
+        let Some(of) = first else { return Ok(()) };
         self.choose(of, 0);
         if let Some((a, b)) = self.clip().map(|c| (c.start(), c.end())) {
             self.head = if self.prefs.stop_returns { a } else { b };
@@ -2453,10 +2529,12 @@ impl Studio {
             }
             Phase::Testing(since) if since.elapsed() > TEST => {
                 self.phase = Phase::Idle;
-                self.live.clear();
+                self.unseen();
                 self.rest.clear();
+                let from = self.usual_inputs(false);
                 if let Some((samples, rate)) = self
-                    .heard(self.usual_inputs(false))
+                    .heard()
+                    .map(|(h, rate)| (h.of(from), rate))
                     .filter(|h| !h.0[0].is_empty())
                 {
                     let made = Engine::new(sound(samples, rate), self.prefs.speakers.as_deref());
@@ -2935,6 +3013,7 @@ impl Studio {
                 self.on_track("effects", track.as_deref(), |t| t.effects_on = on)?;
             }
             self::Command::Monitor { on, track } => self.monitor(on, track.as_deref())?,
+            Arm { on, track } => self.arm(on, track.as_deref())?,
             TrackHeight { to, track, all } => {
                 let which = self.whose(track.as_deref().filter(|_| !all))?;
                 let master = self.project().map_or(0, |p| p.tracks.len());
@@ -3391,9 +3470,8 @@ fn rate(s: &Session) -> f64 {
     f64::from(s.project.sample_rate)
 }
 
-fn edges(c: &[f32]) -> (f32, f32) {
-    c.iter()
-        .fold((0.0f32, 0.0f32), |(a, b), s| (a.min(*s), b.max(*s)))
+fn edges<'a>(c: impl Iterator<Item = &'a f32>) -> (f32, f32) {
+    c.fold((0.0f32, 0.0f32), |(a, b), s| (a.min(*s), b.max(*s)))
 }
 
 /// When the project was saved.
@@ -3424,6 +3502,19 @@ mod tests {
     }
 
     const HZ: u32 = 48_000;
+
+    impl Studio {
+        /// One take, where a recording asked for now goes.
+        fn take_in(
+            &mut self,
+            samples: Vec<Vec<f32>>,
+            hz: u32,
+            first: Option<f64>,
+        ) -> Result<(), String> {
+            let room = self.room.take().or_else(|| self.room_for(false)).unwrap();
+            self.takes_in(room, vec![(room.lane, samples)], hz, first)
+        }
+    }
 
     fn voice(secs: f64) -> Vec<f32> {
         (0..(secs * f64::from(HZ)) as usize)
@@ -3518,8 +3609,11 @@ mod tests {
         // Over a clip, a recording goes after it; to others, where it was said.
         s.head = 0.5;
         assert!(s.room_for(false).unwrap().at > s.clips[1].end());
-        let two = s.change("", |s| s.project.add_track("Two")).unwrap();
-        s.track = two;
+        s.change("", |s| s.project.add_track("Two")).unwrap();
+        // On the armed one, whichever is chosen.
+        s.arm(false, Some("Track 1")).unwrap();
+        s.arm(true, Some("Two")).unwrap();
+        assert_eq!((s.track, s.armed()), (0, vec![1]));
         s.take_in(vec![voice(3.0)], HZ, Some(2.0)).unwrap();
         let c = s.clip().unwrap();
         assert!((c.start() - 2.0).abs() < 1e-6 && c.lane == 1);
@@ -3536,6 +3630,53 @@ mod tests {
         // The one chosen goes, and nothing else.
         s.cut(true).unwrap();
         assert_eq!(s.clips.len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn what_is_said_goes_on_the_armed_tracks() {
+        let (dir, mut s) = studio("armed", "");
+        s.change("", |s| s.project.add_track("Two")).unwrap();
+        s.change("", |s| s.project.add_group("Both")).unwrap();
+        // The one a project begins with is armed; a group never is.
+        assert_eq!(s.armed(), [0]);
+        assert_eq!(s.arm(true, Some("Both")).unwrap_err(), text::NOT_GROUP);
+        s.arm(false, None).unwrap();
+        assert!(s.room_for(false).is_none(), "none is armed: nowhere");
+        assert_eq!(s.record(false).unwrap_err(), text::ARM_FIRST);
+
+        // Two of them, each from its own input: two clips at one time.
+        s.arm(true, None).unwrap();
+        s.arm(true, Some("Two")).unwrap();
+        s.change("", |s| {
+            (s.project.tracks[0].input, s.project.tracks[1].input) = (Some(1), Some(2));
+            Ok(())
+        })
+        .unwrap();
+        s.head = 3.0;
+        let room = s.room_for(false).unwrap();
+        let said = Inputs {
+            all: voice(2.0).into_iter().flat_map(|v| [v, -v * 0.5]).collect(),
+            channels: 2,
+        };
+        let takes = s.lanes(&room).into_iter().map(|lane| {
+            let from = s.project().unwrap().tracks[lane].inputs();
+            (lane, said.of(from))
+        });
+        let (takes, before) = (takes.collect(), s.past.len());
+        s.takes_in(room, takes, HZ, None).unwrap();
+        let on: Vec<_> = s.clips.iter().map(|c| (c.lane, c.start())).collect();
+        assert_eq!(on, [(0, 3.0), (1, 3.0)]);
+        let loud = |p: f32, v: &f32| p.max(v.abs());
+        let peak = |c: &Clip| c.sound.audio.channels.iter().flatten().fold(0.0f32, loud);
+        assert!((peak(&s.clips[0]) - 0.5).abs() < 0.01 && (peak(&s.clips[1]) - 0.25).abs() < 0.01);
+        // Over a clip of either, the next goes after both.
+        s.head = 3.5;
+        assert!(s.room_for(false).unwrap().at > s.clips[1].end());
+        // One recording is one change.
+        assert_eq!(s.past.len(), before + 1);
+        s.step(true).unwrap();
+        assert!(s.clips.is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 

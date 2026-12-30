@@ -232,7 +232,7 @@ Which ones is its **Input**, at the left when the track is chosen (`ctl input 2`
 mono track, *Inputs 1 + 2* of a stereo one. *Default* is what the settings say under **Audio**: at
 first *Automatic*, the louder of the inputs, and of a stereo track 1 and 2.
 
-**MON**, on the track (`ctl monitor on`), is its monitor: what comes in at its input is heard
+The loudspeaker on the track (`ctl monitor on`) is its monitor: what comes in at its input is heard
 at once, through the track's effects, its fader, the groups it goes to and the master. A guitar
 is played through its Amp Simulator, a voice heard with its effects. What is recorded is still
 the sound as it came in. One track at a time; not switched while it records. While it is on,
@@ -285,7 +285,9 @@ The gear has its settings (`ctl script_option`): **Play the reference first**, *
 recording** on silence or on key, and **Then**, on to the next line or wait.
 
 **R** records, and **R** again stops: where the chosen marker is, on its track; with none, at the
-playhead on the chosen track, and it gets a marker of its own. What comes is put on the
+playhead on the tracks that are **armed**, and each gets a marker of its own. The red dot on a track
+arms it (`ctl arm on`), and the track a project begins with is armed. Several at once are each
+recorded from their own input, at the same time; with none, nothing is recorded. What comes is put on the
 track as it is, in a file with the name of the track and a number that was never used:
 `data/raw/Guard_0032.wav`. The marker takes its length, and with **Ripple** what comes after makes room.
 Recorded again, the takes stay one beside the other, to choose from. Without a script the

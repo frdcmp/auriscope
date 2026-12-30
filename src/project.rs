@@ -198,6 +198,9 @@ pub struct Track {
     pub mute: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub solo: bool,
+    /// What is recorded goes on it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub armed: bool,
     /// Off: none of its effects does anything.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub effects_on: bool,
@@ -245,6 +248,7 @@ impl Track {
             pan: 0.0,
             mute: false,
             solo: false,
+            armed: false,
             effects_on: true,
             height: None,
             references_folded: false,
@@ -1658,7 +1662,9 @@ impl Session {
             seen: mark(&text),
         };
         if new.project.tracks.is_empty() {
-            new.project.add_track(FIRST_TRACK)?;
+            // The one there is records.
+            let first = new.project.add_track(FIRST_TRACK)?;
+            new.project.tracks[first].armed = true;
         }
         let folder = new.folder().to_path_buf();
         let takes = new.project.clips.iter_mut().flat_map(|c| &mut c.takes);

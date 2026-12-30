@@ -455,6 +455,18 @@ fn switch(
     colour: gpui_kit::Hsla,
     command: Command,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
+    drawn(suite, id, label, on, colour, command)
+}
+
+/// The same, with a drawing for its name.
+fn drawn(
+    suite: &Suite,
+    id: (&'static str, usize),
+    label: impl IntoElement,
+    on: bool,
+    colour: gpui_kit::Hsla,
+    command: Command,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     let suite = suite.clone();
     div()
         .id(id)
@@ -1891,15 +1903,35 @@ impl Shell {
                         .child(
                             h_flex()
                                 .gap_1()
+                                .when(!t.group, |h| {
+                                    // The red dot of a recorder.
+                                    let (on, red) = (t.armed, theme::red());
+                                    let command = Command::Arm {
+                                        on: !on,
+                                        track: track.clone(),
+                                    };
+                                    let dot = match on {
+                                        true => theme::on_accent(),
+                                        false => red,
+                                    };
+                                    let dot = div().size(px(9.)).rounded_full().bg(dot);
+                                    h.child(drawn(&suite, ("arm", i), dot, on, red, command))
+                                })
                                 .children(self.switches(i, t))
                                 .when(!t.group, |h| {
-                                    let on = monitored;
+                                    let (on, accent) = (monitored, theme::accent());
                                     let command = Command::Monitor {
                                         on: !on,
                                         track: track.clone(),
                                     };
-                                    let (id, red) = (("monitor", i), theme::red());
-                                    h.child(switch(&suite, id, text::MONITOR, on, red, command))
+                                    let ink = match on {
+                                        true => theme::on_accent(),
+                                        false => theme::ink(),
+                                    };
+                                    let speaker =
+                                        Icon::new(IconName::Volume2).size(px(13.)).text_color(ink);
+                                    let id = ("monitor", i);
+                                    h.child(drawn(&suite, id, speaker, on, accent, command))
                                 })
                                 .when(has, |h| {
                                     let shown = !t.references_folded;
@@ -2246,7 +2278,10 @@ impl Shell {
         let busy = !s.idle();
         let id = match s.room.and_then(|r| r.marker) {
             Some(_) => s.marker().map(|m| m.id().to_owned()),
-            None => s.track_now().map(|t| t.name.clone()),
+            None => s.project().map(|p| {
+                let names = s.armed().into_iter().map(|i| p.tracks[i].name.as_str());
+                names.collect::<Vec<_>>().join(", ")
+            }),
         };
         let id = id.unwrap_or_default();
         let (note, colour) = match (&s.phase, &s.error, &s.said) {

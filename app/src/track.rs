@@ -526,7 +526,7 @@ struct Scene {
     track: usize,
     flags: Vec<Flag>,
     marks: Vec<Mark>,
-    live: Option<Live>,
+    live: Vec<Live>,
     landing: Vec<Landed>,
     selection: Option<(f32, f32)>,
     head: f32,
@@ -701,30 +701,52 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     let there = s.clips.iter().filter(|c| Some(c.of) != redone);
     let (top, under): (Vec<_>, Vec<_>) = there.partition(|c| Some(c.of) == s.cur);
     let marks = under.into_iter().chain(top).filter_map(mark).collect();
-    let live = s.room.map(|r| {
-        let (name, long) = match &s.phase {
-            Phase::Recording { name, .. } => (name.clone(), s.live_secs()),
-            _ => (String::new(), r.long),
+    // What is being said, on each track it goes on.
+    let on = s.room.iter().map(|r| r.lane);
+    let on = on.chain(s.with.iter().copied().filter(|_| recording));
+    let live = s.room.map_or(Vec::new(), |r| {
+        let long = match recording {
+            true => s.live_secs(),
+            false => r.long,
         };
         let (from, to) = (place(r.at), place(r.at + long));
         let columns = (to.min(x + w) - from).max(0.0) as usize;
         let per = view.len() / RATE / f64::from(w.max(1.0)) / BIN_SECS;
-        let bins = (0..columns).map(|i| {
-            let a = (i as f64 * per) as usize;
-            let b = ((i + 1) as f64 * per).ceil() as usize;
-            let of = s.live.get(a..b.clamp(a + 1, s.live.len().max(a + 1)));
-            of.unwrap_or_default()
-                .iter()
-                .fold((0.0f32, 0.0f32), |(l, h), v| (l.min(v.0), h.max(v.1)))
-        });
-        Live {
-            lane: r.lane,
-            from,
-            to,
-            bins: bins.collect(),
-            recording,
-            name,
-        }
+        let one = |lane: usize| {
+            let t = s.project()?.tracks.get(lane)?;
+            // Of its own inputs; of all of them when the voice is looked for.
+            let from_all = t.inputs().or_else(|| s.usual_inputs(t.stereo));
+            let heard: Vec<&Vec<(f32, f32)>> = match &from_all {
+                Some(all) => all.iter().filter_map(|n| s.live_of.get(n - 1)).collect(),
+                None => vec![&s.live],
+            };
+            let bins = (0..columns).map(|i| {
+                let a = (i as f64 * per) as usize;
+                let b = ((i + 1) as f64 * per).ceil() as usize;
+                let of = |all: &&Vec<(f32, f32)>| {
+                    let of = all.get(a..b.clamp(a + 1, all.len().max(a + 1)));
+                    of.unwrap_or_default().to_vec()
+                };
+                heard
+                    .iter()
+                    .flat_map(of)
+                    .fold((0.0f32, 0.0f32), |(l, h), v| (l.min(v.0), h.max(v.1)))
+            });
+            let name = match (&s.phase, lane == r.lane) {
+                (Phase::Recording { name, .. }, true) => name.clone(),
+                (Phase::Recording { .. }, false) => t.name.clone(),
+                _ => String::new(),
+            };
+            Some(Live {
+                lane,
+                from,
+                to,
+                bins: bins.collect(),
+                recording,
+                name,
+            })
+        };
+        on.filter_map(one).collect()
     });
     let landing = s.landing.as_ref().map_or(Vec::new(), |l| {
         let mut at = l.at;
@@ -904,7 +926,7 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
                         let before = rect(x, y + above, start, h - above);
                         window.paint_quad(fill(before, theme::back().opacity(0.8)));
                     }
-                    if let Some(l) = scene.live.as_ref().filter(|l| on(l.lane)) {
+                    for l in scene.live.iter().filter(|l| on(l.lane)) {
                         live(l, (x, w), inner(l.lane), window, cx);
                     }
                 };
