@@ -77,6 +77,14 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.6.1" date="2026-12-30">
+      <description>
+        <p>The Amp Simulator and the Cabinet Simulator: Neural Amp Modeler models of amps and pedals, and cabinets, with a photograph of the real thing. They come with Auriscope, are chosen from a list, and have knobs that are turned like an amp's.</p>
+        <p>Tracks are armed with their red dot, and what is recorded goes on the armed ones, several at once, each from its own input.</p>
+        <p>The loudspeaker on a track lets what comes in at its input be heard at once, through its effects.</p>
+        <p>A track's output is chosen on the track. A saved FX chain takes its files with it.</p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-28">
       <description>
         <p>Audio tracks, mono or stereo, each with its own input, markers and references. Group tracks, and a Master with its own channel and meter. Tracks and clips are moved by dragging, and the right button has a menu everywhere.</p>
