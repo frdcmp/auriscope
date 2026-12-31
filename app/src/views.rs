@@ -9,6 +9,7 @@ use auriscope::analysis::pyramid::Bin;
 use auriscope::analysis::{amp_to_db, db_to_amp};
 use auriscope::effects::{Band, eq_response_db};
 use auriscope::project::VOLUME;
+use auriscope::tempo::Tempo;
 use gpui_kit::{
     App, Bounds, Context, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, RenderImage,
     SharedString, Styled, TextAlign, TextRun, Window, canvas, fill, font, point, px, size,
@@ -172,6 +173,71 @@ pub fn times(
             window.paint_quad(fill(rect(at, y, 1.0, h), theme::grid(strong)));
         }
         i += 1;
+    }
+}
+
+/// The same, by the bars and beats of a project: as many of its lines as there is
+/// room for.
+pub fn beats(
+    view: View,
+    rate: f64,
+    tempo: &Tempo,
+    b: Bounds<Pixels>,
+    ruler: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    const APART: f64 = 8.0;
+    const LABELS: f64 = 44.0;
+    let (x, y, w, h) = flat(b);
+    let w = w - GUTTER;
+    let wide = |secs: f64| secs * rate / view.len() * f64::from(w.max(1.0));
+    let (bar, beat, step) = (tempo.bar(), tempo.beat(), tempo.step());
+    // Bars with a line, and with a number: each, each second, each fourth...
+    let each = |apart: f64| {
+        let mut n = 1i64;
+        while wide(bar) * (n as f64) < apart {
+            n *= 2;
+        }
+        n
+    };
+    let (lined, numbered) = (each(APART), each(LABELS));
+    let inside = [step, beat].into_iter().find(|s| wide(*s) >= APART);
+    let named = wide(beat) >= LABELS;
+    let mut n = (view.start / rate / bar).floor() as i64;
+    n -= n.rem_euclid(lined);
+    while n as f64 * bar * rate <= view.end {
+        let mut line = |secs: f64, name: Option<String>, first: bool, window: &mut Window| {
+            let at = frame_x(view, x, w, (n as f64 * bar + secs) * rate);
+            if !(x..=x + w).contains(&at) {
+                return;
+            }
+            if !ruler {
+                window.paint_quad(fill(rect(at, y, 1.0, h), theme::grid(first)));
+                return;
+            }
+            let tall = if first { 8.0 } else { 4.0 };
+            window.paint_quad(fill(rect(at, y + h - tall, 1.0, tall), theme::dim()));
+            if let Some(name) = name.filter(|_| at < x + w - 30.0) {
+                let ink = if first { theme::soft() } else { theme::dim() };
+                label(name, (at + 5.0, y + h / 2.0 - 1.0), ink, window, cx);
+            }
+        };
+        // Before the start there are none.
+        let number = (n >= 0 && n % numbered == 0).then(|| (n + 1).to_string());
+        line(0.0, number, true, window);
+        if let Some(step) = inside.filter(|_| lined == 1) {
+            let last = (bar / step - 1e-6).ceil() as i64;
+            for i in 1..last {
+                let secs = i as f64 * step;
+                let nth = secs / beat;
+                let on = (nth - nth.round()).abs() < 1e-6;
+                let name =
+                    (named && on && n >= 0).then(|| format!("{}.{}", n + 1, nth.round() + 1.0));
+                line(secs, name, false, window);
+            }
+        }
+        n += lined;
     }
 }
 

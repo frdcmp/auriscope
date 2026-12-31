@@ -356,8 +356,8 @@ impl Engine {
     }
 
     pub fn seek(&self, frame: u64) {
-        let frame = frame.min(self.shared.total());
-        // Make the UI follow immediately; the feeder republishes on arrival.
+        // Make the UI follow immediately; the feeder republishes on arrival,
+        // and knows how long a mix is that has just changed.
         self.shared.playhead.store(frame, Ordering::Release);
         self.cmd_tx.send(Cmd::Seek(frame)).ok();
     }
@@ -736,15 +736,29 @@ impl Feeder {
     }
 
     /// Read `n` frames starting at `self.pos` into `in_bufs`, honouring the
-    /// mute mask. The caller advances `pos`.
-    fn read_input(&mut self, n: usize) {
-        self.source.read(self.pos, &mut self.in_bufs, n);
+    /// mute mask; at the end of a loop it goes on from its start. Answers where
+    /// the next one is.
+    fn read_input(&mut self, n: usize, around: Option<(u64, u64)>) -> u64 {
+        let left = around.map_or(n, |(_, end)| (end - self.pos).min(n as u64) as usize);
+        self.source.read(self.pos, &mut self.in_bufs, left);
+        let mut pos = self.pos + left as u64;
+        let mut done = left;
+        while let Some((start, end)) = around.filter(|_| done < n) {
+            let more = (n - done).min((end - start) as usize);
+            let mut rest = vec![vec![0.0; more]; self.nch];
+            self.source.read(start, &mut rest, more);
+            for (buf, rest) in self.in_bufs.iter_mut().zip(&rest) {
+                buf[done..done + more].copy_from_slice(rest);
+            }
+            (pos, done) = (start + more as u64, done + more);
+        }
         let mute = self.shared.mute_mask.load(Ordering::Relaxed);
         for (ch, buf) in self.in_bufs.iter_mut().enumerate() {
             if mute & (1 << ch.min(31)) != 0 {
                 buf[..n].fill(0.0);
             }
         }
+        pos
     }
 
     fn produce_chunk(&mut self) {
@@ -759,28 +773,24 @@ impl Feeder {
         {
             self.pos = ls;
         }
-        if self.pos >= self.total {
-            match loop_region {
-                Some((ls, _)) => self.pos = ls,
-                None => {
-                    self.shared.ended.store(true, Ordering::Release);
-                    return;
-                }
-            }
+        // A loop is as long as it was asked for, with silence after the sound.
+        if self.pos >= self.total && loop_region.is_none() {
+            self.shared.ended.store(true, Ordering::Release);
+            return;
         }
-        let boundary = loop_region.map_or(self.total, |(_, le)| le.min(self.total));
+        let boundary = loop_region.map_or(self.total, |(_, le)| le);
         let generation = self.shared.generation.load(Ordering::Acquire);
         let src_pos = self.pos.saturating_sub(self.delay);
 
-        let (frames, advance) = match &mut self.resampler {
+        let was = self.pos;
+        let (frames, next) = match &mut self.resampler {
             None => {
                 let n = ((boundary - self.pos) as usize).min(CHUNK_FRAMES);
-                self.read_input(n);
-                (n, n as u64)
+                (n, self.read_input(n, None))
             }
             Some(_) => {
                 let need = self.resampler.as_ref().unwrap().input_frames_next();
-                self.read_input(need);
+                let next = self.read_input(need, loop_region);
                 let r = self.resampler.as_mut().unwrap();
                 let input = SequentialSliceOfVecs::new(&self.in_bufs, self.nch, need)
                     .expect("input adapter");
@@ -788,10 +798,10 @@ impl Feeder {
                     SequentialSliceOfVecs::new_mut(&mut self.out_bufs, self.nch, CHUNK_FRAMES)
                         .expect("output adapter");
                 match r.process_into_buffer(&input, &mut output, None) {
-                    Ok((used, written)) => (written, used as u64),
+                    Ok((_, written)) => (written, next),
                     Err(e) => {
                         log::error!("resampler: {e}");
-                        (0, need as u64)
+                        (0, next)
                     }
                 }
             }
@@ -815,11 +825,11 @@ impl Feeder {
             self.shared.mono_source(),
             &mut chunk.data,
         );
-        self.pos += advance;
+        self.pos = next;
         // Slot availability was checked by the caller; a failure here only
         // means the callback raced us, and the chunk is simply retried.
         if let Err(rtrb::PushError::Full(_)) = self.prod.push(chunk) {
-            self.pos -= advance;
+            self.pos = was;
         }
     }
 }
@@ -959,6 +969,55 @@ mod tests {
         assert!((hz - 440.0).abs() < 5.0, "resampled tone measured {hz} Hz");
         let peak = mid.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!((peak - 1.0).abs() < 0.05, "peak {peak}");
+    }
+
+    /// A click at the start of each second, and it is a second long.
+    struct Clicks;
+
+    impl Source for Clicks {
+        fn rate(&self) -> u32 {
+            44_100
+        }
+
+        fn channels(&self) -> usize {
+            1
+        }
+
+        fn frames(&self) -> u64 {
+            44_100
+        }
+
+        fn read(&mut self, at: u64, out: &mut [Vec<f32>], n: usize) {
+            for (i, s) in out[0][..n].iter_mut().enumerate() {
+                *s = if at + i as u64 == 4410 { 1.0 } else { 0.0 };
+            }
+        }
+    }
+
+    #[test]
+    fn a_loop_keeps_time_at_any_rate_and_past_the_end_of_the_sound() {
+        for rate in [44_100, 48_000] {
+            // A second and a half: longer than what there is to hear.
+            let shared = Arc::new(Shared::new(44_100));
+            shared.set_loop(Some((0, 66_150)));
+            let (prod, mut cons) = RingBuffer::<Chunk>::new(4);
+            let mut feeder = Feeder::new(Box::new(Clicks), prod, shared.clone(), rate, 1).unwrap();
+            let mut out = Vec::new();
+            while out.len() < rate as usize * 10 {
+                feeder.produce_chunk();
+                while let Ok(c) = cons.pop() {
+                    out.extend_from_slice(&c.data[..c.frames as usize]);
+                }
+            }
+            let long = rate as usize * 3 / 2;
+            let tops = out.chunks_exact(long).map(|c| {
+                let all = 0..c.len();
+                all.max_by(|a, b| c[*a].total_cmp(&c[*b])).unwrap()
+            });
+            let tops: Vec<_> = tops.collect();
+            assert!(tops.iter().all(|t| t.abs_diff(tops[0]) <= 1), "{tops:?}");
+            assert!(!shared.ended.load(Ordering::Relaxed));
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use auriscope::analysis::pyramid::Bin;
 use auriscope::project::{GAP, MASTER, Project, Rack};
+use auriscope::tempo::Tempo;
 use gpui_kit::{
     App, Bounds, ContentMask, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled,
     Window, canvas, fill, point, px,
@@ -11,7 +12,7 @@ use gpui_kit::{
 use crate::control::rgb;
 use crate::model::View;
 use crate::studio::{BIN_SECS, Clip, Grip, Phase, RATE, Studio};
-use crate::views::{GUTTER, Lane, SMALL, flat, frame_x, label, rect, times, x_frame};
+use crate::views::{GUTTER, Lane, SMALL, beats, flat, frame_x, label, rect, times, x_frame};
 
 use crate::{keys, text, theme};
 
@@ -519,6 +520,8 @@ struct Landed {
 
 struct Scene {
     view: View,
+    /// When it goes by them.
+    bars: Option<Tempo>,
     lanes: Lanes,
     parts: Vec<Parts>,
     scroll: f32,
@@ -706,12 +709,14 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     let on = on.chain(s.with.iter().copied().filter(|_| recording));
     let live = s.room.map_or(Vec::new(), |r| {
         let long = match recording {
-            true => s.live_secs(),
+            true => s.live_secs().max(0.0),
             false => r.long,
         };
         let (from, to) = (place(r.at), place(r.at + long));
         let columns = (to.min(x + w) - from).max(0.0) as usize;
         let per = view.len() / RATE / f64::from(w.max(1.0)) / BIN_SECS;
+        // What was heard while it counted in is not kept.
+        let counted = s.lead / BIN_SECS;
         let one = |lane: usize| {
             let t = s.project()?.tracks.get(lane)?;
             // Of its own inputs; of all of them when the voice is looked for.
@@ -721,8 +726,8 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
                 None => vec![&s.live],
             };
             let bins = (0..columns).map(|i| {
-                let a = (i as f64 * per) as usize;
-                let b = ((i + 1) as f64 * per).ceil() as usize;
+                let a = (counted + i as f64 * per) as usize;
+                let b = (counted + (i + 1) as f64 * per).ceil() as usize;
                 let of = |all: &&Vec<(f32, f32)>| {
                     let of = all.get(a..b.clamp(a + 1, all.len().max(a + 1)));
                     of.unwrap_or_default().to_vec()
@@ -804,6 +809,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     Some(Scene {
         flags,
         view,
+        bars: s.bars().copied(),
         lanes,
         parts,
         scroll: s.scroll,
@@ -817,6 +823,16 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
         selection: s.selection.map(|(a, b)| (place(a), place(b))),
         head: place(s.head),
     })
+}
+
+impl Scene {
+    /// The lines of time, or of bars and beats.
+    fn times(&self, b: Bounds<Pixels>, ruler: bool, window: &mut Window, cx: &mut App) {
+        match &self.bars {
+            Some(tempo) => beats(self.view, RATE, tempo, b, ruler, window, cx),
+            None => times(self.view, RATE, b, ruler, window, cx),
+        }
+    }
 }
 
 /// The file it becomes, without the folder when that is its track's name.
@@ -860,7 +876,7 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
             let w = w - GUTTER;
             window.paint_quad(fill(rect(x, y, w + GUTTER, RULER), theme::panel()));
             let of = |y: f32, h: f32| rect(x, y, w + GUTTER, h);
-            times(scene.view, RATE, of(y, RULER), true, window, cx);
+            scene.times(of(y, RULER), true, window, cx);
             let above = RULER;
             let area = of(y + above, (h - above).max(0.0));
             window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
@@ -930,7 +946,7 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
                         live(l, (x, w), inner(l.lane), window, cx);
                     }
                 };
-                times(scene.view, RATE, area, false, window, cx);
+                scene.times(area, false, window, cx);
                 if let Some((from, tall)) = scene.lanes.free {
                     let free = of(y + above + from - scene.scroll, tall);
                     window.paint_quad(fill(free, theme::shade(0.4)));
@@ -940,7 +956,7 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
                     let bounds = of(top(lane), high(lane));
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
                         window.paint_quad(fill(bounds, theme::card()));
-                        times(scene.view, RATE, bounds, false, window, cx);
+                        scene.times(bounds, false, window, cx);
                         paint(true, window, cx);
                     });
                 }

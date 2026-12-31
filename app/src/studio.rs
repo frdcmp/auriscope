@@ -27,6 +27,7 @@ use auriscope::project::{
     Session, Snapshot, Start, Track, VOLUME, nothing_on_group, pair,
 };
 use auriscope::take::{Measure, voice_channel};
+use auriscope::tempo::Tempo;
 use auriscope::{effects, sheet};
 use gpui_kit::{AppContext as _, Bounds, Context, Pixels};
 
@@ -42,6 +43,8 @@ use crate::{rack, text};
 pub const RATE: f64 = 48_000.0;
 /// One bar of the picture of what is being recorded.
 pub const BIN_SECS: f64 = 0.004;
+/// Bars after the last sound, to put others in.
+const ROOM: f64 = 8.0;
 /// Somebody forgot the key.
 const LONGEST: Duration = Duration::from_secs(3600);
 const TEST: Duration = Duration::from_secs(3);
@@ -210,6 +213,15 @@ pub struct Floating {
     shown: bool,
 }
 
+/// What Paste puts on a track.
+#[derive(Clone)]
+struct Copied {
+    clip: auriscope::project::Clip,
+    /// Of a selection between the lines of the grid: how far into it the clip
+    /// begins, and how long it is.
+    between: Option<(f64, f64)>,
+}
+
 /// A track that is held by its name.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Carrying {
@@ -297,6 +309,10 @@ pub struct Studio {
     pub tool: Tool,
     pub looping: bool,
     pub snap: bool,
+    /// The metronome is on.
+    pub metronome: bool,
+    /// How long it counts in before what is being recorded, in seconds.
+    pub lead: f64,
     pub script_open: bool,
     /// The script is recorded, line after line.
     pub run: Option<Run>,
@@ -318,7 +334,7 @@ pub struct Studio {
     pub slide: Option<Slide>,
     /// How much room the timeline has, of its height: the window says it.
     pub space: Cell<f32>,
-    copied: Option<auriscope::project::Clip>,
+    copied: Option<Copied>,
     /// Files held over the tracks, before they are let go.
     pub landing: Option<Landing>,
     pub gain_db: f32,
@@ -531,6 +547,8 @@ impl Studio {
             tool: Tool::Move,
             looping: false,
             snap: true,
+            metronome: false,
+            lead: 0.0,
             script_open: false,
             run: None,
             script_of: None,
@@ -774,8 +792,35 @@ impl Studio {
         self.playing.is_some() || self.wanted.is_some()
     }
 
+    /// How much is recorded; under 0 while it counts in.
     pub fn live_secs(&self) -> f64 {
-        self.live.len() as f64 * BIN_SECS
+        self.live.len() as f64 * BIN_SECS - self.lead
+    }
+
+    /// The bars and beats, when the timeline goes by them.
+    pub fn bars(&self) -> Option<&Tempo> {
+        let tempo = self.project().map(|p| &p.tempo);
+        tempo.filter(|t| t.grid.is_some())
+    }
+
+    /// The same, when things go on the lines.
+    pub fn snaps(&self) -> Option<&Tempo> {
+        self.bars().filter(|_| self.snap)
+    }
+
+    /// A time that was pointed at: on the nearest line, if there are.
+    pub fn on_line(&self, t: f64) -> f64 {
+        self.snaps().map_or(t, |tempo| tempo.nearest(t))
+    }
+
+    /// Its clicks are heard: never over a clip by itself, or a script.
+    fn clicks(&self) -> bool {
+        self.metronome && self.alone.is_none() && self.run.is_none()
+    }
+
+    /// How far after a clip this long the same one goes.
+    fn repeat(&self, long: f64) -> f64 {
+        self.snaps().map_or(long, |tempo| tempo.repeat(long))
     }
 
     /// The name of what is open, for the window.
@@ -1185,8 +1230,16 @@ impl Studio {
         let room = self.room.map_or(0.0, |r| r.at + r.long.max(live));
         let marks = project.markers.iter().map(|m| m.end);
         let refers = self.references.iter().map(|r| r.1.end());
-        let end = marks.chain(refers).fold(project.end().max(room), f64::max);
-        self.total = (end + (end * 0.08).clamp(1.0, 20.0)).max(8.0);
+        // The metronome goes on after the last sound.
+        let on = self.metronome && self.playing.is_some();
+        let head = if on { self.head } else { 0.0 };
+        let end = marks.chain(refers).chain([head]);
+        let end = end.fold(project.end().max(room), f64::max);
+        let room = project
+            .tempo
+            .grid
+            .map_or(0.0, |_| ROOM * project.tempo.bar());
+        self.total = (end + (end * 0.08).clamp(1.0, 20.0).max(room)).max(8.0);
         match all {
             true => self.fit(),
             false => self.along(0.0),
@@ -1421,7 +1474,15 @@ impl Studio {
             _ => None,
         };
         let project = self.project().ok_or(text::NOTHING_OPEN)?;
-        self.copied = Some(project.copy(clip.of, range).map_err(said)?);
+        let new = project.copy(clip.of, range).map_err(said)?;
+        let over = |(a, b): &(f64, f64)| *a < clip.end() && *b > clip.start();
+        let between = self.selection.filter(over);
+        let between = between.filter(|_| self.snaps().is_some());
+        let between = between.zip(new.chosen()).map(|((a, b), take)| {
+            let into = clip.place(take.edit().start()) - a;
+            (into, b - a)
+        });
+        self.copied = Some(Copied { clip: new, between });
         if cut { self.cut(false) } else { Ok(()) }
     }
 
@@ -1429,7 +1490,8 @@ impl Studio {
         self.copied.is_some()
     }
 
-    /// The playhead goes to its end: once more, and it is there twice.
+    /// The playhead goes to its end, or to the line after it: once more, and it is
+    /// there twice.
     fn paste(&mut self) -> Result<(), String> {
         let copied = self.copied.clone().ok_or(text::NOTHING_COPIED)?;
         let track = self.track_now().ok_or(text::NO_TRACK)?.name.clone();
@@ -1437,11 +1499,13 @@ impl Studio {
             self.stop();
         }
         let at = self.head.max(0.0);
-        let new = self.change("", |s| Ok(s.project.paste(copied, &track, at)))?;
+        let (into, long) = copied.between.unzip();
+        let start = at + into.unwrap_or(0.0);
+        let new = self.change("", |s| Ok(s.project.paste(copied.clip, &track, start)))?;
         self.selection = None;
         self.choose(new, 0);
-        if let Some(end) = self.clip().map(|c| c.end()) {
-            self.head = end;
+        if let Some(own) = self.clip().map(|c| c.end() - c.start()) {
+            self.head = at + long.unwrap_or_else(|| self.repeat(own));
         }
         Ok(())
     }
@@ -1737,6 +1801,17 @@ impl Studio {
         }
     }
 
+    fn set_tempo(&mut self, how: impl FnOnce(&mut Tempo)) -> Result<(), String> {
+        if self.looping && self.is_playing() {
+            // The loop is as long as the old one.
+            self.stop();
+        }
+        self.change("tempo", |s| {
+            how(&mut s.project.tempo);
+            s.project.tempo.check()
+        })
+    }
+
     fn new_rate(&mut self, hz: u32) -> Result<(), String> {
         // The same limits as in a project.
         Project::new().set_rate(hz).map_err(said)?;
@@ -1784,7 +1859,7 @@ impl Studio {
             && e.is_playing()
         {
             let taken = (self.buffer.len() / channels.max(1)) as f64 / f64::from(rate);
-            let heard = e.playhead() as f64 / self::rate(s) - e.shared.late_secs();
+            let heard = e.playhead() as f64 / self::rate(s) - e.shared.late_secs() - self.lead;
             first.push(heard - mic.late_secs() - taken);
         }
         if mic.failed() {
@@ -1820,8 +1895,18 @@ impl Studio {
         // At the playhead, on the armed tracks; over a clip of one, after it.
         let armed = self.armed();
         let mut at = self.head.max(0.0);
-        while let Some(c) = armed.iter().find_map(|l| self.under(at, *l)) {
-            at = c.end() + GAP;
+        // On the grid one begins where another ends.
+        let ends = |at: f64, end: f64| match self.snaps() {
+            Some(_) => at > end - 1e-3,
+            None => at > end,
+        };
+        let there =
+            |c: &&Clip, at: f64| armed.contains(&c.lane) && at >= c.start() && !ends(at, c.end());
+        while let Some(c) = self.clips.iter().find(|c| there(c, at)) {
+            at = match self.snaps() {
+                Some(tempo) => tempo.after(c.end()).max(tempo.next(at)),
+                None => c.end() + GAP,
+            };
         }
         Some(Room {
             marker: None,
@@ -1918,12 +2003,13 @@ impl Studio {
         self.arrange();
         if let Some(r) = self.room {
             self.head = r.at;
-            self.show((r.at - 0.3).max(0.0), r.at + r.long + 0.3);
+            let before = 0.3f64.max(self.lead);
+            self.show((r.at - before).max(0.0), r.at + r.long + 0.3);
         }
     }
 
-    /// Plays the other clips while one is recorded, when there is something to
-    /// hear. Not with a script: there the next line would be heard.
+    /// Plays the other clips while one is recorded, and the metronome, when there
+    /// is something to hear. Not with a script: there the next line would be heard.
     fn others_play(&mut self) -> bool {
         if self.run.is_some() {
             return false;
@@ -1940,16 +2026,24 @@ impl Studio {
             |c: &Clip| c.end() > room.at && !others.clips[c.of].mute && on.contains(&c.lane);
         let any = self.clips.iter().any(later);
         if !any || project.ripple || !self.prefs.hear_others {
-            return false;
+            if !self.metronome {
+                return false;
+            }
+            others.clips.iter_mut().for_each(|c| c.mute = true);
         }
-        self.put(&others);
+        if self.metronome {
+            self.lead = f64::from(self.prefs.count_in) * others.tempo.bar();
+        }
+        self.put(&others, room.at + LONGEST.as_secs_f64());
         if let Err(e) = self.ready_engine() {
             self.error = Some(said(e));
+            self.lead = 0.0;
             return false;
         }
         let rate = self.session.as_ref().map_or(RATE, rate);
         if let Some(e) = &self.engine {
             e.shared.set_loop(None);
+            // Everything is later by the count: there is where it begins.
             e.seek((room.at * rate) as u64);
             e.play();
         }
@@ -1991,9 +2085,18 @@ impl Studio {
             all.get(all.len() / 2).copied()
         });
         let with = std::mem::take(&mut self.with);
+        let lead = std::mem::take(&mut self.lead);
         let (Some(room), Some((heard, rate))) = (self.room.take(), self.heard()) else {
             return;
         };
+        let long = heard.all.len() as f64 / (heard.channels.max(1) as f64 * f64::from(rate));
+        if lead > 0.0 && first.is_some_and(|first| first + long <= room.at) {
+            // It was still counting in.
+            self.unseen();
+            self.head = room.at;
+            self.arrange();
+            return;
+        }
         let lanes = std::iter::once(room.lane).chain(with);
         let takes = lanes.filter_map(|lane| {
             let t = self.project()?.tracks.get(lane)?;
@@ -2144,7 +2247,7 @@ impl Studio {
                 let m = &mut project.master;
                 (m.solo, m.mute) = (false, false);
             }
-            self.put(&project);
+            self.put(&project, self.total + LONGEST.as_secs_f64());
         }
         let opened = self.opened;
         for (key, recipe, audio) in missing {
@@ -2180,15 +2283,18 @@ impl Studio {
         }
     }
 
-    /// What is to be heard from now on.
-    fn put(&mut self, project: &Project) {
+    /// What is to be heard from now on; the metronome, until a time.
+    fn put(&mut self, project: &Project, until: f64) {
         let clips = &project.clips;
         let ready = |i: usize| {
             let key = (clips[i].name.clone(), self.dry);
             self.made.get(&key).map(|m| m.1.clone())
         };
         let home = self.session.as_ref().map_or(Path::new(""), |s| s.folder());
-        let program = Program::new(project, home, ready, &Heard::all(self.dry));
+        let mut program = Program::new(project, home, ready, &Heard::all(self.dry));
+        if self.clicks() {
+            program = program.with_click(&project.tempo, until).later(self.lead);
+        }
         // What plays goes at one rate: with another it starts anew.
         let other = |d: &Desk| d.rate() != program.rate();
         if self.desk.as_ref().is_some_and(other) {
@@ -2222,7 +2328,8 @@ impl Studio {
         alone: Option<usize>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if self.clips.is_empty() && (alone.is_none() || self.references.is_empty()) {
+        let nothing = alone.is_none() || self.references.is_empty();
+        if self.clips.is_empty() && nothing && !self.metronome {
             return Err(text::NO_RECORDING.into());
         }
         self.stop();
@@ -2251,6 +2358,7 @@ impl Studio {
         let rate = self.session.as_ref().map_or(RATE, rate);
         let frame = |t: f64| (t * rate).max(0.0) as u64;
         let end = self.project().map_or(0.0, Project::end);
+        let end = self.bars().map_or(end, |tempo| tempo.whole_bars(end));
         let around = (p.back, p.until.unwrap_or(end));
         let looped = self.loops() && around.1 > around.0;
         if let Some(e) = &self.engine {
@@ -2389,7 +2497,10 @@ impl Studio {
 
     /// The selection, or everything from the playhead on.
     fn play_on(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        let end = self.project().map_or(0.0, Project::end);
+        let end = match self.metronome && !self.looping {
+            true => f64::INFINITY,
+            false => self.project().map_or(0.0, Project::end),
+        };
         let (from, until) = match self.selection {
             Some((a, b)) => (a, Some(b)),
             None if self.head < end - 0.01 => (self.head, None),
@@ -2467,6 +2578,9 @@ impl Studio {
             self.stop();
         } else {
             self.head = t;
+            if t > self.total - 0.5 {
+                self.arrange();
+            }
             let (a, b) = (self.view.start / RATE, self.view.end / RATE);
             if t > b || t < a {
                 self.along((t - a) * RATE);
@@ -2798,6 +2912,7 @@ impl Studio {
                 | Mic { .. }
                 | MicChannel { .. }
                 | HearOthers { .. }
+                | CountIn { .. }
                 | Speakers { .. }
                 | SpeakersTest
                 | ProjectsFolder { .. }
@@ -3094,6 +3209,24 @@ impl Studio {
                     self.arrange();
                 }
             }
+            CountIn { bars } => {
+                self.prefs.count_in = bars;
+                self.prefs.save();
+            }
+            Metronome { on } => {
+                self.metronome = on;
+                self.stir = true;
+            }
+            Bpm { bpm } => self.set_tempo(|t| t.bpm = bpm)?,
+            Signature { of } => self.set_tempo(|t| t.signature = of)?,
+            Grid { to } => {
+                // As with the height of a track: Undo leaves it as it is.
+                if let Some(s) = &mut self.session {
+                    s.project.tempo.grid = to;
+                }
+                self.dirty = Some(Instant::now());
+                self.arrange();
+            }
             HearOthers { on } => {
                 self.prefs.hear_others = on;
                 self.prefs.save();
@@ -3273,8 +3406,9 @@ impl Studio {
             Copy { cut } => self.copy(cut)?,
             Paste => self.paste()?,
             Duplicate => {
-                let cur = self.clip().ok_or(text::NO_RECORDING)?.of;
-                let new = self.change("", |s| Ok(s.project.duplicate(cur)))?;
+                let clip = self.clip().ok_or(text::NO_RECORDING)?;
+                let (cur, after) = (clip.of, self.repeat(clip.end() - clip.start()));
+                let new = self.change("", |s| Ok(s.project.duplicate(cur, after)))?;
                 self.choose(new, 0);
             }
             Arrange => self.change("", |s| {
@@ -3447,6 +3581,10 @@ impl Studio {
             view: (self.view.start / RATE, self.view.end / RATE),
             looping: self.looping,
             ripple: p.ripple,
+            tempo: p.tempo,
+            metronome: self.metronome,
+            count_in: self.prefs.count_in,
+            snap: self.snap,
             hear_others: self.prefs.hear_others,
             stop_returns: self.prefs.stop_returns,
             speakers: self.prefs.speakers.clone(),
@@ -3592,6 +3730,59 @@ mod tests {
         s.step(true).unwrap();
         s.step(true).unwrap();
         assert!((long(&s, 0) - 3.0).abs() < 1e-6);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn loops_are_made_on_the_grid() {
+        let (dir, mut s) = studio("tempo", "");
+        s.set_tempo(|t| t.bpm = 100.0).unwrap();
+        assert!(s.set_tempo(|t| t.bpm = 0.0).is_err());
+        // A beat is 0.6 seconds, a bar 2.4.
+        s.take_in(vec![voice(2.35)], HZ, None).unwrap();
+        let starts = |s: &Studio| s.clips.iter().map(|c| c.start()).collect::<Vec<_>>();
+        let are = |s: &Studio, all: &[f64]| {
+            let there = starts(s);
+            let same = there.iter().zip(all).all(|(a, b)| (a - b).abs() < 1e-6);
+            assert!(
+                same && there.len() == all.len(),
+                "{there:?} are not {all:?}"
+            );
+        };
+        s.copy(false).unwrap();
+        // By the time, one is right after the other.
+        s.head = 2.35;
+        s.paste().unwrap();
+        assert!((s.head - 4.7).abs() < 1e-6);
+        s.step(true).unwrap();
+
+        s.session.as_mut().unwrap().project.tempo.grid = Some(auriscope::tempo::Grid::Quarter);
+        s.arrange();
+        assert!((s.on_line(1.0) - 1.2).abs() < 1e-6);
+        s.head = 2.4;
+        s.paste().unwrap();
+        s.paste().unwrap();
+        are(&s, &[0.0, 2.4, 4.8]);
+        assert!((s.head - 7.2).abs() < 1e-6);
+        s.step(true).unwrap();
+        s.step(true).unwrap();
+        // Two beats, with the silence before the sound in them.
+        s.choose(0, 0);
+        s.move_clip("", 0, 0.7, None).unwrap();
+        s.selection = Some((0.6, 1.8));
+        s.copy(false).unwrap();
+        s.head = 6.0;
+        s.paste().unwrap();
+        s.paste().unwrap();
+        are(&s, &[0.7, 6.1, 7.3]);
+        assert!((s.clips[1].end() - 7.2).abs() < 1e-6);
+        assert!((s.head - 8.4).abs() < 1e-6);
+        // Over a clip, a recording begins at the line after it.
+        s.head = 6.2;
+        let at = s.room_for(false).unwrap().at;
+        assert!((at - 7.2).abs() < 1e-6, "{at}");
+        s.snap = false;
+        assert!((s.on_line(1.0) - 1.0).abs() < 1e-6);
         std::fs::remove_dir_all(&dir).ok();
     }
 

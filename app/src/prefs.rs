@@ -26,6 +26,8 @@ pub struct Prefs {
     pub recent: Vec<PathBuf>,
     /// The other tracks are heard while recording.
     pub hear_others: bool,
+    /// Bars the metronome counts before a recording.
+    pub count_in: u32,
     /// On stop the playhead goes back to where it started.
     pub stop_returns: bool,
     /// Of the projects that are made.
@@ -46,6 +48,7 @@ impl Default for Prefs {
             folder: None,
             recent: Vec::new(),
             hear_others: true,
+            count_in: 1,
             stop_returns: true,
             rate: auriscope::project::usual_rate(),
             update_checked: 0,

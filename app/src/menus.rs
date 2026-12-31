@@ -426,7 +426,7 @@ impl Shell {
                 .separator()
                 .item(rows.ask(text::SPLIT_HERE, true, move |this, _, cx| {
                     this.studio.update(cx, |s, _| {
-                        s.seek(t);
+                        s.seek(s.on_line(t));
                         // And not another that is there as well.
                         s.choose(of, 0);
                     });

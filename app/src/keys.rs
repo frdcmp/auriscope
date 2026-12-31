@@ -119,6 +119,7 @@ pub const ALL: &[Shortcut] = {
             &["shift-r"],
         ),
         key(Transport, "loop", "Loop", &["/"]),
+        key(Transport, "metronome", "Metronome", &["c"]),
         key(
             Transport,
             "stop_returns",
@@ -260,6 +261,12 @@ pub fn does(id: &str, suite: &Suite, cx: &App) -> Does {
             },
         }),
         "to_selection" => chosen.map(|(at, _)| Seek { at }),
+        "back" | "forward" if studio && s.snaps().is_some() => s.snaps().map(|tempo| Seek {
+            at: match id {
+                "back" => tempo.previous(s.head).max(0.0),
+                _ => tempo.next(s.head),
+            },
+        }),
         "back" => Some(Nudge { by: -by }),
         "forward" => Some(Nudge { by }),
         "escape" if p.settings.is_some() => Some(Settings { page: None }),
@@ -306,6 +313,7 @@ pub fn does(id: &str, suite: &Suite, cx: &App) -> Does {
         "previous_clip" => Some(clip("previous")),
         "next_clip" => Some(clip("next")),
         "snap" => Some(Snap { on: !s.snap }),
+        "metronome" => Some(Metronome { on: !s.metronome }),
         "ripple" => s.project().map(|p| Ripple { on: !p.ripple }),
         "add_track" => Some(AddTrack {
             name: None,

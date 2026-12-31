@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use crate::control::{Command, Page, Part};
 use crate::keys::{self, Group, Shortcut};
-use crate::stage::{act, devices, key_cap, lit, mic_inputs, mic_name, mics, rate_menu};
+use crate::stage::{act, devices, key_cap, lit, mic_inputs, mic_name, mics, pick, rate_menu};
 use crate::studio::Phase;
 use crate::suite::Suite;
 use crate::window::Shell;
@@ -365,9 +365,22 @@ fn playback(suite: &Suite, cx: &App) -> AnyElement {
     let hear = switch(suite, "hear-others", prefs.hear_others, |on| {
         Command::HearOthers { on }
     });
+    let to = suite.clone();
+    let now = prefs.count_in;
+    let count = press::select("count-in", text::bars(now), WIDE, move |menu, _, _| {
+        [0, 1, 2, 4].into_iter().fold(menu, |menu, n| {
+            menu.item(pick(
+                &to,
+                text::bars(n),
+                n == now,
+                Command::CountIn { bars: n },
+            ))
+        })
+    });
     let rows = vec![
         setting(text::ON_STOP, "", stop),
         setting(text::HEAR, "", hear),
+        setting(text::COUNT_IN, "", count),
     ];
     all("settings-playback", rows)
 }

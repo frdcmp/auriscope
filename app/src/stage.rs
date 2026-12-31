@@ -4,6 +4,7 @@
 use auriscope::analysis::amp_to_db;
 use auriscope::audio::input;
 use auriscope::project::{MASTER, Marker, Project, Rack, Track, VOLUME, bare, pair};
+use auriscope::tempo::{Grid, Signature};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -348,6 +349,7 @@ pub enum What {
     ExportName,
     Direction,
     Seconds,
+    Bpm,
 }
 
 impl What {
@@ -524,6 +526,7 @@ impl Shell {
             return;
         }
         let t = time_at(s.view, b, e.position.x);
+        let line = s.on_line(t);
         // Of this pull, and of no other.
         self.pulls += 1;
         let key = format!("pull {}", self.pulls);
@@ -567,7 +570,7 @@ impl Shell {
                     s.rack = Rack::Master;
                 }
                 s.selection = None;
-                s.seek(t);
+                s.seek(line);
                 cx.notify();
             });
             self.pull = Some(Pull::Head);
@@ -589,7 +592,7 @@ impl Shell {
         });
         match (tool, held) {
             (Tool::Split, Some(_)) => {
-                self.studio.update(cx, |s, _| s.seek(t));
+                self.studio.update(cx, |s, _| s.seek(line));
                 self.run(Command::Split, cx);
             }
             (Tool::Move, Some((was, Hold::Clip))) => {
@@ -713,11 +716,16 @@ impl Shell {
                 let stops = stops(s, None);
                 let (to, carry) = match edge {
                     Edge::Body(into) => {
-                        let to = settled(t - *into, &[0.0, z - a], &stops, near).max(0.0);
+                        let to = settled(t - *into, &[0.0, z - a], &stops, near);
+                        let to = lined(s, t - *into).unwrap_or(to).max(0.0);
                         ((to, to + z - a), true)
                     }
-                    Edge::From => ((settled(t, &[0.0], &stops, near).max(0.0), z), false),
-                    Edge::To => ((a, settled(t, &[0.0], &stops, near)), false),
+                    edge => {
+                        let to = settled(t, &[0.0], &stops, near);
+                        let to = lined(s, t).unwrap_or(to).max(0.0);
+                        let from = matches!(edge, Edge::From);
+                        (if from { (to, z) } else { (a, to) }, false)
+                    }
                 };
                 // By its body, to another track as well.
                 let lane = audio_at(s, b, e.position.y).filter(|_| carry);
@@ -741,6 +749,7 @@ impl Shell {
                 }
                 let long = was.end() - was.start();
                 let to = settled(t - *into, &[0.0, long], &stops(s, Some(was.of)), near);
+                let to = lined(s, t - *into).unwrap_or(to);
                 // A line stays on its row while the pointer is off the tracks.
                 let lane = audio_at(s, b, e.position.y).unwrap_or(was.lane);
                 self.studio.update(cx, |s, cx| {
@@ -755,7 +764,7 @@ impl Shell {
                 if *moved {
                     let from = *from;
                     self.studio.update(cx, |s, cx| {
-                        s.select(from, t);
+                        s.select(s.on_line(from), s.on_line(t));
                         cx.notify();
                     });
                 }
@@ -763,7 +772,7 @@ impl Shell {
             Some(Pull::Head) => {
                 let t = time_at(self.studio.read(cx).view, b, e.position.x);
                 self.studio.update(cx, |s, cx| {
-                    s.seek(t);
+                    s.seek(s.on_line(t));
                     cx.notify();
                 });
             }
@@ -817,7 +826,7 @@ impl Shell {
         {
             self.studio.update(cx, |s, cx| {
                 s.selection = None;
-                s.seek(time_at(s.view, b, at.x));
+                s.seek(s.on_line(time_at(s.view, b, at.x)));
                 if let Some(of) = marker {
                     s.choose_marker(of);
                 }
@@ -1040,6 +1049,10 @@ impl Shell {
                             what,
                         },
                         Err(e) => return this.suite.complain(&e, cx),
+                    },
+                    What::Bpm => Command::Bpm {
+                        // What is no number is refused with the limits.
+                        bpm: name.replace(',', ".").parse().unwrap_or(0.0),
                     },
                 };
                 this.run(command, cx);
@@ -2217,6 +2230,7 @@ impl Shell {
                 s.snap,
                 Command::Snap { on: !s.snap },
             ))
+            .child(self.grid(s))
             .child(mode(
                 "ripple",
                 IconName::ChevronsRight,
@@ -2303,6 +2317,78 @@ impl Shell {
                 )
                 .small(),
             )
+    }
+
+    /// What the timeline goes by, and where things snap.
+    fn grid(&self, s: &Studio) -> impl IntoElement + use<> {
+        let now = s.project().and_then(|p| p.tempo.grid);
+        let name = |grid: Option<Grid>| match grid {
+            None => text::GRID_TIME,
+            Some(Grid::Bar) => text::GRID_BAR,
+            Some(grid) => grid.name(),
+        };
+        let button = press::button("grid")
+            .ghost()
+            .small()
+            .label(name(now))
+            .dropdown_caret(true)
+            .tooltip(text::GRID);
+        let suite = self.suite.clone();
+        press::menu(button, Side::Left, move |menu, _, _| {
+            let all = std::iter::once(None).chain(Grid::ALL.map(Some));
+            all.fold(menu, |menu, to| {
+                let row = pick(&suite, name(to).into(), to == now, Command::Grid { to });
+                menu.item(row)
+            })
+        })
+    }
+
+    /// The metronome, the tempo and the time signature.
+    fn tempo(&self, s: &Studio, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let tempo = s.project()?.tempo;
+        let suite = self.suite.clone();
+        let now = tempo.signature;
+        let signature = press::button("signature")
+            .ghost()
+            .small()
+            .label(now.to_string())
+            .dropdown_caret(true)
+            .tooltip(text::SIGNATURE);
+        let signature = press::menu(signature, Side::Left, move |menu, _, _| {
+            Signature::ALL.into_iter().fold(menu, |menu, of| {
+                let command = Command::Signature { of };
+                menu.item(pick(&suite, of.to_string(), of == now, command))
+            })
+        });
+        let metronome = self.key(
+            "metronome",
+            IconName::Metronome,
+            keys::tip(text::METRONOME, "metronome"),
+            s.metronome,
+            Command::Metronome { on: !s.metronome },
+        );
+        // Two decimals are enough, and only when there are.
+        let bpm = (tempo.bpm * 100.0).round() / 100.0;
+        let typing = self.typing.as_ref().is_some_and(|t| t.what == What::Bpm);
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_1()
+                .child(metronome)
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .when(typing, |d| d.w(px(72.)))
+                        .child(self.typed(What::Bpm, bpm.to_string(), cx)),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::dim())
+                        .child(text::BPM),
+                )
+                .child(signature),
+        )
     }
 
     /// The bottom bar of the Studio.
@@ -2429,6 +2515,7 @@ impl Shell {
                     returns,
                     Command::StopReturns { on: !returns },
                 ))
+                .children(self.tempo(s, cx))
                 .child(
                     div()
                         .flex_1()
@@ -2626,7 +2713,7 @@ fn rates(now: u32) -> Vec<u32> {
 type Menu = gpui_kit::component::menu::PopupMenu;
 
 /// Something to choose, with a tick when it is.
-fn pick(suite: &Suite, label: String, on: bool, command: Command) -> PopupMenuItem {
+pub fn pick(suite: &Suite, label: String, on: bool, command: Command) -> PopupMenuItem {
     let suite = suite.clone();
     press::item(label, true)
         .checked(on)
@@ -2709,10 +2796,18 @@ fn stops(s: &Studio, but: Option<usize>) -> Vec<f64> {
 
 /// Where something let go at `t` starts.
 pub fn near_stop(s: &Studio, b: gpui_kit::Bounds<Pixels>, t: f64) -> f64 {
+    if let Some(to) = lined(s, t) {
+        return to;
+    }
     match s.snap {
         true => settled(t, &[0.0], &stops(s, None), secs(s.view, b, PULL)),
         false => t,
     }
+}
+
+/// On the nearest line of the grid, however far it is; none when there is no grid.
+fn lined(s: &Studio, t: f64) -> Option<f64> {
+    s.snaps().map(|tempo| tempo.nearest(t))
 }
 
 /// Where something at `t` goes, when one of its `points` is near a stop.
@@ -2727,6 +2822,15 @@ fn settled(t: f64, points: &[f64], stops: &[f64], near: f64) -> f64 {
 
 /// The same for a piece of a clip, that stops at the other pieces too.
 fn snapped(t: f64, grip: Grip, piece: usize, was: &Clip, s: &Studio, near: f64) -> f64 {
+    // On the grid its start goes, or the edge that is held; a fade is free.
+    let into = match grip {
+        Grip::Body(into) => Some(into * was.times),
+        Grip::From | Grip::To => Some(0.0),
+        Grip::FadeIn | Grip::FadeOut => None,
+    };
+    if let Some((into, to)) = into.and_then(|into| Some((into, lined(s, t - into)?))) {
+        return to + into;
+    }
     let pieces = was.edit.pieces.iter().enumerate();
     let mut stops = stops(s, Some(was.of));
     stops.extend(

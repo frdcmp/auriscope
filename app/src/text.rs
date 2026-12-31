@@ -36,7 +36,21 @@ pub const MOVE: &str = "Move";
 pub const SELECT: &str = "Select";
 pub const SPLIT: &str = "Split";
 pub const PAUSES: &str = "Remove pauses";
-pub const SNAP_HINT: &str = "Snap: what is moved stops at the edges of what is near";
+pub const SNAP_HINT: &str = "Snap: to the edges of what is near, or to the grid";
+pub const GRID: &str = "Grid";
+pub const GRID_TIME: &str = "Time";
+pub const GRID_BAR: &str = "Bar";
+pub const METRONOME: &str = "Metronome";
+pub const BPM: &str = "BPM";
+pub const SIGNATURE: &str = "Time signature";
+pub const COUNT_IN: &str = "Count-in";
+pub fn bars(n: u32) -> String {
+    match n {
+        0 => OFF.into(),
+        1 => "1 bar".into(),
+        n => format!("{n} bars"),
+    }
+}
 pub const PAUSES_HINT: &str = "Remove pauses: shortens the long silences inside the clip";
 pub const IMPORT_HINT: &str = "Import audio files, or the lines of a script";
 pub const UNDO: &str = "Undo";

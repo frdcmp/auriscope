@@ -17,6 +17,7 @@ use crate::audio::{DecodedAudio, Source, at_rate};
 use crate::edit::Edit;
 use crate::effects::{self, Effect, Live};
 use crate::project::{Project, Track, VOLUME};
+use crate::tempo::{Click, Tempo};
 
 /// The channels of a sound that is ready.
 pub type Ready = Arc<Vec<Vec<f32>>>;
@@ -114,6 +115,8 @@ pub struct Program {
     /// Where the last clip ends, and the last echo.
     end: usize,
     rung: usize,
+    /// The metronome, over all of it, and the frame its first bar begins at.
+    click: Option<(Click, usize)>,
 }
 
 /// Of the two channels: equal power, and 1 in the middle.
@@ -268,7 +271,29 @@ impl Program {
             mono: how.master && !m.stereo,
             end,
             rung: rung.max(end) + more,
+            click: None,
         }
+    }
+
+    /// With the metronome, until a time. An export never has it.
+    pub fn with_click(mut self, tempo: &Tempo, until: f64) -> Self {
+        let until = (until * f64::from(self.rate)).max(0.0) as usize;
+        self.click = Some((Click::new(tempo, self.rate), 0));
+        self.rung = self.rung.max(until);
+        self
+    }
+
+    /// All of it so many seconds later: there is room before the start.
+    pub fn later(mut self, secs: f64) -> Self {
+        let by = (secs * f64::from(self.rate)).round() as usize;
+        let clips = self.lanes.iter_mut().flat_map(|l| &mut l.clips);
+        clips.for_each(|c| c.at += by);
+        if let Some((_, first)) = &mut self.click {
+            *first += by;
+        }
+        self.end += by;
+        self.rung += by;
+        self
     }
 
     pub fn rate(&self) -> u32 {
@@ -682,6 +707,12 @@ impl Source for Mixer {
             .run(out, n, self.program.master, self.program.mono);
         loud.peaks[self.lanes.len()] = peaks(out, n);
         self.desk.note(loud);
+        if let Some((click, first)) = &self.program.click {
+            for i in 0..n {
+                let s = click.at((at + i) as i64 - *first as i64);
+                out.iter_mut().for_each(|o| o[i] += s);
+            }
+        }
     }
 }
 
@@ -743,6 +774,27 @@ mod tests {
         assert!(right[0][i].abs() < 1e-5 && right[1][i].abs() > 0.0);
         p.clips[1].mute = true;
         assert!(heard(&p)[1][i].abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_metronome_is_over_all_of_it() {
+        let p = project();
+        let x = tone(1.0);
+        let make = || Program::new(&p, Path::new(""), |_| Some(x.clone()), &Heard::all(false));
+        let plain = make().render(0.0, 4.0);
+        let clicks = |s: &[f32]| s.iter().any(|s| s.abs() > 0.05);
+        assert!(!clicks(&plain[0][RATE * 2..]));
+        let with = make().with_click(&p.tempo, 4.0);
+        assert_eq!(with.rung_secs(), 4.0);
+        let heard = with.render(0.0, 4.0);
+        // A beat is half a second.
+        assert!(clicks(&heard[0][RATE * 5 / 2..RATE * 5 / 2 + 480]));
+        assert!(!clicks(&heard[0][RATE * 5 / 2 + 4800..RATE * 3]));
+        // Two seconds later, and clicks before the start.
+        let later = make().with_click(&p.tempo, 4.0).later(2.0).render(0.0, 6.0);
+        assert!(clicks(&later[0][RATE..RATE + 480]));
+        let same = later[0][RATE * 2..].iter().zip(&heard[0]);
+        assert!(same.into_iter().all(|(a, b)| (a - b).abs() < 1e-5));
     }
 
     #[test]

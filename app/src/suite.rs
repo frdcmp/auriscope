@@ -77,6 +77,7 @@ impl Suite {
             | Command::Mic { .. }
             | Command::MicChannel { .. }
             | Command::HearOthers { .. }
+            | Command::CountIn { .. }
             | Command::ProjectsFolder { .. }
             | Command::NewRate { .. }
             | Command::LookForNewer { .. } => {

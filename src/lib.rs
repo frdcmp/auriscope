@@ -14,3 +14,4 @@ pub mod project;
 pub mod report;
 pub mod sheet;
 pub mod take;
+pub mod tempo;

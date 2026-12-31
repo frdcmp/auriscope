@@ -10,6 +10,7 @@ use anyhow::{Context as _, Result, bail};
 use auriscope::effects::BandKind;
 use auriscope::export::Made;
 use auriscope::project::{ClipReport, MarkerReport, Rack, Track};
+use auriscope::tempo::{self, Tempo};
 use serde::{Deserialize, Serialize};
 
 use crate::flow::Flow;
@@ -472,6 +473,24 @@ pub enum Command {
     Snap {
         on: bool,
     },
+    Metronome {
+        on: bool,
+    },
+    /// Quarter notes in a minute, of the project.
+    Bpm {
+        bpm: f64,
+    },
+    Signature {
+        of: tempo::Signature,
+    },
+    /// The lines of the timeline; none: it goes by the time.
+    Grid {
+        to: Option<tempo::Grid>,
+    },
+    /// Bars the metronome counts before a recording.
+    CountIn {
+        bars: u32,
+    },
     /// A clip that gets longer moves the ones after it.
     Ripple {
         on: bool,
@@ -685,6 +704,10 @@ pub struct StudioState {
     pub view: (f64, f64),
     pub looping: bool,
     pub ripple: bool,
+    pub tempo: Tempo,
+    pub metronome: bool,
+    pub count_in: u32,
+    pub snap: bool,
     pub hear_others: bool,
     pub stop_returns: bool,
     pub microphone: Option<String>,
@@ -816,6 +839,10 @@ Clips     clip NAME|N|next|previous                  move_clip SECONDS [TRACK]
                     split | join         cut | silence | crop  pauses | trim | whole
           copy | cut_out       paste                 (cut_out: copy, and leave silence)
           volume DB            take N                undo | redo
+Tempo     bpm N                signature 4/4 | 6/8 ...
+          grid time|bar|1/2|1/4|1/8|1/8T|1/16|1/16T|1/32    (the lines of the timeline;
+                    with snap on, what is moved, cut, selected and pasted goes on them)
+          metronome on|off     count_in BARS         (before a recording; 0: none)
 Recording record [again]       stop                  wait
                     hear_others on|off   stop_returns on|off   (or stays where it stopped)
           mic NAME|default     mic_channel N|auto    mic_test
@@ -1253,6 +1280,26 @@ pub fn parse(words: &[String]) -> Result<Command> {
         },
         "snap" => Command::Snap { on: on(1)? },
         "ripple" => Command::Ripple { on: on(1)? },
+        "metronome" => Command::Metronome { on: on(1)? },
+        "bpm" => Command::Bpm { bpm: num(1)? },
+        "signature" => Command::Signature {
+            of: word(1)?.parse()?,
+        },
+        "grid" => Command::Grid {
+            to: match word(1)? {
+                "time" => None,
+                name => Some(tempo::Grid::named(name).with_context(|| {
+                    let all = tempo::Grid::ALL.map(tempo::Grid::name).join(", ");
+                    format!("{name}: time, or one of {all}")
+                })?),
+            },
+        },
+        "count_in" => Command::CountIn {
+            bars: match count(1)? {
+                n @ 0..=4 => n as u32,
+                n => bail!("{n}: from 0 to 4 bars"),
+            },
+        },
         "script_panel" => Command::ScriptPanel { on: on(1)? },
         "script_record" => Command::ScriptRecord { on: on(1)? },
         "script_option" => Command::ScriptOption {

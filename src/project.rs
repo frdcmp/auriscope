@@ -40,6 +40,7 @@ use crate::effects::{self, Effect};
 use crate::export::Export;
 use crate::sheet::{self, Line};
 use crate::take::check_id;
+use crate::tempo::Tempo;
 
 pub const EXTENSION: &str = "auri";
 const BACKUPS: &str = "backups";
@@ -114,6 +115,8 @@ pub struct Project {
     /// A clip that gets longer moves the ones after it.
     #[serde(default)]
     pub ripple: bool,
+    #[serde(default, skip_serializing_if = "usual")]
+    pub tempo: Tempo,
     /// What it was exported with last.
     #[serde(default, skip_serializing_if = "usual")]
     pub export: Export,
@@ -490,6 +493,7 @@ impl Project {
             scripts: Vec::new(),
             kept: None,
             ripple: false,
+            tempo: Tempo::default(),
             export: Export::default(),
             master_at: None,
             master: master(),
@@ -516,6 +520,7 @@ impl Project {
     /// What would not work, said by name.
     pub fn check(&self) -> Result<()> {
         check_rate(self.sample_rate)?;
+        self.tempo.check()?;
         let takes = self.clips.iter().flat_map(|c| &c.takes).map(|t| &t.file);
         let refers = self.markers.iter().filter_map(|m| m.reference.as_ref());
         let files = takes.chain(refers.map(|r| &r.file)).chain(&self.scripts);
@@ -1220,12 +1225,11 @@ impl Project {
         }
     }
 
-    /// Another one like it, right after it. Its number.
-    pub fn duplicate(&mut self, clip: usize) -> usize {
-        let long = self.long(clip);
+    /// Another one like it, so many seconds after it. Its number.
+    pub fn duplicate(&mut self, clip: usize, after: f64) -> usize {
         let mut new = self.clips[clip].clone();
         new.name = self.free_name(&new.name);
-        new.start += long;
+        new.start += after;
         self.clips.insert(clip + 1, new);
         clip + 1
     }
@@ -2727,7 +2731,7 @@ track = 'Orc'
         assert_eq!(q.markers[0].track, "Other");
         p.remove_track(1).unwrap();
         p.markers.clear();
-        let copy = p.duplicate(1);
+        let copy = p.duplicate(1, p.long(1));
         assert!((p.clips[copy].start - 2.0).abs() < 1e-9);
         // Slower: longer, so the ones after it move.
         p.ripple = true;

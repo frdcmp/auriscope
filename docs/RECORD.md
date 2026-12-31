@@ -126,6 +126,11 @@ ripple = true                   # what gets longer moves what comes after
 
 # master_at = 1               # how many tracks are over the master in the list; left out: all
 
+[tempo]                         # left out: 120, 4/4, and the timeline goes by the time
+bpm = 100.0                     # quarter notes in a minute, 20 to 400
+signature = "4/4"
+grid = "1/4"                    # bar, 1/2, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32; left out: the time
+
 [master]                        # volume_db, pan, mute, solo, [[master.effect]]
 stereo = true                   # what comes out; false: left and right together
 volume_db = 0.0
@@ -293,6 +298,18 @@ track as it is, in a file with the name of the track and a number that was never
 Recorded again, the takes stay one beside the other, to choose from. Without a script the
 other tracks are heard meanwhile, and what is recorded lands where it was said.
 
+**Tempo.** At the bottom are the metronome (**C**, `ctl metronome on|off`), the BPM of the project (press it and
+write it, `ctl bpm 100`) and its time signature (`ctl signature 6/8`). The metronome is heard while
+playing and recording, and is never in an export. It counts one bar in before a recording; how many
+is in the settings (`ctl count_in 2`).
+
+The menu beside the magnet is the **grid** (`ctl grid 1/4`): **Time**, or bars and beats. With one, and
+**Snap** on (**J**), what is moved, cut, selected or clicked goes to the nearest line, and ← → go from line
+to line. To make a loop, select some bars, **Ctrl+C**, and **Ctrl+V** as many times as you want: each one
+begins where the last ends, in time, with the silence there was in the selection. **Ctrl+D** does it with a whole clip, that
+counts as long as the beats it fills. Another BPM moves the lines and not the clips, and does not
+stretch them.
+
 | Key | |
 | :--- | :--- |
 | **R** or **\*** | record, and stop (Space stops too) |
@@ -306,7 +323,7 @@ other tracks are heard meanwhile, and what is recorded lands where it was said.
 | **Del**, **Shift+Del** | delete it and leave silence; delete it and close the gap. A chosen marker with no clip under it is deleted by both |
 | **Ctrl+D**, **Shift+M** | duplicate, mute the clip |
 | **M**, **S**, **T** | mute, solo the track; add one |
-| **Insert**, **J** | a marker around the selection, or the clip; snap |
+| **Insert**, **J**, **C** | a marker around the selection, or the clip; snap; the metronome |
 | **G**, **H**, Ctrl and the wheel | zoom out, in, also further out than all there is. **F**: everything. **Alt+S**, **Shift+E**: the selection, the clip |
 | **Shift+H**, **Shift+G**, **Z** | taller, lower tracks; the chosen one tall and the others low, and back |
 | The wheel, Shift and the wheel | up and down the tracks, as with the bar at their right when they are not all in sight; along |
@@ -344,7 +361,7 @@ is open:
 | | |
 | :--- | :--- |
 | **Audio** | where it plays (`ctl speakers NAME`) and what it records from (`ctl mic NAME`), each with a test; the default input of the tracks, the level, and the sample rate of the project |
-| **Playback and recording** | where the playhead goes on stop, whether the other tracks are heard while recording |
+| **Playback and recording** | where the playhead goes on stop, whether the other tracks are heard while recording, the count-in of the metronome |
 | **New projects** | their folder and sample rate (`ctl projects_folder PATH`, `ctl new_rate HZ`) |
 | **Key commands** | the keys of every command |
 | **Version** | which one it is, whether it checks for updates, the folder of your settings and presets |
