@@ -479,5 +479,5 @@ The bundled JetBrains Mono Nerd Font (`assets/fonts/`) is © The JetBrains Mono 
 ### Open decisions
 
 *   **PCM cache cap.** The 2 GB default and the streaming fallback are not implemented yet.
-*   **Plugin hosting.** Whether to ever load CLAP or VST3 analysis plugins. Probably not, since it would bring in the plugins' own windows and crashes.
+*   **Plugins as effects.** VST3 instruments are played, each in a process of its own. Whether effects are to be loaded too, and CLAP, is open.
 *   **Formats beyond Symphonia's set.** Opus and WavPack would need extra crates.

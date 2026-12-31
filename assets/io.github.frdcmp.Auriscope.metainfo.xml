@@ -77,6 +77,15 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.7.0" date="2026-12-31">
+      <description>
+        <p>Music: clips of notes, from .mid files, played by VST3 instruments. Each plugin has its window, with its presets, and runs in a process of its own: one that breaks doesn't close Auriscope.</p>
+        <p>A project has a tempo: a metronome that counts in, a ruler in bars and beats that things snap to, and clips and selections that are copied in time.</p>
+        <p>The loop has its own bar over the times, around the clip, the selection or the part of the song that was chosen.</p>
+        <p>The parts of a song, as Verse and Chorus, are named over the times. Folders keep tracks together: hidden, muted, soloed and moved as one. Sounds dropped on a folder have a track each.</p>
+        <p>The first sound brought to a track sets its volume to -8 dB. The window fits in half of a screen.</p>
+      </description>
+    </release>
     <release version="0.6.1" date="2026-12-30">
       <description>
         <p>The Amp Simulator and the Cabinet Simulator: Neural Amp Modeler models of amps and pedals, and cabinets, with a photograph of the real thing. They come with Auriscope, are chosen from a list, and have knobs that are turned like an amp's.</p>
