@@ -29,8 +29,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowBounds, WindowKind,
-    WindowOptions, canvas, div, px, size, uniform_list,
+    Size, StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowBounds,
+    WindowKind, WindowOptions, canvas, div, px, size, uniform_list,
 };
 use serde::{Deserialize, Serialize};
 
@@ -140,7 +140,8 @@ fn open(all: Shown, cx: &mut App) -> Result<()> {
     plugin.start_processing()?;
     let screen = plugin.has_editor().then(|| plugin.get_editor_size());
     let screen = screen.and_then(Result::ok);
-    let resizable = screen.is_none() || plugin.editor_can_resize();
+    let screen = screen.map(|s| (s, plugin.editor_can_resize()));
+    let resizable = screen.is_none_or(|s| s.1);
     let plugin = Arc::new(Mutex::new(plugin));
     let live = plugin.clone();
     let engine = Engine::live(all.speakers.as_deref(), move || {
@@ -150,7 +151,7 @@ fn open(all: Shown, cx: &mut App) -> Result<()> {
     if let Some(e) = &engine {
         e.play();
     }
-    let (w, h) = screen.map_or(USUAL, |(w, h)| (w as f32, h as f32));
+    let (w, h) = screen.map_or(USUAL, |((w, h), _)| (w as f32, h as f32));
     let now = size(px(w.max(LEAST)), px(h + TITLE + ROW));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, now, cx))),
@@ -199,6 +200,10 @@ struct Face {
     page: Page,
     /// How large its own screen is, in pixels; none: it has none.
     screen: Option<(i32, i32)>,
+    /// It can be made larger and smaller.
+    resizable: bool,
+    /// Of the window, for that.
+    size: Option<Size<Pixels>>,
     editor: Option<Screen>,
     /// Where the screen goes in the window.
     room: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -223,10 +228,12 @@ impl Face {
         plugin: Shared,
         host: Vst3Host,
         engine: Option<Engine>,
-        screen: Option<(i32, i32)>,
+        screen: Option<((i32, i32), bool)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let resizable = screen.is_none_or(|s| s.1);
+        let screen = screen.map(|s| s.0);
         let (tx, rx) = async_channel::unbounded();
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -273,6 +280,8 @@ impl Face {
                 Page::Values
             },
             screen,
+            resizable,
+            size: None,
             editor: None,
             room: Rc::default(),
             pull: Rc::default(),
@@ -350,6 +359,12 @@ impl Face {
             self.screen = Some(new);
             self.fit(new, scale, window);
         }
+        // Some desktops give windows a size of their own when they open.
+        if let Some(to) = self.size.filter(|_| !self.resizable)
+            && window.viewport_size() != to
+        {
+            window.resize(to);
+        }
         if let Some(editor) = &mut self.editor {
             let f = |v: Pixels| f32::from(v) * scale;
             editor.place(EditorRect {
@@ -364,9 +379,16 @@ impl Face {
     }
 
     /// The window as large as the plugin wants to be.
-    fn fit(&self, (w, h): (i32, i32), scale: f32, window: &mut Window) {
+    fn fit(&mut self, (w, h): (i32, i32), scale: f32, window: &mut Window) {
         let (w, h) = (w as f32 / scale, h as f32 / scale);
-        window.resize(size(px(w.max(LEAST)), px(h + TITLE + ROW)));
+        let to = size(px(w.max(LEAST)), px(h + TITLE + ROW));
+        #[cfg(target_os = "linux")]
+        if let Some(editor) = self.editor.as_ref().filter(|_| !self.resizable) {
+            let all = [to.width, to.height].map(|v| (f32::from(v) * scale).round() as i32);
+            editor.holder.only(all.into()).ok();
+        }
+        self.size = Some(to);
+        window.resize(to);
     }
 
     /// Whether it is set in another way than Auriscope knows. Every plugin can be
@@ -839,6 +861,7 @@ mod holder {
     use auriscope::instrument::vst3_host::embed::EditorRect;
     use raw_window_handle::{RawWindowHandle, XcbWindowHandle};
     use x11rb::connection::Connection as _;
+    use x11rb::properties::WmSizeHints;
     use x11rb::protocol::xproto::{
         ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, WindowClass,
     };
@@ -849,6 +872,8 @@ mod holder {
 
     pub struct Holder {
         x: RustConnection,
+        /// The window it is in.
+        of: u32,
         id: u32,
     }
 
@@ -872,7 +897,7 @@ mod holder {
             x.create_window(depth, id, of, 0, 0, 1, 1, 0, kind, visual, &look)?
                 .check()?;
             x.map_window(id)?.check()?;
-            Ok(Self { x, id })
+            Ok(Self { x, of, id })
         }
 
         pub fn handle(&self) -> RawWindowHandle {
@@ -888,6 +913,16 @@ mod holder {
                 .height((to.height as u32).max(1));
             self.x.configure_window(self.id, &at).ok();
             self.x.flush().ok();
+        }
+
+        /// The window it is in has this size and no other.
+        pub fn only(&self, all: (i32, i32)) -> Result<()> {
+            let mut hints = WmSizeHints::get_normal_hints(&self.x, self.of)?
+                .reply()?
+                .unwrap_or_default();
+            (hints.min_size, hints.max_size) = (Some(all), Some(all));
+            hints.set_normal_hints(&self.x, self.of)?.check()?;
+            Ok(())
         }
 
         pub fn show(&self, yes: bool) {
