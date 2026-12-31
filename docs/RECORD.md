@@ -126,10 +126,11 @@ ripple = true                   # what gets longer moves what comes after
 
 # master_at = 1               # how many tracks are over the master in the list; left out: all
 
-[tempo]                         # left out: 120, 4/4, and the timeline goes by the time
+[tempo]                         # left out: 120, 4/4, no grid
 bpm = 100.0                     # quarter notes in a minute, 20 to 400
 signature = "4/4"
-grid = "1/4"                    # bar, 1/2, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32; left out: the time
+ruler = "bars"                  # or "time"
+grid = "1/4"                    # bar, 1/2, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32; left out: none
 
 [master]                        # volume_db, pan, mute, solo, [[master.effect]]
 stereo = true                   # what comes out; false: left and right together
@@ -303,7 +304,10 @@ write it, `ctl bpm 100`) and its time signature (`ctl signature 6/8`). The metro
 playing and recording, and is never in an export. It counts one bar in before a recording; how many
 is in the settings (`ctl count_in 2`).
 
-The menu beside the magnet is the **grid** (`ctl grid 1/4`): **Time**, or bars and beats. With one, and
+The switch over the tracks, beside the ruler, says what the ruler shows: **Time**, down to the
+milliseconds when you zoom in, or **Bars** (`ctl ruler time|bars`).
+
+The menu beside the magnet is the **grid** (`ctl grid 1/4`, `ctl grid off`). With one, and
 **Snap** on (**J**), what is moved, cut, selected or clicked goes to the nearest line, and ← → go from line
 to line. To make a loop, select some bars, **Ctrl+C**, and **Ctrl+V** as many times as you want: each one
 begins where the last ends, in time, with the silence there was in the selection. **Ctrl+D** does it with a whole clip, that

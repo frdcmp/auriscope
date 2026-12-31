@@ -3,7 +3,7 @@
 
 use auriscope::analysis::pyramid::Bin;
 use auriscope::project::{GAP, MASTER, Project, Rack};
-use auriscope::tempo::Tempo;
+use auriscope::tempo::{Ruler, Tempo};
 use gpui_kit::{
     App, Bounds, ContentMask, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled,
     Window, canvas, fill, point, px,
@@ -520,8 +520,7 @@ struct Landed {
 
 struct Scene {
     view: View,
-    /// When it goes by them.
-    bars: Option<Tempo>,
+    tempo: Tempo,
     lanes: Lanes,
     parts: Vec<Parts>,
     scroll: f32,
@@ -809,7 +808,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     Some(Scene {
         flags,
         view,
-        bars: s.bars().copied(),
+        tempo: s.project().map(|p| p.tempo).unwrap_or_default(),
         lanes,
         parts,
         scroll: s.scroll,
@@ -826,11 +825,12 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
 }
 
 impl Scene {
-    /// The lines of time, or of bars and beats.
+    /// The ruler, or the lines under it: those things go on, when there is a grid.
     fn times(&self, b: Bounds<Pixels>, ruler: bool, window: &mut Window, cx: &mut App) {
-        match &self.bars {
-            Some(tempo) => beats(self.view, RATE, tempo, b, ruler, window, cx),
-            None => times(self.view, RATE, b, ruler, window, cx),
+        let bars = self.tempo.ruler == Ruler::Bars || (!ruler && self.tempo.grid.is_some());
+        match bars {
+            true => beats(self.view, RATE, &self.tempo, b, ruler, window, cx),
+            false => times(self.view, RATE, b, ruler, window, cx),
         }
     }
 }

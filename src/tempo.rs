@@ -143,13 +143,23 @@ impl Grid {
     }
 }
 
+/// What the ruler of the timeline says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ruler {
+    #[default]
+    Time,
+    Bars,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tempo {
     /// Quarter notes in a minute.
     pub bpm: f64,
     pub signature: Signature,
-    /// The lines of the timeline; none: it goes by the time.
+    pub ruler: Ruler,
+    /// The lines things go on; none: they go anywhere.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grid: Option<Grid>,
 }
@@ -159,6 +169,7 @@ impl Default for Tempo {
         Self {
             bpm: 120.0,
             signature: Signature::of(4, 4),
+            ruler: Ruler::Time,
             grid: None,
         }
     }
@@ -185,9 +196,12 @@ impl Tempo {
         self.beat() * f64::from(self.signature.beats)
     }
 
-    /// Between two lines.
+    /// Between two lines; without a grid, the beats.
     pub fn step(&self) -> f64 {
-        let quarters = self.grid.and_then(Grid::quarters);
+        let Some(grid) = self.grid else {
+            return self.beat();
+        };
+        let quarters = grid.quarters();
         quarters.map_or(self.bar(), |q| (q * self.quarter()).min(self.bar()))
     }
 
@@ -282,6 +296,7 @@ mod tests {
             bpm,
             signature: signature.parse().unwrap(),
             grid: Some(grid),
+            ..Tempo::default()
         }
     }
 

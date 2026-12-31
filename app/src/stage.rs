@@ -4,7 +4,7 @@
 use auriscope::analysis::amp_to_db;
 use auriscope::audio::input;
 use auriscope::project::{MASTER, Marker, Project, Rack, Track, VOLUME, bare, pair};
-use auriscope::tempo::{Grid, Signature};
+use auriscope::tempo::{Grid, Ruler, Signature};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -1668,6 +1668,19 @@ impl Shell {
         let add = press::menu(add, Side::Left, move |menu, _, _| {
             menus::add(&suite, shell.clone(), menu)
         });
+        let ruler = self.studio.read(cx).project().map(|p| {
+            let (says, to) = match p.tempo.ruler {
+                Ruler::Time => (text::RULER_TIME, Ruler::Bars),
+                Ruler::Bars => (text::RULER_BARS, Ruler::Time),
+            };
+            let suite = self.suite.clone();
+            press::button("ruler")
+                .ghost()
+                .xsmall()
+                .label(says)
+                .tooltip(text::RULER)
+                .on_click(move |_, _, cx| suite.press(Command::Ruler { to }, cx))
+        });
         v_flex()
             .id("names")
             .w(px(NAMES))
@@ -1687,8 +1700,10 @@ impl Shell {
                     .h(px(RULER))
                     .flex_none()
                     .px_2()
-                    .justify_between()
+                    .gap_1()
                     .child(heading(text::TRACKS))
+                    .child(div().flex_1())
+                    .children(ruler)
                     .child(add),
             )
             .child(
@@ -2319,11 +2334,11 @@ impl Shell {
             )
     }
 
-    /// What the timeline goes by, and where things snap.
+    /// The lines things go on.
     fn grid(&self, s: &Studio) -> impl IntoElement + use<> {
         let now = s.project().and_then(|p| p.tempo.grid);
         let name = |grid: Option<Grid>| match grid {
-            None => text::GRID_TIME,
+            None => text::NO_GRID,
             Some(Grid::Bar) => text::GRID_BAR,
             Some(grid) => grid.name(),
         };

@@ -483,7 +483,10 @@ pub enum Command {
     Signature {
         of: tempo::Signature,
     },
-    /// The lines of the timeline; none: it goes by the time.
+    Ruler {
+        to: tempo::Ruler,
+    },
+    /// The lines things go on; none: they go anywhere.
     Grid {
         to: Option<tempo::Grid>,
     },
@@ -840,8 +843,9 @@ Clips     clip NAME|N|next|previous                  move_clip SECONDS [TRACK]
           copy | cut_out       paste                 (cut_out: copy, and leave silence)
           volume DB            take N                undo | redo
 Tempo     bpm N                signature 4/4 | 6/8 ...
-          grid time|bar|1/2|1/4|1/8|1/8T|1/16|1/16T|1/32    (the lines of the timeline;
-                    with snap on, what is moved, cut, selected and pasted goes on them)
+          grid off|bar|1/2|1/4|1/8|1/8T|1/16|1/16T|1/32    (with snap on, what is moved,
+                    cut, selected and pasted goes on its lines)
+          ruler time|bars
           metronome on|off     count_in BARS         (before a recording; 0: none)
 Recording record [again]       stop                  wait
                     hear_others on|off   stop_returns on|off   (or stays where it stopped)
@@ -1285,12 +1289,19 @@ pub fn parse(words: &[String]) -> Result<Command> {
         "signature" => Command::Signature {
             of: word(1)?.parse()?,
         },
+        "ruler" => Command::Ruler {
+            to: match word(1)? {
+                "time" => tempo::Ruler::Time,
+                "bars" => tempo::Ruler::Bars,
+                other => bail!("{other}: time or bars"),
+            },
+        },
         "grid" => Command::Grid {
             to: match word(1)? {
-                "time" => None,
+                "off" => None,
                 name => Some(tempo::Grid::named(name).with_context(|| {
                     let all = tempo::Grid::ALL.map(tempo::Grid::name).join(", ");
-                    format!("{name}: time, or one of {all}")
+                    format!("{name}: off, or one of {all}")
                 })?),
             },
         },

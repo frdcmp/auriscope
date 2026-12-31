@@ -797,7 +797,7 @@ impl Studio {
         self.live.len() as f64 * BIN_SECS - self.lead
     }
 
-    /// The bars and beats, when the timeline goes by them.
+    /// The bars and beats, when there is a grid of them.
     pub fn bars(&self) -> Option<&Tempo> {
         let tempo = self.project().map(|p| &p.tempo);
         tempo.filter(|t| t.grid.is_some())
@@ -3219,6 +3219,12 @@ impl Studio {
             }
             Bpm { bpm } => self.set_tempo(|t| t.bpm = bpm)?,
             Signature { of } => self.set_tempo(|t| t.signature = of)?,
+            Ruler { to } => {
+                if let Some(s) = &mut self.session {
+                    s.project.tempo.ruler = to;
+                }
+                self.dirty = Some(Instant::now());
+            }
             Grid { to } => {
                 // As with the height of a track: Undo leaves it as it is.
                 if let Some(s) = &mut self.session {
