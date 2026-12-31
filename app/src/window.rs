@@ -25,6 +25,8 @@ use gpui_kit::{
     Subscription, WeakEntity, Window, canvas, div, px,
 };
 
+use auriscope::scan::Found;
+
 use crate::adding::{self, Adding};
 use crate::control::{Command, Page, Part, Rgb, Whose};
 use crate::floating::{self, Floats};
@@ -122,6 +124,9 @@ pub struct Shell {
     pub typing: Option<Typing>,
     /// An effect is being chosen.
     pub adding: Option<Adding>,
+    /// The plugins there are, once they were looked for.
+    pub plugins: Vec<Found>,
+    pub scanning: bool,
     /// What the right button opened.
     pub menu: Option<menus::Open>,
     /// The track that is about to be removed: it is asked.
@@ -263,6 +268,8 @@ impl Shell {
             lines: Default::default(),
             typing: None,
             adding: None,
+            plugins: Vec::new(),
+            scanning: false,
             menu: None,
             removing: None,
             wording: None,

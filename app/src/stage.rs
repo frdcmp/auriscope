@@ -1,8 +1,6 @@
 //! The Studio in the window: the effects at the left, the tracks and their
 //! clips under the pointer, and the deck at the bottom.
 
-use std::path::PathBuf;
-
 use auriscope::analysis::amp_to_db;
 use auriscope::audio::input;
 use auriscope::instrument;
@@ -20,7 +18,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, CursorStyle, Div, DragMoveEvent, Entity,
     Focusable as _, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, linear_color_stop,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, linear_color_stop,
     linear_gradient, px,
 };
 
@@ -28,7 +26,7 @@ use crate::control::{Command, Page, Said, Tool};
 use crate::floating::power;
 use crate::menus;
 use crate::rack::Knob;
-use crate::side::{adds, chain_menu, chain_name, choice, heading};
+use crate::side::{adds, asks, chain_menu, chain_name, choice, heading};
 use crate::studio::{Clip, Grip, Phase, RATE, Studio, pulled};
 use crate::suite::Suite;
 use crate::track::{
@@ -161,7 +159,13 @@ const LABEL: f32 = 64.0;
 
 /// What a track records from and where it goes, to be chosen; of a group what goes
 /// to it.
-fn route(suite: &Suite, s: &Studio, p: &Project, track: usize) -> impl IntoElement + use<> {
+fn route(
+    suite: &Suite,
+    s: &Studio,
+    p: &Project,
+    track: usize,
+    shell: WeakEntity<Shell>,
+) -> impl IntoElement + use<> {
     let (suite, plays) = (suite.clone(), suite.clone());
     let Some(t) = p.tracks.get(track) else {
         return v_flex();
@@ -220,7 +224,7 @@ fn route(suite: &Suite, s: &Studio, p: &Project, track: usize) -> impl IntoEleme
             v.child(line(text::INPUT).child(menu))
         })
         .when(!t.group, |v| {
-            let menu = instruments(&plays, t, s.prefs.instruments());
+            let menu = instrument(&plays, t, shell);
             v.child(line(text::INSTRUMENT).child(menu))
         })
         .when(t.group, |v| {
@@ -237,11 +241,10 @@ fn route(suite: &Suite, s: &Studio, p: &Project, track: usize) -> impl IntoEleme
         .child(line(text::OUTPUT).child(menu))
 }
 
-/// What plays the notes of a track, and its window. The folder is looked at when the
-/// list is opened.
-fn instruments(suite: &Suite, t: &Track, folder: PathBuf) -> impl IntoElement + use<> {
-    let (track, now) = (t.name.clone(), t.instrument.clone());
-    let said = now.as_ref().map_or(text::NONE.into(), ToString::to_string);
+/// What plays the notes of a track, and its window.
+fn instrument(suite: &Suite, t: &Track, shell: WeakEntity<Shell>) -> impl IntoElement + use<> {
+    let track = t.name.clone();
+    let now = t.instrument.as_ref();
     let edit = Command::ShowInstrument {
         on: true,
         track: Some(track.clone()),
@@ -253,39 +256,27 @@ fn instruments(suite: &Suite, t: &Track, folder: PathBuf) -> impl IntoElement + 
             .tooltip(text::EDIT_INSTRUMENT)
     });
     let beside = if edit.is_some() { 32. } else { 0. };
-    let wide = px(RACK - 24. - LABEL - 8. - beside);
-    let suite = suite.clone();
-    let menu = press::select("track-instrument", said, wide, move |menu, _, _| {
-        let item = |label: String, on, name: Option<String>| {
-            let (suite, track) = (suite.clone(), Some(track.clone()));
-            press::item(label, true)
-                .checked(on)
-                .on_click(move |_, _, cx| {
-                    let (name, track) = (name.clone(), track.clone());
-                    let new = name.is_some();
-                    suite.press(
-                        Command::Instrument {
-                            name,
-                            track: track.clone(),
-                        },
-                        cx,
-                    );
-                    if new {
-                        suite.press(Command::ShowInstrument { on: true, track }, cx);
-                    }
-                })
-        };
-        let menu = menu
-            .scrollable(true)
-            .item(item(text::NONE.into(), now.is_none(), None));
-        let all = instrument::all(&folder).into_iter();
-        all.fold(menu, |menu, i| {
-            let is = now.as_ref().is_some_and(|n| n.plugin == i.plugin);
-            let name = Some(i.plugin.to_string_lossy().into_owned());
-            menu.item(item(i.to_string(), is, name))
-        })
+    // The sound says more than what plays it.
+    let preset = now.and_then(|i| i.preset.as_deref());
+    let label = match (now, preset) {
+        (None, _) => text::NONE.into(),
+        (Some(i), None) => i.to_string(),
+        (Some(_), Some(preset)) => instrument::parts(preset).1.to_owned(),
+    };
+    let all = now.map(|i| match preset {
+        Some(preset) => format!("{i}: {preset}"),
+        None => i.to_string(),
     });
-    h_flex().gap_1().child(menu).children(edit)
+    let button = press::button("track-instrument")
+        .small()
+        .w(px(RACK - 24. - LABEL - 8. - beside))
+        .label(label)
+        .dropdown_caret(true)
+        .when_some(all, Button::tooltip);
+    let button = asks(button, shell, move |this, at, window, cx| {
+        this.ask_instrument(at, track.clone(), window, cx);
+    });
+    h_flex().gap_1().child(button).children(edit)
 }
 
 /// What goes to the master, and what plays it.
@@ -1442,7 +1433,10 @@ impl Shell {
         let any = !effects.is_empty();
         let flows = s.flows();
         let route = match rack {
-            Rack::Track => project.map(|p| route(suite, s, p, s.track).into_any_element()),
+            Rack::Track => project.map(|p| {
+                let shell = cx.entity().downgrade();
+                route(suite, s, p, s.track, shell).into_any_element()
+            }),
             Rack::Master => project.map(|p| into_master(s, p).into_any_element()),
             Rack::Clip => None,
         };

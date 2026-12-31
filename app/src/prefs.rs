@@ -209,6 +209,11 @@ impl Prefs {
     }
 }
 
+/// What is known of the plugins.
+pub fn plugins() -> Option<PathBuf> {
+    file("plugins.json")
+}
+
 fn home() -> PathBuf {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     PathBuf::from(home.unwrap_or_default())

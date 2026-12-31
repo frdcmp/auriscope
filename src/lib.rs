@@ -14,6 +14,7 @@ pub mod mix;
 pub mod plot;
 pub mod project;
 pub mod report;
+pub mod scan;
 pub mod sheet;
 pub mod take;
 pub mod tempo;

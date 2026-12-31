@@ -3240,11 +3240,18 @@ impl Studio {
                 let of = self.lane(track.as_deref())?;
                 self.change("", |s| s.project.route(of, &to))?;
             }
-            Instrument { name, track } => {
+            Instrument {
+                name,
+                track,
+                preset,
+            } => {
                 let of = self.lane(track.as_deref())?;
                 let folder = self.prefs.instruments();
                 let new = name.map(|n| instrument::find(&folder, &n));
                 let new = new.transpose().map_err(said)?;
+                let preset = new.as_ref().zip(preset);
+                let preset = preset.map(|(i, name)| instrument::preset(&folder, &i.plugin, &name));
+                let preset = preset.transpose().map_err(said)?;
                 // One that could not play is asked again.
                 self.voices.retain(|_, v| v.is_some());
                 self.change("", |s| {
@@ -3256,7 +3263,10 @@ impl Studio {
                     // Instruments have two channels, unless there are recordings here.
                     p.tracks[of].stereo |= new.is_some() && !p.clips.iter().any(own);
                     p.tracks[of].instrument = new;
-                    Ok(())
+                    match &preset {
+                        Some((name, file)) => s.set_instrument(of, file, Some(name)),
+                        None => Ok(()),
+                    }
                 })?;
             }
             InstrumentOn { on, track } => self.instrument_on(on, track.as_deref())?,

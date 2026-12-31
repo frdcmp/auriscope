@@ -285,6 +285,8 @@ pub enum Command {
     Instrument {
         name: Option<String>,
         track: Option<String>,
+        /// One of its presets, to begin with.
+        preset: Option<String>,
     },
     /// Whether it plays.
     InstrumentOn {
@@ -883,7 +885,9 @@ Clips     clip NAME|N|next|previous                  move_clip SECONDS [TRACK]
                     split | join         cut | silence | crop  pauses | trim | whole
           copy | cut_out       paste                 (cut_out: copy, and leave silence)
           volume DB            take N                undo | redo
-Notes     instrument NAME|FILE.vst3|none [TRACK]     instruments    (those there are)
+Notes     instrument NAME|FILE.vst3|none [TRACK [PRESET]]
+          instruments [again]  the plugins there are: `plays` are instruments;
+                               again: asks them all anew
           instrument_preset NAME|FILE.vstpreset [TRACK]
           instrument_presets NAME                    (those there are of an instrument)
           instrument_on on|off [TRACK]               show_instrument | hide_instrument [TRACK]
@@ -1173,6 +1177,7 @@ pub fn parse(words: &[String]) -> Result<Command> {
                 name => Some(name.into()),
             },
             track: more(2),
+            preset: more(3),
         },
         "instrument_on" => Command::InstrumentOn {
             on: on(1)?,
@@ -1597,11 +1602,11 @@ mod socket {
 
 pub use socket::{ask, serve};
 
-/// The names of the instruments there are, as JSON.
-pub fn instruments() -> String {
+/// The plugins there are, as JSON; `again`: those that are known are asked too.
+pub fn instruments(again: bool) -> String {
     let folder = crate::prefs::Prefs::load().instruments();
-    let all = auriscope::instrument::all(&folder);
-    let all: Vec<_> = all.iter().map(ToString::to_string).collect();
+    let kept = crate::prefs::plugins().unwrap_or_default();
+    let all = auriscope::scan::scan(&folder, &kept, again, |_| {});
     serde_json::to_string(&all).unwrap_or_default()
 }
 

@@ -59,6 +59,7 @@ const LOG: &str = "warn,fontdb=error,gpui::text_system=error,zbus=error";
 
 fn main() -> ExitCode {
     auriscope::instrument::serve();
+    auriscope::scan::serve();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(LOG)).init();
     plugin::serve();
     update::begin();
@@ -81,7 +82,9 @@ fn main() -> ExitCode {
             }
             let answer = match words[0].as_str() {
                 "wait" => control::wait(),
-                "instruments" => Ok(control::instruments()),
+                "instruments" => Ok(control::instruments(
+                    words.get(1).is_some_and(|w| w == "again"),
+                )),
                 "instrument_presets" if words.len() > 1 => Ok(control::presets(&words[1])),
                 _ => control::parse(&words).and_then(|c| control::ask(&c)),
             };

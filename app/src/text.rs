@@ -24,6 +24,12 @@ pub const TEMPLATE_NAME: &str = "Voice lines.xlsx";
 pub const OPENING: &str = "Opening";
 pub const PLAYING_NOTES: &str = "Rendering";
 pub const INSTRUMENT: &str = "Instrument";
+pub const FIND_INSTRUMENT: &str = "Find an instrument or a preset";
+pub const NO_SUCH_INSTRUMENT: &str = "No instrument like that";
+pub const PLUGINS: &str = "Plugins";
+pub const SCAN: &str = "Scan again";
+pub const SCANNING: &str = "Scanning…";
+pub const REMOVE_INSTRUMENT: &str = "Remove instrument";
 pub const EDIT_INSTRUMENT: &str = "Edit instrument";
 pub const PRESETS: &str = "Presets";
 pub const NO_PRESETS: &str = "No presets";
@@ -648,3 +654,18 @@ pub fn version_kept(name: &str) -> String {
 }
 
 pub const CANCEL: &str = "Cancel";
+
+pub fn cannot_open(why: &str) -> String {
+    format!("Can't be opened: {why}")
+}
+
+pub fn presets_of(plugin: &str) -> String {
+    format!("{plugin} presets")
+}
+
+pub fn no_plugins(folder: &std::path::Path) -> String {
+    format!(
+        "No instruments yet. VST3 plugins go in {}",
+        folder.display()
+    )
+}

@@ -23,6 +23,8 @@ use crate::midi::Score;
 pub use vst3_host;
 
 const ASKED: &str = "--play-instrument";
+/// What stands before the reason, when one of these fails.
+pub(crate) const WHY: &str = "auriscope says:";
 const BLOCK: usize = 512;
 /// A plugin that takes longer has stopped.
 const PATIENCE: Duration = Duration::from_secs(120);
@@ -55,13 +57,25 @@ pub struct Instrument {
     pub preset: Option<String>,
 }
 
+impl Instrument {
+    /// As it begins.
+    pub fn new(plugin: PathBuf) -> Self {
+        Self {
+            plugin,
+            on: true,
+            state: None,
+            preset: None,
+        }
+    }
+}
+
 impl fmt::Display for Instrument {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&stem(&self.plugin))
     }
 }
 
-fn stem(file: &Path) -> String {
+pub(crate) fn stem(file: &Path) -> String {
     let stem = file.file_stem().unwrap_or_default();
     stem.to_string_lossy().into_owned()
 }
@@ -96,16 +110,28 @@ fn called<'a, T>(all: &'a [T], name: &str, of: impl Fn(&T) -> String) -> Option<
     all.iter().find(is).or_else(|| all.iter().find(has))
 }
 
-/// All there are in a folder, in its `plugins`.
+/// The files of the plugins: in the `plugins` of a folder, and where the system has
+/// them. One that is in more places is taken from the first.
+pub fn files(folder: &Path) -> Vec<PathBuf> {
+    files_in(folder, vst3_host::discovery::scan_standard_paths())
+}
+
+fn files_in(folder: &Path, more: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = Vec::new();
+    for folder in std::iter::once(folder.join("plugins")).chain(more) {
+        for file in inside(&folder, "vst3", 2) {
+            if !all.iter().any(|a| a.file_name() == file.file_name()) {
+                all.push(file);
+            }
+        }
+    }
+    all
+}
+
+/// All there are.
 pub fn all(folder: &Path) -> Vec<Instrument> {
-    let plugins = inside(&folder.join("plugins"), "vst3", 2);
-    let new = |plugin| Instrument {
-        plugin,
-        on: true,
-        state: None,
-        preset: None,
-    };
-    plugins.into_iter().map(new).collect()
+    let plugins = files(folder);
+    plugins.into_iter().map(Instrument::new).collect()
 }
 
 /// By its name or a part of it, or by its file.
@@ -115,17 +141,15 @@ pub fn find(folder: &Path, name: &str) -> Result<Instrument> {
         if !path.exists() || !ends(path, "vst3") {
             bail!("{name} is no VST3 plugin");
         }
-        return Ok(Instrument {
-            plugin: path.into(),
-            on: true,
-            state: None,
-            preset: None,
-        });
+        return Ok(Instrument::new(path.into()));
     }
     let found = called(&all(folder), name, ToString::to_string).cloned();
     found.with_context(|| {
         let folder = folder.join("plugins");
-        format!("no plugin in {} is called “{name}”", folder.display())
+        format!(
+            "there is no plugin called “{name}”; they go in {}",
+            folder.display()
+        )
     })
 }
 
@@ -183,12 +207,16 @@ struct Request {
     rate: u32,
 }
 
-/// The notes of a `.mid` file, played at this tempo and rate: two channels.
-pub fn play(instrument: &Instrument, score: &Path, bpm: f64, rate: u32) -> Result<Vec<Vec<f32>>> {
+/// A file for what a process like this one makes.
+pub(crate) fn aside(what: &str) -> PathBuf {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let n = COUNT.fetch_add(1, Ordering::Relaxed);
-    let own = format!("auriscope-play-{}-{n}", std::process::id());
-    let to = std::env::temp_dir().join(own);
+    std::env::temp_dir().join(format!("auriscope-{what}-{}-{n}", std::process::id()))
+}
+
+/// The notes of a `.mid` file, played at this tempo and rate: two channels.
+pub fn play(instrument: &Instrument, score: &Path, bpm: f64, rate: u32) -> Result<Vec<Vec<f32>>> {
+    let to = aside("play");
     let request = serde_json::to_string(&Request {
         instrument: instrument.clone(),
         score: score.into(),
@@ -196,7 +224,8 @@ pub fn play(instrument: &Instrument, score: &Path, bpm: f64, rate: u32) -> Resul
         bpm,
         rate,
     })?;
-    let played = run(Command::new(own_program()?).arg(ASKED).arg(request)).and_then(|()| {
+    let mut command = Command::new(own_program()?);
+    let played = run(command.arg(ASKED).arg(request), PATIENCE).and_then(|()| {
         let bytes = std::fs::read(&to).context("it played nothing")?;
         let samples = bytes.as_chunks::<4>().0.iter();
         let samples: Vec<f32> = samples.map(|b| f32::from_le_bytes(*b)).collect();
@@ -216,12 +245,8 @@ pub fn own_program() -> Result<PathBuf> {
 }
 
 /// What it says when it fails is its last line.
-fn run(command: &mut Command) -> Result<()> {
-    let log = std::env::temp_dir().join(format!(
-        "auriscope-play-{}-{:?}.log",
-        std::process::id(),
-        std::thread::current().id()
-    ));
+pub(crate) fn run(command: &mut Command, patience: Duration) -> Result<()> {
+    let log = aside("log");
     let out = std::fs::File::create(&log)?;
     let mut child = command
         .stdin(Stdio::null())
@@ -233,7 +258,7 @@ fn run(command: &mut Command) -> Result<()> {
         if let Some(status) = child.try_wait()? {
             break Some(status);
         }
-        if since.elapsed() > PATIENCE {
+        if since.elapsed() > patience {
             child.kill().ok();
             child.wait().ok();
             break None;
@@ -247,7 +272,7 @@ fn run(command: &mut Command) -> Result<()> {
         None => bail!("the plugin did not answer"),
         Some(_) => {
             let said = String::from_utf8_lossy(&said);
-            let why = said.lines().rev().find_map(|l| l.strip_prefix(ASKED));
+            let why = said.lines().rev().find_map(|l| l.strip_prefix(WHY));
             bail!("{}", why.map_or("the plugin crashed", str::trim))
         }
     }
@@ -265,7 +290,7 @@ pub fn serve() {
         .map_err(Into::into)
         .and_then(|r| perform(&r));
     if let Err(e) = &done {
-        eprintln!("\n{ASKED} {}", format!("{e:#}").replace('\n', " "));
+        eprintln!("\n{WHY} {}", format!("{e:#}").replace('\n', " "));
     }
     std::process::exit(i32::from(done.is_err()));
 }
@@ -389,8 +414,15 @@ mod tests {
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
             std::fs::write(f, "").unwrap();
         }
-        let names: Vec<_> = all(&dir).iter().map(ToString::to_string).collect();
-        assert_eq!(names, ["Drums", "Synth"]);
+        // And elsewhere: the same is not there twice.
+        let more = dir.join("system");
+        for f in ["Synth.vst3", "Other.vst3"] {
+            std::fs::create_dir_all(more.join(f)).unwrap();
+        }
+        let files = files_in(&dir, vec![more, dir.join("nowhere")]);
+        let names: Vec<_> = files.iter().map(|f| stem(f)).collect();
+        assert_eq!(names, ["Drums", "Synth", "Other"]);
+        assert!(files[1].starts_with(dir.join("plugins")));
         let synth = find(&dir, "syn").unwrap().plugin;
         assert!(find(&dir, "piano").is_err() && find(&dir, "/nowhere.vst3").is_err());
         let names: Vec<_> = presets(&dir, &synth).into_iter().map(|p| p.0).collect();

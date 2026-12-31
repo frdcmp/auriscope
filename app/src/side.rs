@@ -17,8 +17,9 @@ use gpui_kit::component::{Icon, IconName, Selectable as _, Side, Sizable as _, h
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Bounds, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, ObjectFit, ParentElement, ScrollEvent, SharedString,
-    StatefulInteractiveElement as _, Styled, StyledImage as _, Window, canvas, div, img, px,
+    MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels, Point, ScrollEvent,
+    SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, WeakEntity, Window,
+    canvas, div, img, px,
 };
 
 use crate::control::{Command, OVERLAPS, Panel};
@@ -1135,12 +1136,24 @@ pub fn chain_name(shell: &Shell) -> Option<AnyElement> {
 
 /// A button that asks which effect to add.
 pub fn adds(button: Button, master: bool, cx: &mut Context<Shell>) -> gpui_kit::Div {
-    // Where the button is: the list opens under it, wherever it is pressed.
+    let shell = cx.entity().downgrade();
+    asks(button, shell, move |this, at, window, cx| {
+        this.ask_effect(at, master, window, cx);
+    })
+}
+
+/// A button under which a list opens, wherever on it it is pressed.
+pub fn asks(
+    button: Button,
+    shell: WeakEntity<Shell>,
+    ask: impl Fn(&mut Shell, Point<Pixels>, &mut Window, &mut Context<Shell>) + 'static,
+) -> gpui_kit::Div {
     let place = Rc::new(Cell::new(Bounds::default()));
     let seen = place.clone();
-    let button = button.on_click(cx.listener(move |this, _, window, cx| {
-        this.ask_effect(place.get().bottom_left(), master, window, cx);
-    }));
+    let button = button.on_click(move |_, window, cx| {
+        let at = place.get().bottom_left();
+        shell.update(cx, |this, cx| ask(this, at, window, cx)).ok();
+    });
     div()
         .relative()
         .child(

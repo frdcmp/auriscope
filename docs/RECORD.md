@@ -327,11 +327,13 @@ plugin, chosen at the left. Drop a `.mid` on a track or **Import** it: its first
 others on a new track. The clips are cut, copied, looped and mixed like all others, go with the BPM, and are
 exported as they are heard. With no instrument they are silent.
 
-Instruments are looked for in the music folder, or in another one (settings, *Playback and recording*): the
-VST3 plugins in its `plugins/`. They have to be for the system Auriscope runs on. Sampled instruments (`.sfz`)
+The list of instruments is as that of the effects: write a part of a name, or choose a group. It has the plugins
+and all their presets. Plugins are looked for in `plugins/` in the music folder, or in another one (settings,
+*Playback and recording*), and where the system has them, as `~/.vst3`. A new one is there the next time the list
+opens; one that can't be opened says why, and **Scan again** asks all of them anew. They have to be for the system Auriscope runs on. Sampled instruments (`.sfz`)
 are opened in one that plays them, as [sfizz](https://sfz.tools/sfizz/), that is free.
 
-Choosing an instrument opens its **window**, and so does the piano beside it. It is the same around every plugin:
+Choosing a plugin opens its **window**, and so does the piano beside it. It is the same around every plugin:
 the plugin's own screen, and over it a switch, the presets, **Save as…** and **Parameters**, that has all there is
 to set, also of a plugin with no screen. Its own keyboard is heard. What is changed there is saved in the
 project a moment later, and the clips are played anew; Undo takes it back. On Linux the window needs X11 or Xwayland.
@@ -342,8 +344,9 @@ A plugin runs in a process of its own: one that breaks is said, and Auriscope go
 The notes are written from outside, by a person or an AI, in beats from the start of the clip:
 
 ```bash
-auriscope ctl instruments                       # those there are
+auriscope ctl instruments                       # the plugins there are; `instruments again`: scans anew
 auriscope ctl instrument sfizz Bass             # by a part of its name, for the track Bass
+auriscope ctl instrument sfizz Bass Pick        # with one of its presets
 auriscope ctl instrument_presets sfizz          # its presets
 auriscope ctl instrument_preset Fingers Bass    # one of them, or a .vstpreset file
 auriscope ctl show_instrument Bass              # its window; hide_instrument
