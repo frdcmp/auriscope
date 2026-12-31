@@ -627,7 +627,13 @@ impl Face {
                 .when(now, |d| d.bg(theme::raised()).text_color(theme::accent()))
                 .hover(|d| d.bg(theme::hover()))
                 .child(instrument::parts(name).1.to_owned())
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(i, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pick(i, cx);
+                    // The list has done what it was opened for.
+                    if this.error.is_none() {
+                        this.go(Page::Presets, cx);
+                    }
+                }))
         };
         let head = |title: String| {
             let head = div().flex_none().px_3().pt_2().text_color(theme::dim());
