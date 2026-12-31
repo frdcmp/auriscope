@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Context as _, Result};
 use auriscope::instrument;
@@ -57,6 +58,42 @@ impl Front {
     }
 }
 
+static SCALE: AtomicU32 = AtomicU32::new(0);
+
+/// How large things are drawn, as Auriscope's own window has it.
+pub fn set_scale(scale: f32) {
+    SCALE.store(scale.to_bits(), Ordering::Relaxed);
+}
+
+#[cfg(target_os = "linux")]
+fn scale() -> f32 {
+    Some(f32::from_bits(SCALE.load(Ordering::Relaxed)))
+        .filter(|s| *s >= 1.0)
+        .unwrap_or(1.0)
+}
+
+/// Whether what X11 windows draw is shown as it is, not made larger by the desktop:
+/// then they are told of a display with all the pixels it has.
+#[cfg(target_os = "linux")]
+fn own_pixels(x: &impl x11rb::connection::Connection, root: u32) -> Result<bool> {
+    use x11rb::protocol::randr::ConnectionExt as _;
+    let all = x.randr_get_screen_resources_current(root)?.reply()?;
+    for output in all.outputs {
+        let output = x.randr_get_output_info(output, 0)?.reply()?;
+        let best = output.modes.first();
+        let best = best.and_then(|m| all.modes.iter().find(|a| a.id == *m));
+        if output.crtc == 0 {
+            continue;
+        }
+        let now = x.randr_get_crtc_info(output.crtc, 0)?.reply()?;
+        let long = |w: u16, h: u16| w.max(h);
+        if best.is_some_and(|b| long(b.width, b.height) != long(now.width, now.height)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The screens of plugins are X11's, and so is what is around them.
 #[cfg(target_os = "linux")]
 fn on_x11(command: &mut Command) -> Result<()> {
@@ -72,10 +109,11 @@ fn on_x11(command: &mut Command) -> Result<()> {
         || [SCALE, "GDK_SCALE"]
             .iter()
             .any(|v| std::env::var_os(v).is_some());
-    // Under Wayland it is made larger by the desktop. By the size of the display it
-    // would be done twice.
+    // Under Wayland most desktops make it larger. By the size of the display it would
+    // be done twice.
     if !set && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        command.env(SCALE, "1");
+        let scale = if own_pixels(&x, root)? { scale() } else { 1.0 };
+        command.env(SCALE, scale.to_string());
     }
     command.env_remove("WAYLAND_DISPLAY");
     Ok(())

@@ -335,7 +335,7 @@ on Linux those for Windows work through [yabridge](https://github.com/robbert-vd
 instruments (`.sfz`) are opened in one that plays them, as [sfizz](https://sfz.tools/sfizz/), that is free.
 
 Choosing a plugin opens its **window**, and so does the piano beside it. It is the same around every plugin:
-the plugin's own screen, and over it a switch, the presets, **Save as…** and **Parameters**, that has all there is
+the plugin's own screen, and over it a switch, the list of presets, **Save as…** and **Parameters**, that has all there is
 to set, also of a plugin with no screen. Its own keyboard is heard. What is changed there is saved in the
 project a moment later, and the clips are played anew; Undo takes it back. On Linux the window needs X11 or Xwayland.
 

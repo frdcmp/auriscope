@@ -28,9 +28,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, SharedString,
-    Size, StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowBounds,
-    WindowKind, WindowOptions, canvas, div, px, size, uniform_list,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, ScrollHandle,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    WindowBounds, WindowKind, WindowOptions, canvas, div, px, size, uniform_list,
 };
 use serde::{Deserialize, Serialize};
 
@@ -173,7 +173,6 @@ fn open(all: Shown, cx: &mut App) -> Result<()> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Page {
     Screen,
-    Presets,
     Values,
 }
 
@@ -212,6 +211,14 @@ struct Face {
     pulled: Option<u32>,
     values: Vec<Value>,
     picks: Vec<(String, Pick)>,
+    /// The list of them is open; it has the keys.
+    menu: Option<Subscription>,
+    list: ScrollHandle,
+    /// Where its button is, and the list itself.
+    under: Rc<Cell<Bounds<Pixels>>>,
+    over: Rc<Cell<Option<Bounds<Pixels>>>>,
+    #[cfg(target_os = "linux")]
+    mover: Option<holder::Mover>,
     naming: Option<(Entity<InputState>, Subscription)>,
     /// Of how it is set: what Auriscope knows, and what was seen last.
     known: Option<u64>,
@@ -288,6 +295,12 @@ impl Face {
             pulled: None,
             values: Vec::new(),
             picks: Vec::new(),
+            menu: None,
+            list: ScrollHandle::new(),
+            under: Rc::default(),
+            over: Rc::default(),
+            #[cfg(target_os = "linux")]
+            mover: None,
             naming: None,
             known: None,
             seen: None,
@@ -323,6 +336,10 @@ impl Face {
             // It takes what is changed only while it plays.
             let mut out = vec![vec![0.0; 512]; 2];
             Live(self.plugin.clone(), self.all.rate).read(0, &mut out, 512);
+        }
+        #[cfg(target_os = "linux")]
+        if self.mover.as_mut().is_some_and(|m| !m.follow()) {
+            self.mover = None;
         }
         self.place(window, cx);
         if self.looked.elapsed() > SETTLED {
@@ -373,7 +390,19 @@ impl Face {
                 width: f(room.size.width),
                 height: f(room.size.height),
             });
-            editor.show(self.page == Page::Screen);
+            let over = self.over.get().filter(|_| self.menu.is_some());
+            let over = over.map(|b| EditorRect {
+                x: f(b.origin.x - room.origin.x),
+                y: f(b.origin.y - room.origin.y),
+                width: f(b.size.width),
+                height: f(b.size.height),
+            });
+            if editor.uncover(over) {
+                cx.notify();
+            }
+            // Where nothing can be shown over the plugin, it makes room for the list.
+            let hidden = cfg!(not(target_os = "linux")) && self.menu.is_some();
+            editor.show(self.page == Page::Screen && !hidden);
         }
         hold(&self.plugin).service_run_loop();
     }
@@ -504,10 +533,49 @@ impl Face {
         if self.page == Page::Values {
             self.read_values();
         }
-        if self.page == Page::Presets {
+        cx.notify();
+    }
+
+    /// Opens the list of the presets, or closes it.
+    fn list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.over.set(None);
+        if self.menu.take().is_none() {
             self.find_picks();
+            let now = self.all.preset.as_ref();
+            let now = now.and_then(|n| self.picks.iter().position(|p| p.0 == *n));
+            self.list = ScrollHandle::new();
+            if let Some(i) = now {
+                self.list.scroll_to_item(i);
+            }
+            let (face, here) = (cx.entity().downgrade(), window.window_handle());
+            self.menu = Some(cx.intercept_keystrokes(move |e, window, cx| {
+                if window.window_handle() == here && e.keystroke.key == "escape" {
+                    face.update(cx, |this, cx| this.shut(cx)).ok();
+                    cx.stop_propagation();
+                }
+            }));
         }
         cx.notify();
+    }
+
+    fn shut(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.over.set(None);
+        cx.notify();
+    }
+
+    /// By its title, to be moved. Hyprland says it moves the windows of X11 that ask
+    /// for it, and does not.
+    fn held(&mut self, window: &Window) {
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() && !window.default_prevented()
+        {
+            use raw_window_handle::HasWindowHandle;
+            let of = HasWindowHandle::window_handle(window).ok();
+            self.mover = of.and_then(|w| holder::Mover::new(w.as_raw()).ok());
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = window;
     }
 
     fn start_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -599,8 +667,16 @@ impl Face {
             .flex_1()
             .label(now.unwrap_or_else(|| text::PRESETS.into()))
             .dropdown_caret(true)
-            .selected(self.page == Page::Presets)
-            .on_click(cx.listener(|this, _, _, cx| this.go(Page::Presets, cx)));
+            .selected(self.menu.is_some())
+            .on_click(cx.listener(|this, _, window, cx| this.list(window, cx)));
+        let under = self.under.clone();
+        let place = canvas(move |b, _, _| under.set(b), |_, (), _, _| {});
+        let name = h_flex()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .child(place.absolute().inset_0())
+            .child(name);
         let save = press::button("preset-save").small().label(text::SAVE_AS);
         let values = press::button("values")
             .small()
@@ -614,7 +690,8 @@ impl Face {
             .when(self.screen.is_some(), |r| r.child(values))
     }
 
-    fn presets(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The list of the presets, under its button and over the plugin.
+    fn presets(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let line = |i: usize, name: &String| {
             let now = self.all.preset.as_ref() == Some(name);
             h_flex()
@@ -629,15 +706,12 @@ impl Face {
                 .child(instrument::parts(name).1.to_owned())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.pick(i, cx);
-                    // The list has done what it was opened for.
-                    if this.error.is_none() {
-                        this.go(Page::Presets, cx);
-                    }
+                    this.shut(cx);
                 }))
         };
         let head = |title: String| {
-            let head = div().flex_none().px_3().pt_2().text_color(theme::dim());
-            head.child(title).into_any_element()
+            let head = div().px_3().pt_2().text_size(px(11.));
+            head.text_color(theme::dim()).child(title)
         };
         // Under the folder they are in.
         let mut all = Vec::new();
@@ -648,21 +722,48 @@ impl Face {
                 (Pick::File(_), "") => text::OWN_CHAINS,
                 (Pick::File(_), folder) => folder,
             };
-            if last.replace(title) != Some(title) {
-                all.push(head(title.to_owned()));
-            }
-            all.push(line(i, name).into_any_element());
+            let head = (last.replace(title) != Some(title)).then(|| head(title.to_owned()));
+            all.push(v_flex().flex_none().children(head).child(line(i, name)));
         }
-        v_flex()
-            .id("all-presets")
-            .size_full()
-            .p_1()
-            .text_size(px(13.))
-            .overflow_y_scroll()
-            .children(all)
-            .when(self.picks.is_empty(), |d| {
-                d.child(div().p_3().text_color(theme::dim()).child(text::NO_PRESETS))
-            })
+        let (under, over) = (self.under.get(), self.over.clone());
+        let top = under.bottom() + px(4.);
+        let place = canvas(move |b, _, _| over.set(Some(b)), |_, (), _, _| {});
+        let card = div()
+            .absolute()
+            .left(under.left())
+            .top(top)
+            .w(under.size.width)
+            .occlude()
+            .border_1()
+            .border_color(theme::line())
+            .bg(theme::panel())
+            .child(
+                v_flex()
+                    .id("all-presets")
+                    .max_h(window.viewport_size().height - top - px(10.))
+                    .p_1()
+                    .text_size(px(13.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.list)
+                    .children(all)
+                    .when(self.picks.is_empty(), |d| {
+                        d.child(div().p_3().text_color(theme::dim()).child(text::NO_PRESETS))
+                    }),
+            )
+            .child(place.absolute().inset_0());
+        // Pressing beside it only closes it.
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.prevent_default();
+                    this.shut(cx);
+                }),
+            )
+            .child(card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
     }
 
     fn all_values(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -767,9 +868,9 @@ impl Render for Face {
             Page::Screen => {
                 body.child(canvas(move |b, _, _| room.set(Some(b)), |_, (), _, _| {}).size_full())
             }
-            Page::Presets => body.child(self.presets(cx)),
             Page::Values => body.child(self.all_values(cx)),
         };
+        let list = self.menu.is_some().then(|| self.presets(window, cx));
         let error = self.error.clone().map(|e| {
             div()
                 .flex_none()
@@ -792,10 +893,14 @@ impl Render for Face {
                     None => this.pulled = None,
                 }
             }))
-            .child(title.h(px(TITLE)))
+            .child(div().flex_none().child(title.h(px(TITLE))).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, _| this.held(window)),
+            ))
             .child(self.row(cx))
             .children(error)
             .child(body)
+            .children(list)
     }
 }
 
@@ -804,6 +909,8 @@ struct Screen {
     inside: EmbeddedEditor,
     at: Option<EditorRect>,
     seen: bool,
+    /// Where something else is shown over it.
+    over: Option<EditorRect>,
     #[cfg(target_os = "linux")]
     holder: holder::Holder,
 }
@@ -826,6 +933,7 @@ impl Screen {
             inside: EmbeddedEditor::embed(plugin.clone(), window, first)?,
             at: None,
             seen: true,
+            over: None,
             #[cfg(target_os = "linux")]
             holder,
         })
@@ -845,6 +953,19 @@ impl Screen {
             }
         };
         self.inside.set_rect(to);
+    }
+
+    /// Leaves this part to what is under it, with all that is pressed. Whether that
+    /// is new.
+    fn uncover(&mut self, over: Option<EditorRect>) -> bool {
+        if std::mem::replace(&mut self.over, over) == over {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(all) = self.at {
+            self.holder.uncover(all, over).ok();
+        }
+        true
     }
 
     fn show(&mut self, yes: bool) {
@@ -868,13 +989,94 @@ mod holder {
     use raw_window_handle::{RawWindowHandle, XcbWindowHandle};
     use x11rb::connection::Connection as _;
     use x11rb::properties::WmSizeHints;
+    use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
     use x11rb::protocol::xproto::{
-        ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, WindowClass,
+        ClipOrdering, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, KeyButMask,
+        Rectangle, WindowClass,
     };
     use x11rb::rust_connection::RustConnection;
 
     /// Of the panel.
     const BACK: u32 = 0x0014_151a;
+
+    fn number(of: RawWindowHandle) -> Result<u32> {
+        Ok(match of {
+            RawWindowHandle::Xcb(h) => h.window.get(),
+            RawWindowHandle::Xlib(h) => u32::try_from(h.window)?,
+            _ => bail!("the window of a plugin needs X11 (Xwayland)"),
+        })
+    }
+
+    /// Moves a window with the pointer, as long as its button is down.
+    pub struct Mover {
+        x: RustConnection,
+        root: u32,
+        of: u32,
+        /// From the pointer to the corner of the window, and where that is.
+        from: (i32, i32),
+        at: (i32, i32),
+    }
+
+    impl Mover {
+        pub fn new(of: RawWindowHandle) -> Result<Self> {
+            let of = number(of)?;
+            let (x, screen) = x11rb::connect(None)?;
+            let root = x.setup().roots[screen].root;
+            let now = x.query_pointer(of)?.reply()?;
+            let from = (-i32::from(now.win_x), -i32::from(now.win_y));
+            let at = (
+                i32::from(now.root_x) + from.0,
+                i32::from(now.root_y) + from.1,
+            );
+            Ok(Self {
+                x,
+                root,
+                of,
+                from,
+                at,
+            })
+        }
+
+        /// Whether it is still held.
+        pub fn follow(&mut self) -> bool {
+            let now = self.x.query_pointer(self.root).ok();
+            let Some(now) = now.and_then(|n| n.reply().ok()) else {
+                return false;
+            };
+            let to = (
+                i32::from(now.root_x) + self.from.0,
+                i32::from(now.root_y) + self.from.1,
+            );
+            if std::mem::replace(&mut self.at, to) != to {
+                let to = ConfigureWindowAux::new().x(to.0).y(to.1);
+                self.x.configure_window(self.of, &to).ok();
+                self.x.flush().ok();
+            }
+            now.mask.contains(KeyButMask::BUTTON1)
+        }
+    }
+
+    /// What is left of it around a part.
+    pub fn around(all: EditorRect, part: EditorRect) -> Vec<Rectangle> {
+        let end = |from: f32, long: f32, most: f32| (from + long).ceil().clamp(0.0, most);
+        let (w, h) = (all.width, all.height);
+        let (left, top) = (part.x.floor().clamp(0.0, w), part.y.floor().clamp(0.0, h));
+        let (right, bottom) = (end(part.x, part.width, w), end(part.y, part.height, h));
+        let parts = [
+            (0.0, 0.0, w, top),
+            (0.0, top, left, bottom - top),
+            (right, top, w - right, bottom - top),
+            (0.0, bottom, w, h - bottom),
+        ];
+        let some = parts.into_iter().filter(|p| p.2 >= 1.0 && p.3 >= 1.0);
+        some.map(|(x, y, width, height)| Rectangle {
+            x: x as i16,
+            y: y as i16,
+            width: width as u16,
+            height: height as u16,
+        })
+        .collect()
+    }
 
     pub struct Holder {
         x: RustConnection,
@@ -885,11 +1087,7 @@ mod holder {
 
     impl Holder {
         pub fn new(of: RawWindowHandle) -> Result<Self> {
-            let of = match of {
-                RawWindowHandle::Xcb(h) => h.window.get(),
-                RawWindowHandle::Xlib(h) => u32::try_from(h.window)?,
-                _ => bail!("the window of a plugin needs X11 (Xwayland)"),
-            };
+            let of = number(of)?;
             let (x, screen) = x11rb::connect(None)?;
             let screen = &x.setup().roots[screen];
             let (depth, visual) = (screen.root_depth, screen.root_visual);
@@ -921,6 +1119,23 @@ mod holder {
             self.x.flush().ok();
         }
 
+        /// A hole in it. While there is one, what is pressed goes to the window it is in.
+        pub fn uncover(&self, all: EditorRect, part: Option<EditorRect>) -> Result<()> {
+            let (x, id, any) = (&self.x, self.id, ClipOrdering::UNSORTED);
+            match part {
+                Some(part) => {
+                    let left = around(all, part);
+                    x.shape_rectangles(SO::SET, SK::BOUNDING, any, id, 0, 0, &left)?;
+                    x.shape_rectangles(SO::SET, SK::INPUT, any, id, 0, 0, &[])?;
+                }
+                None => {
+                    x.shape_mask(SO::SET, SK::BOUNDING, id, 0, 0, x11rb::NONE)?;
+                    x.shape_mask(SO::SET, SK::INPUT, id, 0, 0, x11rb::NONE)?;
+                }
+            }
+            Ok(x.flush()?)
+        }
+
         /// The window it is in has this size and no other.
         pub fn only(&self, all: (i32, i32)) -> Result<()> {
             let mut hints = WmSizeHints::get_normal_hints(&self.x, self.of)?
@@ -944,6 +1159,24 @@ mod holder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_list_over_a_plugin_leaves_what_is_around_it() {
+        let all = |x, y, width, height| EditorRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let left = |part| -> Vec<_> {
+            let left = holder::around(all(0.0, 0.0, 100.0, 50.0), part);
+            left.iter().map(|r| (r.x, r.y, r.width, r.height)).collect()
+        };
+        let some = left(all(10.0, -5.0, 30.0, 25.0));
+        assert_eq!(some, [(0, 0, 10, 20), (40, 0, 60, 20), (0, 20, 100, 30)]);
+        assert!(left(all(-1.0, -1.0, 200.0, 200.0)).is_empty());
+    }
 
     #[test]
     fn a_preset_stays_in_its_folder() {

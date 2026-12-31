@@ -1566,6 +1566,7 @@ fn keep_time(studio: &Entity<Studio>, cx: &mut Context<Shell>) {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::front::set_scale(window.scale_factor());
         if self.player.update(cx, |p, _| p.tick()) {
             window.request_animation_frame();
         }
