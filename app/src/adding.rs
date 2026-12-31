@@ -1,7 +1,7 @@
 //! The effects there are, or the instruments, to choose one: written, by its group,
 //! or by the arrows. It opens where it was asked for, with the keys in its field.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use auriscope::effects::{Effect, Kind, TABLE};
 use auriscope::instrument;
@@ -39,7 +39,7 @@ enum Whose {
 enum Pick {
     Effect(&'static Kind),
     /// None: the track has no instrument.
-    Instrument(Option<PathBuf>, Option<String>),
+    Instrument(Option<PathBuf>),
 }
 
 /// One that can be chosen.
@@ -120,13 +120,9 @@ fn effects(master: bool) -> Vec<Row> {
     all.into_iter().map(row).collect()
 }
 
-/// The plugins that play notes, and then their presets, each under its folder.
-fn instruments(found: &[Found], folder: &Path, now: Option<&instrument::Instrument>) -> Vec<Row> {
-    let all = found
-        .iter()
-        .filter(|f| f.plays || f.problem.is_some() || !f.scanned());
-    let now = |f: &Found| now.filter(|n| n.plugin == f.plugin);
-    let plugin = |f: &Found| {
+/// The plugins that play notes, kind after kind; those that can't be used are last.
+fn instruments(found: &[Found], now: Option<&instrument::Instrument>) -> Vec<Row> {
+    let row = |f: &Found| {
         let about = match &f.problem {
             Some(why) => text::cannot_open(why),
             None if !f.scanned() => text::SCANNING.into(),
@@ -137,7 +133,10 @@ fn instruments(found: &[Found], folder: &Path, now: Option<&instrument::Instrume
             }
         };
         Row {
-            group: text::INSTRUMENTS.into(),
+            group: f
+                .kinds
+                .first()
+                .map_or(text::OTHER.into(), |k| k.clone().into()),
             label: f.name.clone().into(),
             about: about.into(),
             also: instrument::Instrument::new(f.plugin.clone())
@@ -145,31 +144,15 @@ fn instruments(found: &[Found], folder: &Path, now: Option<&instrument::Instrume
                 .to_lowercase(),
             place: 0,
             fits: f.scanned() && f.problem.is_none(),
-            is: now(f).is_some(),
-            pick: Pick::Instrument(Some(f.plugin.clone()), None),
+            is: now.is_some_and(|n| n.plugin == f.plugin),
+            pick: Pick::Instrument(Some(f.plugin.clone())),
         }
     };
-    let mut rows: Vec<_> = all.clone().map(plugin).collect();
-    // Those that can't be used are after the others.
-    rows.sort_by_key(|r| !r.fits);
-    for f in all.filter(|f| f.problem.is_none()) {
-        for (name, _) in instrument::presets(folder, &f.plugin) {
-            let (group, label) = instrument::parts(&name);
-            rows.push(Row {
-                group: match group {
-                    "" => text::presets_of(&f.name).into(),
-                    group => group.to_owned().into(),
-                },
-                label: label.to_owned().into(),
-                about: text::preset_of(&f.name).into(),
-                also: String::new(),
-                place: 1,
-                fits: true,
-                is: now(f).is_some_and(|n| n.preset.as_ref() == Some(&name)),
-                pick: Pick::Instrument(Some(f.plugin.clone()), Some(name.clone())),
-            });
-        }
-    }
+    let all = found
+        .iter()
+        .filter(|f| f.plays || f.problem.is_some() || !f.scanned());
+    let mut rows: Vec<_> = all.map(row).collect();
+    rows.sort_by_key(|r| (r.group == text::OTHER, r.group.clone(), !r.fits));
     rows
 }
 
@@ -194,17 +177,6 @@ fn found(all: &[Row], written: &str, group: Option<&SharedString>) -> Vec<Row> {
         all.sort_by_key(|(near, r)| (*near, r.place));
     }
     all.into_iter().map(|(_, r)| r.clone()).collect()
-}
-
-impl Whose {
-    /// What is shown when nothing is written: all the effects, or the instruments
-    /// without their presets.
-    fn group(&self) -> Option<SharedString> {
-        match self {
-            Self::Effect { .. } => None,
-            Self::Instrument(_) => Some(text::INSTRUMENTS.into()),
-        }
-    }
 }
 
 impl Adding {
@@ -267,7 +239,7 @@ impl Shell {
             .project()
             .and_then(|p| p.track(track).map(|i| &p.tracks[i]));
         let now = track.and_then(|t| t.instrument.as_ref());
-        instruments(&self.plugins, &s.prefs.instruments(), now)
+        instruments(&self.plugins, now)
     }
 
     /// The plugins there are; `again`: those that are known are asked too.
@@ -334,10 +306,8 @@ impl Shell {
             if let (InputEvent::Change, Some(a)) = (e, &mut this.adding) {
                 // What is written is looked for in all of them.
                 let written = !input.read(cx).value().is_empty();
-                match written {
-                    true => a.group = None,
-                    false if a.group.is_none() => a.group = a.whose.group(),
-                    false => {}
+                if written {
+                    a.group = None;
                 }
                 let all = a.found(cx);
                 a.first(&all, written);
@@ -356,17 +326,17 @@ impl Shell {
             }
         });
         let mut new = Adding {
-            group: whose.group(),
             whose,
             at,
             input,
             all,
             has: false,
+            group: None,
             now: 0,
             list: ScrollHandle::new(),
             _heard: [written, keys],
         };
-        new.first(&found(&new.all, "", new.group.as_ref()), false);
+        new.first(&found(&new.all, "", None), false);
         self.adding = Some(new);
         cx.notify();
     }
@@ -402,28 +372,22 @@ impl Shell {
         self.not_adding(window, cx);
         match (pick, whose) {
             (Pick::Effect(kind), _) => self.add_effect(kind, cx),
-            (Pick::Instrument(plugin, preset), Some(Whose::Instrument(track))) => {
-                self.set_instrument(track, plugin, preset, cx);
+            (Pick::Instrument(plugin), Some(Whose::Instrument(track))) => {
+                self.set_instrument(track, plugin, cx);
             }
             _ => {}
         }
     }
 
-    fn set_instrument(
-        &mut self,
-        track: String,
-        plugin: Option<PathBuf>,
-        preset: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_instrument(&mut self, track: String, plugin: Option<PathBuf>, cx: &mut Context<Self>) {
         let s = self.studio.read(cx);
         let now = s
             .project()
             .and_then(|p| p.tracks[p.track(&track)?].instrument.as_ref());
         // It is there: as it is set it stays.
-        let there = preset.is_none() && now.map(|i| &i.plugin) == plugin.as_ref();
-        // One with no preset is to be set at once.
-        let show = plugin.is_some() && preset.is_none();
+        let there = now.map(|i| &i.plugin) == plugin.as_ref();
+        // It is to be set at once.
+        let show = plugin.is_some();
         let track = Some(track);
         let suite = self.suite.clone();
         // The commands may change this window too.
@@ -432,7 +396,7 @@ impl Shell {
                 let set = Command::Instrument {
                     name: plugin.map(|p| p.to_string_lossy().into_owned()),
                     track: track.clone(),
-                    preset,
+                    preset: None,
                 };
                 if let Err(e) = suite.run(set, cx) {
                     return suite.complain(&e, cx);
@@ -460,17 +424,6 @@ impl Shell {
             }
         });
     }
-}
-
-fn heading(label: impl Into<SharedString>, first: bool) -> gpui_kit::Div {
-    div()
-        .px_2()
-        .pt(px(if first { 2. } else { 10. }))
-        .pb_1()
-        .text_size(px(11.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme::dim())
-        .child(label.into())
 }
 
 pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
@@ -518,24 +471,25 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
             }))
     };
     let named = groups(&a.all).into_iter().map(|(g, many)| (Some(g), many));
-    let own = a.whose.group();
-    let everything = own.is_none().then_some((None, a.all.len()));
-    let mut groups: Vec<_> = everything
-        .into_iter()
+    let groups: Vec<_> = std::iter::once((None, a.all.len()))
         .chain(named)
         .enumerate()
-        .map(|(i, (g, many))| group(i, g, many).into_any_element())
+        .map(|(i, (g, many))| group(i, g, many))
         .collect();
-    // After the instruments, those are of presets.
-    if own.is_some() && groups.len() > 1 {
-        groups.insert(1, heading(text::PRESETS, false).into_any_element());
-    }
     let rows = all.iter().enumerate().map(|(i, row)| {
         let fits = row.fits;
         // Its group is over the first of it, when they are group after group.
         let new = i == 0 || all[i - 1].group != row.group;
-        let title =
-            (a.group.is_none() && !written && new).then(|| heading(row.group.clone(), i == 0));
+        let title = (a.group.is_none() && !written && new).then(|| {
+            div()
+                .px_2()
+                .pt(px(if i == 0 { 2. } else { 10. }))
+                .pb_1()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::dim())
+                .child(row.group.clone())
+        });
         let pick = row.pick.clone();
         let label = h_flex()
             .justify_between()
@@ -604,7 +558,7 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
             .small()
             .label(text::REMOVE_INSTRUMENT)
             .on_click(cx.listener(|this, _, window, cx| {
-                this.take(Pick::Instrument(None, None), window, cx);
+                this.take(Pick::Instrument(None), window, cx);
             }));
         let scanning = shell.scanning;
         let again = press::button("scan-again")
@@ -728,38 +682,30 @@ mod tests {
     }
 
     #[test]
-    fn an_instrument_is_found_with_its_presets() {
-        let dir = std::env::temp_dir().join(format!("auriscope-find-{}", std::process::id()));
-        for f in ["Kits/Rock", "Kits/Jazz", "Init"] {
-            let f = dir.join(format!("presets/Drums/{f}.vstpreset"));
-            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            std::fs::write(f, "").unwrap();
-        }
-        let one = |name: &str, more: &str| -> Found {
-            let base = r#""maker":"M","version":"1","kinds":["Drum"],"changed":1"#;
-            let text = format!(r#"{{"plugin":"/p/{name}.vst3","name":"{name}",{base},{more}}}"#);
+    fn an_instrument_is_found_by_kind_and_maker() {
+        let one = |name: &str, kinds: &str, more: &str| -> Found {
+            let base = r#""maker":"M","version":"1","changed":1"#;
+            let who = format!(r#""plugin":"/p/{name}.vst3","name":"{name}""#);
+            let text = format!(r#"{{{who},{base},"kinds":[{kinds}],{more}}}"#);
             serde_json::from_str(&text).unwrap()
         };
         let all = [
-            one("Broken", r#""plays":false,"problem":"it broke""#),
-            one("Drums", r#""plays":true"#),
-            one("Echo", r#""plays":false"#),
+            one("Broken", "", r#""plays":false,"problem":"it broke""#),
+            one("Echo", r#""Delay""#, r#""plays":false"#),
+            one("Keys", r#""Synth""#, r#""plays":true"#),
+            one("Kit", r#""Drum""#, r#""plays":true"#),
+            one("Plain", "", r#""plays":true"#),
         ];
-        let mut now = instrument::Instrument::new("/p/Drums.vst3".into());
-        now.preset = Some("Kits/Jazz".into());
-        let rows = instruments(&all, &dir, Some(&now));
+        let now = instrument::Instrument::new("/p/Keys.vst3".into());
+        let rows = instruments(&all, Some(&now));
         let names =
             |rows: &[Row]| -> Vec<String> { rows.iter().map(|r| r.label.to_string()).collect() };
-        assert_eq!(names(&rows), ["Drums", "Broken", "Init", "Jazz", "Rock"]);
+        assert_eq!(names(&rows), ["Kit", "Keys", "Plain", "Broken"]);
         assert_eq!(rows[0].about, "Drum · M · 1");
-        assert!(
-            !rows[1].fits && rows[0].is && rows[3].is && rows.iter().filter(|r| r.is).count() == 2
-        );
+        assert!(!rows[3].fits && rows[1].is && !rows[0].is);
         let many: Vec<_> = groups(&rows).into_iter().map(|g| g.1).collect();
-        assert_eq!(many, [2, 1, 2]);
-        assert_eq!(names(&found(&rows, "rock", None)), ["Rock"]);
-        assert_eq!(names(&found(&rows, "drums", None))[0], "Drums");
-        assert_eq!(names(&found(&rows, "kits drums", None)), ["Jazz", "Rock"]);
-        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(many, [1, 1, 2]);
+        assert_eq!(names(&found(&rows, "k", None))[..2], ["Kit", "Keys"]);
+        assert_eq!(names(&found(&rows, "drum", None)), ["Kit"]);
     }
 }

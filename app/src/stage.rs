@@ -3,7 +3,6 @@
 
 use auriscope::analysis::amp_to_db;
 use auriscope::audio::input;
-use auriscope::instrument;
 use auriscope::project::{MASTER, Marker, Project, Rack, Track, VOLUME, bare, pair};
 use auriscope::tempo::{Grid, Ruler, Signature};
 use gpui_kit::assets::IconName;
@@ -256,23 +255,12 @@ fn instrument(suite: &Suite, t: &Track, shell: WeakEntity<Shell>) -> impl IntoEl
             .tooltip(text::EDIT_INSTRUMENT)
     });
     let beside = if edit.is_some() { 32. } else { 0. };
-    // The sound says more than what plays it.
-    let preset = now.and_then(|i| i.preset.as_deref());
-    let label = match (now, preset) {
-        (None, _) => text::NONE.into(),
-        (Some(i), None) => i.to_string(),
-        (Some(_), Some(preset)) => instrument::parts(preset).1.to_owned(),
-    };
-    let all = now.map(|i| match preset {
-        Some(preset) => format!("{i}: {preset}"),
-        None => i.to_string(),
-    });
+    let label = now.map_or(text::NONE.into(), ToString::to_string);
     let button = press::button("track-instrument")
         .small()
         .w(px(RACK - 24. - LABEL - 8. - beside))
         .label(label)
-        .dropdown_caret(true)
-        .when_some(all, Button::tooltip);
+        .dropdown_caret(true);
     let button = asks(button, shell, move |this, at, window, cx| {
         this.ask_instrument(at, track.clone(), window, cx);
     });
