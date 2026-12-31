@@ -11,7 +11,6 @@ use auriscope::project::Project;
 
 use crate::plugin::{ASKED, Ask, Shown, Tell};
 use crate::prefs::Prefs;
-#[cfg(target_os = "linux")]
 use crate::text;
 use crate::track;
 
@@ -20,6 +19,8 @@ struct Front {
     to: ChildStdin,
     /// What it knows.
     shown: Shown,
+    /// Its plugin is being read, there is no window yet.
+    opens: bool,
 }
 
 /// What one says; none: it is gone.
@@ -146,6 +147,11 @@ impl Fronts {
         all
     }
 
+    /// One is not there yet: Windows plugins take some seconds.
+    pub fn opens(&self) -> bool {
+        self.all.values().any(|f| f.opens)
+    }
+
     /// Opens it, or brings it over the others.
     pub fn show(
         &mut self,
@@ -184,7 +190,12 @@ impl Fronts {
             }
             tx.send_blocking((id, None)).ok();
         });
-        let mut front = Front { child, to, shown };
+        let mut front = Front {
+            child,
+            to,
+            shown,
+            opens: true,
+        };
         let all = front.shown.clone();
         front.ask(&Ask::Show { all, load: false });
         self.all.insert(id, front);
@@ -209,13 +220,19 @@ impl Fronts {
         while let Ok((id, said)) = self.rx.try_recv() {
             match said {
                 Some(said) => {
-                    if let Some(f) = self.all.get(&id) {
+                    if let Some(f) = self.all.get_mut(&id) {
+                        f.opens = false;
                         return Some((f.shown.track.clone(), said));
                     }
                 }
                 None => {
                     if let Some(f) = self.all.remove(&id) {
+                        let (track, opens) = (f.shown.track.clone(), f.opens);
                         f.end();
+                        if opens {
+                            let why = text::INSTRUMENT_ENDED.to_owned();
+                            return Some((track, Tell::Failed(why)));
+                        }
                     }
                 }
             }

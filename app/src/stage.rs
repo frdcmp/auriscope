@@ -2484,8 +2484,8 @@ impl Shell {
             (_, Some(e), _) => (e.clone(), theme::red()),
             (_, _, Some((said, _))) => (said.clone(), theme::soft()),
             _ => match (&s.mic, s.busy.or(s.waits())) {
-                (Err(e), _) if !e.is_empty() => (format!("{}: {e}", text::NO_MIC), theme::warn()),
                 (_, Some(b)) => (format!("{b}…"), theme::dim()),
+                (Err(e), _) if !e.is_empty() => (format!("{}: {e}", text::NO_MIC), theme::warn()),
                 _ => (String::new(), theme::dim()),
             },
         };

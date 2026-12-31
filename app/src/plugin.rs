@@ -86,6 +86,8 @@ pub enum Ask {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Tell {
+    /// The window is there.
+    Open,
     /// How it is set now, by a preset or by hand.
     Set {
         file: PathBuf,
@@ -116,9 +118,12 @@ pub fn serve() {
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::init(cx);
-            if let Err(e) = open(all, cx) {
-                tell(&Tell::Failed(format!("{e:#}")));
-                cx.quit();
+            match open(all, cx) {
+                Ok(()) => tell(&Tell::Open),
+                Err(e) => {
+                    tell(&Tell::Failed(format!("{e:#}")));
+                    cx.quit();
+                }
             }
         });
     // The plugin may have threads of its own that never end.
@@ -998,8 +1003,8 @@ mod holder {
     use x11rb::properties::WmSizeHints;
     use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
     use x11rb::protocol::xproto::{
-        ClipOrdering, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, KeyButMask,
-        Rectangle, WindowClass,
+        ClientMessageEvent, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux,
+        EventMask, KeyButMask, Rectangle, WindowClass,
     };
     use x11rb::rust_connection::RustConnection;
 
@@ -1097,6 +1102,7 @@ mod holder {
             let of = number(of)?;
             let (x, screen) = x11rb::connect(None)?;
             let screen = &x.setup().roots[screen];
+            let root = screen.root;
             let (depth, visual) = (screen.root_depth, screen.root_visual);
             let id = x.generate_id()?;
             let look = CreateWindowAux::new()
@@ -1108,7 +1114,25 @@ mod holder {
             x.create_window(depth, id, of, 0, 0, 1, 1, 0, kind, visual, &look)?
                 .check()?;
             x.map_window(id)?.check()?;
-            Ok(Self { x, of, id })
+            let holder = Self { x, of, id };
+            holder.belongs(root).ok();
+            Ok(holder)
+        }
+
+        /// It is a part of Auriscope, with no icon of its own among the open programs. A
+        /// window that is open asks the desktop for that.
+        fn belongs(&self, root: u32) -> Result<()> {
+            let atom = |name: &[u8]| Ok::<_, anyhow::Error>(self.x.intern_atom(false, name)?);
+            let state = atom(b"_NET_WM_STATE")?;
+            let bar = atom(b"_NET_WM_STATE_SKIP_TASKBAR")?;
+            let pager = atom(b"_NET_WM_STATE_SKIP_PAGER")?;
+            let (state, bar) = (state.reply()?.atom, bar.reply()?.atom);
+            // 1 adds them, and it is a program that asks.
+            let what = [1, bar, pager.reply()?.atom, 1, 0];
+            let ask = ClientMessageEvent::new(32, self.of, state, what);
+            let who = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+            self.x.send_event(false, root, who, ask)?.check()?;
+            Ok(())
         }
 
         pub fn handle(&self) -> RawWindowHandle {

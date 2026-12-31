@@ -829,6 +829,7 @@ impl Studio {
         while let Some((track, said)) = self.fronts.next() {
             any = true;
             let done = match said {
+                Tell::Open => Ok(()),
                 Tell::Set { file, preset } => {
                     let done = self.set_instrument(&track, &file, preset.as_deref());
                     std::fs::remove_file(&file).ok();
@@ -3818,8 +3819,12 @@ impl Studio {
         self.selection = (b - a > SHORTEST).then_some((a, b));
     }
 
-    /// An instrument is playing: what is changed is heard when it is done.
+    /// An instrument is playing: what is changed is heard when it is done. Or its window
+    /// is not there yet.
     pub fn waits(&self) -> Option<&'static str> {
+        if self.fronts.opens() {
+            return Some(text::OPENING_INSTRUMENT);
+        }
         (!self.voicing.is_empty()).then_some(text::PLAYING_NOTES)
     }
 

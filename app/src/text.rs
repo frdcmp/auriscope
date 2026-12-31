@@ -23,6 +23,8 @@ pub const TEMPLATE_NAME: &str = "Voice lines.xlsx";
 
 pub const OPENING: &str = "Opening";
 pub const PLAYING_NOTES: &str = "Rendering";
+pub const OPENING_INSTRUMENT: &str = "Opening instrument";
+pub const INSTRUMENT_ENDED: &str = "The instrument stopped before its window opened";
 pub const INSTRUMENT: &str = "Instrument";
 pub const FIND_INSTRUMENT: &str = "Find an instrument";
 pub const NO_SUCH_INSTRUMENT: &str = "No instrument like that";
