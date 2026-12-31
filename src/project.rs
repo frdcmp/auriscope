@@ -1635,11 +1635,15 @@ impl Copies {
     /// Where a file goes in one of the project's folders: once if the same is
     /// there, and with a number if another has its name.
     fn place(&mut self, home: &Path, folder: &str, from: &Path) -> Result<PathBuf> {
+        let stem = from.file_stem().unwrap_or_default().to_string_lossy();
+        self.place_as(home, folder, from, &stem)
+    }
+
+    /// The same, with another name.
+    fn place_as(&mut self, home: &Path, folder: &str, from: &Path, stem: &str) -> Result<PathBuf> {
         let bytes = std::fs::read(from).with_context(|| format!("read {}", from.display()))?;
-        let part =
-            |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
-        let (stem, ending) = (part(from.file_stem()), part(from.extension()));
-        let names = std::iter::once(stem.clone()).chain((2..).map(|n| format!("{stem}_{n}")));
+        let ending = from.extension().unwrap_or_default().to_string_lossy();
+        let names = std::iter::once(stem.to_owned()).chain((2..).map(|n| format!("{stem}_{n}")));
         for to in names.map(|n| PathBuf::from(format!("{folder}/{n}.{ending}"))) {
             let there = match self.0.iter().find(|c| c.1 == to) {
                 Some(c) => c.0.clone(),
@@ -2062,8 +2066,8 @@ impl Session {
         self.project.clips.len() - 1
     }
 
-    /// How the instrument of a track is set, out of a preset. The file is new each
-    /// time: Undo needs the one before.
+    /// How the instrument of a track is set, out of a preset. The file is called as the
+    /// track, and is a new one each time: Undo needs the one before.
     pub fn set_instrument(
         &mut self,
         track: usize,
@@ -2077,7 +2081,7 @@ impl Session {
         let Some(of) = &mut t.instrument else {
             bail!("{} has no instrument", t.name);
         };
-        let own = copies.place(&home, INSTRUMENT_FILES, preset)?;
+        let own = copies.place_as(&home, INSTRUMENT_FILES, preset, &plain(&t.name))?;
         copies.make(&home)?;
         (of.state, of.preset) = (Some(own), name.map(Into::into));
         Ok(())
@@ -2824,6 +2828,46 @@ track = 'Orc'
         assert_eq!(s.notes(new).unwrap(), score);
         s.save().unwrap();
         assert_eq!(Session::open(&file).unwrap().project, s.project);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_instrument_is_set_by_files_of_the_project() {
+        let dir = dir("instrument");
+        let file = create(&dir, "I", Start::Empty, None).unwrap();
+        let mut s = Session::open(&file).unwrap();
+        let from = dir.join("x-1.vstpreset");
+        std::fs::write(&from, "a").unwrap();
+        assert!(s.set_instrument(0, &from, None).is_err());
+        s.project.rename_track(0, "My bass").unwrap();
+        s.project.tracks[0].instrument = Some(Instrument {
+            plugin: "/p/Synth.vst3".into(),
+            on: true,
+            state: None,
+            preset: None,
+        });
+        let mut set = |what: &str, name| {
+            std::fs::write(&from, what).unwrap();
+            s.set_instrument(0, &from, name).unwrap();
+            let i = s.project.tracks[0].instrument.clone().unwrap();
+            let state = i.state.unwrap();
+            assert_eq!(
+                std::fs::read_to_string(dir.join("I").join(&state)).unwrap(),
+                what
+            );
+            (
+                state.file_name().unwrap().to_string_lossy().into_owned(),
+                i.preset,
+            )
+        };
+        let warm = Some("Bass/Warm".to_owned());
+        assert_eq!(
+            set("a", Some("Bass/Warm")),
+            ("My_bass.vstpreset".into(), warm)
+        );
+        assert_eq!(set("b", None), ("My_bass_2.vstpreset".into(), None));
+        // As it was before: the same file.
+        assert_eq!(set("a", None).0, "My_bass.vstpreset");
         std::fs::remove_dir_all(&dir).ok();
     }
 

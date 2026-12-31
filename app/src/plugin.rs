@@ -44,6 +44,8 @@ pub const ASKED: &str = "--instrument-window";
 const BEAT: Duration = Duration::from_millis(16);
 /// Between one look at how it is set and the next. What is the same twice is told.
 const SETTLED: Duration = Duration::from_millis(400);
+/// How long it may take to end.
+const PATIENCE: Duration = Duration::from_secs(3);
 /// The row under the title, and the title.
 const ROW: f32 = 40.0;
 const TITLE: f32 = 34.0;
@@ -234,6 +236,10 @@ impl Face {
                     break;
                 }
             }
+            // Auriscope is gone. A plugin that hangs doesn't stay for that.
+            drop(tx);
+            std::thread::sleep(PATIENCE);
+            std::process::exit(1);
         });
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(ask) = rx.recv().await {
@@ -421,7 +427,9 @@ impl Face {
     fn find_picks(&mut self) {
         let own = instrument::presets(&self.all.folder, &self.all.plugin);
         self.picks = own.into_iter().map(|(n, f)| (n, Pick::File(f))).collect();
-        for unit in hold(&self.plugin).get_units().unwrap_or_default() {
+        let units = hold(&self.plugin).get_units().unwrap_or_default();
+        // Some have one, that is what is there already.
+        for unit in units.into_iter().filter(|u| u.programs.len() > 1) {
             for (i, name) in unit.programs.into_iter().enumerate() {
                 self.picks.push((name, Pick::Program(unit.id, i as i32)));
             }
@@ -596,29 +604,34 @@ impl Face {
                 .rounded(px(5.))
                 .when(now, |d| d.bg(theme::raised()).text_color(theme::accent()))
                 .hover(|d| d.bg(theme::hover()))
-                .child(name.clone())
+                .child(instrument::parts(name).1.to_owned())
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(i, cx)))
         };
-        let own = |p: &Pick| matches!(p, Pick::File(_));
-        let part = |title: &'static str, of: bool| {
-            let all = self.picks.iter().enumerate();
-            let all: Vec<_> = all
-                .filter(|(_, p)| own(&p.1) == of)
-                .map(|(i, p)| line(i, &p.0))
-                .collect();
-            let head = div().px_3().pt_2().text_color(theme::dim()).child(title);
-            let any = !all.is_empty();
-            any.then(|| v_flex().flex_none().child(head).children(all))
+        let head = |title: String| {
+            let head = div().flex_none().px_3().pt_2().text_color(theme::dim());
+            head.child(title).into_any_element()
         };
+        // Under the folder they are in.
+        let mut all = Vec::new();
+        let mut last = None;
+        for (i, (name, pick)) in self.picks.iter().enumerate() {
+            let title = match (pick, instrument::parts(name).0) {
+                (Pick::Program(..), _) => text::FACTORY_CHAINS,
+                (Pick::File(_), "") => text::OWN_CHAINS,
+                (Pick::File(_), folder) => folder,
+            };
+            if last.replace(title) != Some(title) {
+                all.push(head(title.to_owned()));
+            }
+            all.push(line(i, name).into_any_element());
+        }
         v_flex()
             .id("all-presets")
             .size_full()
             .p_1()
-            .gap_1()
             .text_size(px(13.))
             .overflow_y_scroll()
-            .children(part(text::OWN_CHAINS, true))
-            .children(part(text::FACTORY_CHAINS, false))
+            .children(all)
             .when(self.picks.is_empty(), |d| {
                 d.child(div().p_3().text_color(theme::dim()).child(text::NO_PRESETS))
             })
@@ -655,6 +668,7 @@ impl Face {
                             }),
                         );
                     h_flex()
+                        .w_full()
                         .h(px(LINE))
                         .px_3()
                         .gap_3()
@@ -851,7 +865,9 @@ mod holder {
             let id = x.generate_id()?;
             let look = CreateWindowAux::new()
                 .background_pixel(BACK)
-                .border_pixel(0);
+                .border_pixel(0)
+                // Of another depth than what it is in, it can't have the same.
+                .colormap(screen.default_colormap);
             let kind = WindowClass::INPUT_OUTPUT;
             x.create_window(depth, id, of, 0, 0, 1, 1, 0, kind, visual, &look)?
                 .check()?;

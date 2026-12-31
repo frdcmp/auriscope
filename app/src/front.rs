@@ -10,6 +10,8 @@ use auriscope::project::Project;
 
 use crate::plugin::{ASKED, Ask, Shown, Tell};
 use crate::prefs::Prefs;
+#[cfg(target_os = "linux")]
+use crate::text;
 use crate::track;
 
 struct Front {
@@ -53,6 +55,30 @@ impl Front {
         self.child.kill().ok();
         self.child.wait().ok();
     }
+}
+
+/// The screens of plugins are X11's, and so is what is around them.
+#[cfg(target_os = "linux")]
+fn on_x11(command: &mut Command) -> Result<()> {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+    const SCALE: &str = "GPUI_X11_SCALE_FACTOR";
+    let (x, screen) = x11rb::connect(None).ok().context(text::NEEDS_X11)?;
+    let root = x.setup().roots[screen].root;
+    let (all, kind) = (AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING);
+    let set = x.get_property(false, root, all, kind, 0, u32::MAX / 4)?;
+    let set = String::from_utf8_lossy(&set.reply()?.value).contains("Xft.dpi");
+    let set = set
+        || [SCALE, "GDK_SCALE"]
+            .iter()
+            .any(|v| std::env::var_os(v).is_some());
+    // Under Wayland it is made larger by the desktop. By the size of the display it
+    // would be done twice.
+    if !set && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        command.env(SCALE, "1");
+    }
+    command.env_remove("WAYLAND_DISPLAY");
+    Ok(())
 }
 
 /// What the window of the instrument of a track has in it.
@@ -105,8 +131,8 @@ impl Fronts {
             .arg(ASKED)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        // The screens of plugins are X11's.
-        command.env_remove("WAYLAND_DISPLAY");
+        #[cfg(target_os = "linux")]
+        on_x11(&mut command)?;
         let mut child = command.spawn()?;
         let (to, from) = (child.stdin.take(), child.stdout.take());
         let (to, from) = to.zip(from).context("no way to talk to it")?;

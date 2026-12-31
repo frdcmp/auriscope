@@ -149,7 +149,9 @@ mute = false
 solo = false
 [track.instrument]              # what plays the notes on it
 plugin = "/home/me/Music/plugins/sfizz.vst3"
-sound = "/home/me/Music/sounds/bass/Fingers.sfz"   # for sfizz, which plays these
+on = true                       # left out: it plays
+state = "data/imported/instruments/Bass.vstpreset"  # how it is set; left out: as it begins
+preset = "Bass/Fingers"         # what it was set by last
 [[track.effect]]
 type = "pitch"
 semitones = -5
@@ -323,15 +325,26 @@ others on a new track. The clips are cut, copied, looped and mixed like all othe
 exported as they are heard. With no instrument they are silent.
 
 Instruments are looked for in the music folder, or in another one (settings, *Playback and recording*): the
-VST3 plugins in `plugins/`, and the `.sfz` ones, sampled instruments, in `sounds/`. Those are played by
-[sfizz](https://sfz.tools/sfizz/), free, that has to be in `plugins/`. The plugins have to be for the system Auriscope
-runs on. A plugin runs in a process of its own: one that breaks is said, and Auriscope goes on.
+VST3 plugins in its `plugins/`. They have to be for the system Auriscope runs on. Sampled instruments (`.sfz`)
+are opened in one that plays them, as [sfizz](https://sfz.tools/sfizz/), that is free.
+
+Choosing an instrument opens its **window**, and so does the piano beside it. It is the same around every plugin:
+the plugin's own screen, and over it a switch, the presets, **Save as…** and **Parameters**, that has all there is
+to set, also of a plugin with no screen. Its own keyboard is heard. What is changed there is saved in the
+project a moment later, and the clips are played anew; Undo takes it back. On Linux the window needs X11 or Xwayland.
+
+Presets are `.vstpreset` files, in `presets/PLUGIN/` beside `plugins/`; a folder in there is a heading in the list.
+A plugin runs in a process of its own: one that breaks is said, and Auriscope goes on.
 
 The notes are written from outside, by a person or an AI, in beats from the start of the clip:
 
 ```bash
 auriscope ctl instruments                       # those there are
-auriscope ctl instrument Fingers Bass           # by a part of its name, for the track Bass
+auriscope ctl instrument sfizz Bass             # by a part of its name, for the track Bass
+auriscope ctl instrument_presets sfizz          # its presets
+auriscope ctl instrument_preset Fingers Bass    # one of them, or a .vstpreset file
+auriscope ctl show_instrument Bass              # its window; hide_instrument
+auriscope ctl instrument_on off Bass
 auriscope ctl track Bass
 auriscope ctl add_notes E1@0+0.9:110 E1@1 G1@1.5 A1@2+2   # a new clip, at the playhead
 auriscope ctl add_notes long=8 kick@0 hat@0.5 snare@1     # two bars of 4/4
@@ -340,8 +353,7 @@ auriscope ctl state | jq -r .studio.notes       # as they are now
 ```
 
 A note is `KEY@BEAT+LENGTH:VELOCITY`; the last two can be left out (half a beat, 96). C3 is 60, as in
-Cubase; the drums are General MIDI's. There is no window to draw notes in, and a plugin's own
-window is not shown: one that is not an `.sfz` player plays with the sound it begins with.
+Cubase; the drums are General MIDI's. There is no window to draw notes in yet.
 
 | Key | |
 | :--- | :--- |

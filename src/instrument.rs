@@ -134,15 +134,26 @@ pub fn presets_of(folder: &Path, plugin: &Path) -> PathBuf {
     folder.join("presets").join(stem(plugin))
 }
 
-/// Each with its name, that has the folders it is in: `Bass/Warm`.
+/// Each with its name, that has the folders it is in: `Bass/Warm`. Those in none are
+/// the first.
 pub fn presets(folder: &Path, plugin: &Path) -> Vec<(String, PathBuf)> {
     let own = presets_of(folder, plugin);
     let all = inside(&own, PRESET, 3).into_iter();
-    all.map(|file| {
+    let all = all.map(|file| {
         let name = file.strip_prefix(&own).unwrap_or(&file).with_extension("");
         (name.to_string_lossy().replace('\\', "/"), file)
-    })
-    .collect()
+    });
+    let mut all: Vec<_> = all.collect();
+    all.sort_by_cached_key(|(name, _)| {
+        let (folder, name) = parts(name);
+        (folder.to_lowercase(), name.to_lowercase())
+    });
+    all
+}
+
+/// The folder of a preset, and its own name.
+pub fn parts(name: &str) -> (&str, &str) {
+    name.rsplit_once('/').unwrap_or(("", name))
 }
 
 pub fn preset(folder: &Path, plugin: &Path, name: &str) -> Result<(String, PathBuf)> {
@@ -370,6 +381,7 @@ mod tests {
             "plugins/Synth.vst3/x",
             "plugins/Maker/Drums.vst3/Contents/inner.vst3",
             "presets/Synth/Bass/Warm.vstpreset",
+            "presets/Synth/Bass/Warm, old.vstpreset",
             "presets/Synth/Init.vstpreset",
             "presets/Drums/Rock.vstpreset",
         ] {
@@ -382,7 +394,7 @@ mod tests {
         let synth = find(&dir, "syn").unwrap().plugin;
         assert!(find(&dir, "piano").is_err() && find(&dir, "/nowhere.vst3").is_err());
         let names: Vec<_> = presets(&dir, &synth).into_iter().map(|p| p.0).collect();
-        assert_eq!(names, ["Bass/Warm", "Init"]);
+        assert_eq!(names, ["Init", "Bass/Warm", "Bass/Warm, old"]);
         assert_eq!(preset(&dir, &synth, "warm").unwrap().0, "Bass/Warm");
         assert!(preset(&dir, &synth, "rock").is_err());
         std::fs::remove_dir_all(&dir).ok();
