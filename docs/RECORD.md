@@ -327,8 +327,8 @@ plugin, chosen at the left. Drop a `.mid` on a track or **Import** it: its first
 others on a new track. The clips are cut, copied, looped and mixed like all others, go with the BPM, and are
 exported as they are heard. With no instrument they are silent.
 
-The list of instruments is as that of the effects: write a part of a name, or choose a group. It has the plugins
-and all their presets. Plugins are looked for in `plugins/` in the music folder, or in another one (settings,
+The list of instruments is as that of the effects: write a part of a name, or choose a group. It opens with the
+plugins; under **Presets** are the sounds of each, and what is written is looked for in all of them. Plugins are looked for in `plugins/` in the music folder, or in another one (settings,
 *Playback and recording*), and where the system has them, as `~/.vst3`. A new one is there the next time the list
 opens; one that can't be opened says why, and **Scan again** asks all of them anew. They have to be for the system Auriscope runs on;
 on Linux those for Windows work through [yabridge](https://github.com/robbert-vdh/yabridge). Sampled instruments (`.sfz`)

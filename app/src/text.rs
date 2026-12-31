@@ -26,7 +26,7 @@ pub const PLAYING_NOTES: &str = "Rendering";
 pub const INSTRUMENT: &str = "Instrument";
 pub const FIND_INSTRUMENT: &str = "Find an instrument or a preset";
 pub const NO_SUCH_INSTRUMENT: &str = "No instrument like that";
-pub const PLUGINS: &str = "Plugins";
+pub const INSTRUMENTS: &str = "Instruments";
 pub const SCAN: &str = "Scan again";
 pub const SCANNING: &str = "Scanning…";
 pub const REMOVE_INSTRUMENT: &str = "Remove instrument";
@@ -661,6 +661,10 @@ pub fn cannot_open(why: &str) -> String {
 
 pub fn presets_of(plugin: &str) -> String {
     format!("{plugin} presets")
+}
+
+pub fn preset_of(plugin: &str) -> String {
+    format!("Preset of {plugin}")
 }
 
 pub fn no_plugins(folder: &std::path::Path) -> String {

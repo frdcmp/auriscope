@@ -125,9 +125,7 @@ fn instruments(found: &[Found], folder: &Path, now: Option<&instrument::Instrume
     let all = found
         .iter()
         .filter(|f| f.plays || f.problem.is_some() || !f.scanned());
-    let is = |f: &Found, preset: Option<&str>| {
-        now.is_some_and(|n| n.plugin == f.plugin && n.preset.as_deref() == preset)
-    };
+    let now = |f: &Found| now.filter(|n| n.plugin == f.plugin);
     let plugin = |f: &Found| {
         let about = match &f.problem {
             Some(why) => text::cannot_open(why),
@@ -139,7 +137,7 @@ fn instruments(found: &[Found], folder: &Path, now: Option<&instrument::Instrume
             }
         };
         Row {
-            group: text::PLUGINS.into(),
+            group: text::INSTRUMENTS.into(),
             label: f.name.clone().into(),
             about: about.into(),
             also: instrument::Instrument::new(f.plugin.clone())
@@ -147,7 +145,7 @@ fn instruments(found: &[Found], folder: &Path, now: Option<&instrument::Instrume
                 .to_lowercase(),
             place: 0,
             fits: f.scanned() && f.problem.is_none(),
-            is: is(f, None),
+            is: now(f).is_some(),
             pick: Pick::Instrument(Some(f.plugin.clone()), None),
         }
     };
@@ -163,11 +161,11 @@ fn instruments(found: &[Found], folder: &Path, now: Option<&instrument::Instrume
                     group => group.to_owned().into(),
                 },
                 label: label.to_owned().into(),
-                about: f.name.clone().into(),
+                about: text::preset_of(&f.name).into(),
                 also: String::new(),
                 place: 1,
                 fits: true,
-                is: is(f, Some(&name)),
+                is: now(f).is_some_and(|n| n.preset.as_ref() == Some(&name)),
                 pick: Pick::Instrument(Some(f.plugin.clone()), Some(name.clone())),
             });
         }
@@ -196,6 +194,17 @@ fn found(all: &[Row], written: &str, group: Option<&SharedString>) -> Vec<Row> {
         all.sort_by_key(|(near, r)| (*near, r.place));
     }
     all.into_iter().map(|(_, r)| r.clone()).collect()
+}
+
+impl Whose {
+    /// What is shown when nothing is written: all the effects, or the instruments
+    /// without their presets.
+    fn group(&self) -> Option<SharedString> {
+        match self {
+            Self::Effect { .. } => None,
+            Self::Instrument(_) => Some(text::INSTRUMENTS.into()),
+        }
+    }
 }
 
 impl Adding {
@@ -325,8 +334,10 @@ impl Shell {
             if let (InputEvent::Change, Some(a)) = (e, &mut this.adding) {
                 // What is written is looked for in all of them.
                 let written = !input.read(cx).value().is_empty();
-                if written {
-                    a.group = None;
+                match written {
+                    true => a.group = None,
+                    false if a.group.is_none() => a.group = a.whose.group(),
+                    false => {}
                 }
                 let all = a.found(cx);
                 a.first(&all, written);
@@ -345,17 +356,17 @@ impl Shell {
             }
         });
         let mut new = Adding {
+            group: whose.group(),
             whose,
             at,
             input,
             all,
             has: false,
-            group: None,
             now: 0,
             list: ScrollHandle::new(),
             _heard: [written, keys],
         };
-        new.first(&found(&new.all, "", None), false);
+        new.first(&found(&new.all, "", new.group.as_ref()), false);
         self.adding = Some(new);
         cx.notify();
     }
@@ -451,6 +462,17 @@ impl Shell {
     }
 }
 
+fn heading(label: impl Into<SharedString>, first: bool) -> gpui_kit::Div {
+    div()
+        .px_2()
+        .pt(px(if first { 2. } else { 10. }))
+        .pb_1()
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme::dim())
+        .child(label.into())
+}
+
 pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let a = shell.adding.as_ref()?;
     let written = !a.input.read(cx).value().trim().is_empty();
@@ -496,25 +518,24 @@ pub fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
             }))
     };
     let named = groups(&a.all).into_iter().map(|(g, many)| (Some(g), many));
-    let groups: Vec<_> = std::iter::once((None, a.all.len()))
+    let own = a.whose.group();
+    let everything = own.is_none().then_some((None, a.all.len()));
+    let mut groups: Vec<_> = everything
+        .into_iter()
         .chain(named)
         .enumerate()
-        .map(|(i, (g, many))| group(i, g, many))
+        .map(|(i, (g, many))| group(i, g, many).into_any_element())
         .collect();
+    // After the instruments, those are of presets.
+    if own.is_some() && groups.len() > 1 {
+        groups.insert(1, heading(text::PRESETS, false).into_any_element());
+    }
     let rows = all.iter().enumerate().map(|(i, row)| {
         let fits = row.fits;
         // Its group is over the first of it, when they are group after group.
         let new = i == 0 || all[i - 1].group != row.group;
-        let title = (a.group.is_none() && !written && new).then(|| {
-            div()
-                .px_2()
-                .pt(px(if i == 0 { 2. } else { 10. }))
-                .pb_1()
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::dim())
-                .child(row.group.clone())
-        });
+        let title =
+            (a.group.is_none() && !written && new).then(|| heading(row.group.clone(), i == 0));
         let pick = row.pick.clone();
         let label = h_flex()
             .justify_between()
@@ -731,7 +752,9 @@ mod tests {
             |rows: &[Row]| -> Vec<String> { rows.iter().map(|r| r.label.to_string()).collect() };
         assert_eq!(names(&rows), ["Drums", "Broken", "Init", "Jazz", "Rock"]);
         assert_eq!(rows[0].about, "Drum · M · 1");
-        assert!(!rows[1].fits && rows[3].is && rows.iter().filter(|r| r.is).count() == 1);
+        assert!(
+            !rows[1].fits && rows[0].is && rows[3].is && rows.iter().filter(|r| r.is).count() == 2
+        );
         let many: Vec<_> = groups(&rows).into_iter().map(|g| g.1).collect();
         assert_eq!(many, [2, 1, 2]);
         assert_eq!(names(&found(&rows, "rock", None)), ["Rock"]);
