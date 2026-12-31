@@ -88,7 +88,7 @@ Orc voices/
   Orc voices v01.auri     a version somebody kept
   backups/                how it was, kept by itself
   data/
-    raw/                  recordings, 24 bit, and sounds that were brought in; never changed
+    raw/                  recordings, 24 bit, notes, and sounds that were brought in; never changed
       references/         what the lines are to sound like
     imported/scripts/     the spreadsheets that came in
     imported/effects/     what effects work with: models of amps, cabinets
@@ -147,6 +147,9 @@ volume_db = -1.5                # -60 to 12
 pan = 0.0                       # -1 left, 1 right
 mute = false
 solo = false
+[track.instrument]              # what plays the notes on it
+plugin = "/home/me/Music/plugins/sfizz.vst3"
+sound = "/home/me/Music/sounds/bass/Fingers.sfz"   # for sfizz, which plays these
 [[track.effect]]
 type = "pitch"
 semitones = -5
@@ -163,7 +166,7 @@ take = 1                        # which of its recordings, from 1
 [[clip.effect]]                 # of this clip alone, before the track's
 type = "normalize"
 [[clip.recording]]
-file = "data/raw/Orc_0001.wav"
+file = "data/raw/Orc_0001.wav"  # or a .mid: its first part that has notes
 [[clip.recording.piece]]        # no pieces: all of it
 from = 0.84                     # this part of the recording, in seconds
 to = 2.1
@@ -314,6 +317,32 @@ begins where the last ends, in time, with the silence there was in the selection
 counts as long as the beats it fills. Another BPM moves the lines and not the clips, and does not
 stretch them.
 
+**Notes.** A clip can have notes instead of a sound, and the **Instrument** of its track plays them: a VST3
+plugin, chosen at the left. Drop a `.mid` on a track or **Import** it: its first part goes there, each of the
+others on a new track. The clips are cut, copied, looped and mixed like all others, go with the BPM, and are
+exported as they are heard. With no instrument they are silent.
+
+Instruments are looked for in the music folder, or in another one (settings, *Playback and recording*): the
+VST3 plugins in `plugins/`, and the `.sfz` ones, sampled instruments, in `sounds/`. Those are played by
+[sfizz](https://sfz.tools/sfizz/), free, that has to be in `plugins/`. The plugins have to be for the system Auriscope
+runs on. A plugin runs in a process of its own: one that breaks is said, and Auriscope goes on.
+
+The notes are written from outside, by a person or an AI, in beats from the start of the clip:
+
+```bash
+auriscope ctl instruments                       # those there are
+auriscope ctl instrument Fingers Bass           # by a part of its name, for the track Bass
+auriscope ctl track Bass
+auriscope ctl add_notes E1@0+0.9:110 E1@1 G1@1.5 A1@2+2   # a new clip, at the playhead
+auriscope ctl add_notes long=8 kick@0 hat@0.5 snare@1     # two bars of 4/4
+auriscope ctl set_notes E1@0+4                  # instead of those of the clip
+auriscope ctl state | jq -r .studio.notes       # as they are now
+```
+
+A note is `KEY@BEAT+LENGTH:VELOCITY`; the last two can be left out (half a beat, 96). C3 is 60, as in
+Cubase; the drums are General MIDI's. There is no window to draw notes in, and a plugin's own
+window is not shown: one that is not an `.sfz` player plays with the sound it begins with.
+
 | Key | |
 | :--- | :--- |
 | **R** or **\*** | record, and stop (Space stops too) |
@@ -365,7 +394,7 @@ is open:
 | | |
 | :--- | :--- |
 | **Audio** | where it plays (`ctl speakers NAME`) and what it records from (`ctl mic NAME`), each with a test; the default input of the tracks, the level, and the sample rate of the project |
-| **Playback and recording** | where the playhead goes on stop, whether the other tracks are heard while recording, the count-in of the metronome |
+| **Playback and recording** | where the playhead goes on stop, whether the other tracks are heard while recording, the count-in of the metronome, the folder of the instruments (`ctl instruments_folder PATH`) |
 | **New projects** | their folder and sample rate (`ctl projects_folder PATH`, `ctl new_rate HZ`) |
 | **Key commands** | the keys of every command |
 | **Version** | which one it is, whether it checks for updates, the folder of your settings and presets |

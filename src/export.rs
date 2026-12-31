@@ -562,7 +562,13 @@ impl Job<'_> {
 
     fn ready(&self, clip: usize) -> Result<Option<Ready>> {
         let made = Recipe::of(self.project, self.folder, clip, !self.with.effects).map(|r| {
-            let sound = r.make(&*self.sound(&r.file)?);
+            let sound = match &r.voice {
+                Some(voice) => r.make(&voice.play(self.folder)?, self.project.sample_rate),
+                None => {
+                    let sound = self.sound(&r.file)?;
+                    r.make(&sound.channels, sound.sample_rate())
+                }
+            };
             sound.with_context(|| self.project.clips[clip].name.clone())
         });
         Ok(made.transpose()?.map(Arc::new))

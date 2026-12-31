@@ -96,7 +96,7 @@ WAV resolves to more than one MIME type. If a file still opens elsewhere, run `g
 | 📈 | **Realtime spectrum** | A separate, cheap FFT over whatever just went to the output device, with averaging and a decaying peak-hold trace. |
 | 📊 | **Measurements** | Integrated, short-term and momentary LUFS, loudness range and true peak (EBU R128). Clipping, DC offset, noise floor, stereo correlation, levels of each channel, the format and its tags, what a Broadcast Wave says of itself, and the file's own markers, on the views too. |
 | 🎛️ | **A real player** | Sample-accurate seeking, select and loop, volume, one channel on its own. Double-click, drag and drop, `Ctrl+O`, the command line, and the files opened last. |
-| 🎙️ | **The Studio** | Many tracks, each with its own effects. A spreadsheet becomes a session, with a track for each character and a marker for each line, its reference under it. A metronome, and a grid of bars and beats to make loops on. Record, edit, mix, and export tracks and markers in any format. [More below](#-the-studio). |
+| 🎙️ | **The Studio** | Many tracks, each with its own effects. A spreadsheet becomes a session, with a track for each character and a marker for each line, its reference under it. A metronome, and a grid of bars and beats to make loops on. MIDI clips, played by VST3 instruments. Record, edit, mix, and export tracks and markers in any format. [More below](#-the-studio). |
 | 🪄 | **Effects** | Equaliser, pitch, drive, compressor, delay, reverb and more, with presets such as Orc, Guardian or Cave. Heard at once, saved to a new file. [More below](#-effects). |
 | 📸 | **Pictures** | The camera saves the view as a PNG with time, frequency and decibel axes. |
 | 🤖 | **Made for programs too** | `auriscope ctl` drives the open window; `auriscope-cli` does the analysis with no window at all, for one file or thousands. [More below](#-command-line). |
@@ -197,6 +197,7 @@ Three rules shape everything:
 | **Thread plumbing** | `rtrb` 0.4 | Lock-free SPSC rings, for both the playback ring and the analysis tap. |
 | **Colour maps** | `colorous` plus our own | Amber and Ember are ours. Magma, inferno, viridis, plasma and turbo come from `colorous`. |
 | **Encoding** | LAME, `flacenc`, `vorbis_rs` | MP3, FLAC and OGG, chosen by the file's name. |
+| **Notes, instruments** | `midly`, `vst3-host` | `.mid` files, and VST3 plugins, each in a process of its own. |
 | **Spreadsheets** | `calamine`, `csv`, `rust_xlsxwriter` | Scripts from Excel, LibreOffice or CSV, and the template to fill in. |
 
 **Why not Tauri.** It would mean drawing a spectrogram into a canvas from JavaScript and moving audio frames across the webview boundary sixty times a second. For a tool whose whole job is high-rate custom drawing, that boundary is the wrong place to be.

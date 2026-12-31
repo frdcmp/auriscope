@@ -7,7 +7,7 @@
 //!   Orc voices v01.auri   as it was once, kept by a person
 //!   backups/              as it was, kept by itself, and thinned out with time
 //!   data/
-//!     raw/                the recordings, and the sounds that were brought in
+//!     raw/                the recordings, the notes, and the sounds that were brought in
 //!       references/       what the lines are to sound like
 //!     imported/scripts/   the spreadsheets, as they came
 //!     imported/effects/   what the effects work with: models of amps, cabinets
@@ -38,6 +38,8 @@ use crate::audio::{Format, decode_file};
 use crate::edit::{Edit, Piece};
 use crate::effects::{self, Effect};
 use crate::export::Export;
+use crate::instrument::Instrument;
+use crate::midi::{Score, is_midi};
 use crate::sheet::{self, Line};
 use crate::take::check_id;
 use crate::tempo::Tempo;
@@ -192,6 +194,9 @@ pub struct Track {
     /// two channels the pair it is in. Left out: the usual one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<usize>,
+    /// What plays the notes that are on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<Instrument>,
     #[serde(default)]
     pub volume_db: f32,
     /// From -1, left, to 1.
@@ -247,6 +252,7 @@ impl Track {
             output: String::new(),
             stereo: false,
             input: None,
+            instrument: None,
             volume_db: 0.0,
             pan: 0.0,
             mute: false,
@@ -389,6 +395,11 @@ impl Clip {
         let own = self.takes.iter().filter_map(stem).any(|n| n == self.name);
         let now = self.chosen().filter(|_| own).and_then(stem);
         now.unwrap_or_else(|| self.name.clone())
+    }
+
+    /// It has notes, and its track's instrument plays them.
+    pub fn is_midi(&self) -> bool {
+        self.chosen().is_some_and(|t| is_midi(&t.file))
     }
 
     pub fn chosen_mut(&mut self) -> Option<&mut Take> {
@@ -824,6 +835,33 @@ impl Project {
         let c = self.clips.get(clip)?;
         c.chosen()?;
         Some((c.start, c.start + self.long(clip)))
+    }
+
+    /// Notes go by the beats, and with another tempo they are elsewhere. Sounds stay
+    /// where they are.
+    pub fn set_bpm(&mut self, bpm: f64) -> Result<()> {
+        let new = Tempo { bpm, ..self.tempo };
+        new.check()?;
+        let by = self.tempo.bpm / bpm;
+        self.tempo = new;
+        for c in self.clips.iter_mut().filter(|c| c.is_midi()) {
+            c.start *= by;
+            for t in c.takes.iter_mut().filter(|t| is_midi(&t.file)) {
+                t.secs *= by;
+                for p in &mut t.pieces {
+                    for v in [
+                        &mut p.from,
+                        &mut p.to,
+                        &mut p.at,
+                        &mut p.fade_in,
+                        &mut p.fade_out,
+                    ] {
+                        *v *= by;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Where the last sound ends.
@@ -1301,6 +1339,7 @@ impl Project {
             takes: c.takes.len(),
             take: c.take,
             file: c.chosen().map(|t| t.file.clone()),
+            midi: c.is_midi(),
             span: self.span(i),
         };
         self.clips.iter().enumerate().map(one).collect()
@@ -1518,6 +1557,8 @@ pub struct ClipReport {
     pub file: Option<PathBuf>,
     /// Where it is, in seconds.
     pub span: Option<(f64, f64)>,
+    /// It has notes.
+    pub midi: bool,
 }
 
 /// Somebody else wrote the project's file since it was read.
@@ -1671,11 +1712,14 @@ impl Session {
             new.project.tracks[first].armed = true;
         }
         let folder = new.folder().to_path_buf();
+        let tempo = new.project.tempo;
         let takes = new.project.clips.iter_mut().flat_map(|c| &mut c.takes);
         for take in takes.filter(|t| t.secs <= 0.0) {
-            take.secs = decode_file(&folder.join(&take.file), &|_| {})?
-                .info
-                .duration_secs();
+            let file = folder.join(&take.file);
+            take.secs = match is_midi(&file) {
+                true => tempo.secs(Score::open(&file)?.long),
+                false => decode_file(&file, &|_| {})?.info.duration_secs(),
+            };
         }
         Ok(new)
     }
@@ -2002,8 +2046,8 @@ impl Session {
     pub fn recording_name(&self, track: &str) -> String {
         let (p, base) = (&self.project, plain(track));
         let free = |n: &String| {
-            let file = format!("{RAW}/{n}.wav");
-            p.clip(n).is_none() && p.marker(n).is_none() && !self.folder().join(file).exists()
+            let there = |e: &str| self.folder().join(format!("{RAW}/{n}.{e}")).exists();
+            p.clip(n).is_none() && p.marker(n).is_none() && !there("wav") && !there("mid")
         };
         let mut all = (1..).map(|n| format!("{base}_{n:04}"));
         all.find(free).unwrap_or(base)
@@ -2016,12 +2060,81 @@ impl Session {
         self.project.clips.len() - 1
     }
 
-    /// Puts a sound file on a track. The clip's number.
+    /// Notes to put in a clip, or in a new one there. The clip's number.
+    pub fn write_notes(
+        &mut self,
+        clip: Option<usize>,
+        track: &str,
+        start: f64,
+        score: &Score,
+    ) -> Result<usize> {
+        self.no_group(track)?;
+        let named = self.recording_name(track);
+        // What is on disk stays: Undo needs it.
+        let file = PathBuf::from(format!("{RAW}/{named}.mid"));
+        score.write(&self.folder().join(&file))?;
+        let take = Take {
+            file,
+            secs: self.project.tempo.secs(score.long),
+            pieces: Vec::new(),
+        };
+        let clips = &mut self.project.clips;
+        let i = clip.unwrap_or(clips.len());
+        if i == clips.len() {
+            clips.push(Clip::new(named, track, start));
+        }
+        (clips[i].takes, clips[i].take) = (vec![take], Some(1));
+        Ok(i)
+    }
+
+    /// The notes of a clip.
+    pub fn notes(&self, clip: usize) -> Option<Score> {
+        let c = self.project.clips.get(clip).filter(|c| c.is_midi())?;
+        Score::open(&self.folder().join(&c.chosen()?.file)).ok()
+    }
+
+    /// A `.mid` file: its first part on the track, and each of the others on a new
+    /// one with its name.
+    fn import_notes(&mut self, path: &Path, track: &str, start: f64) -> Result<usize> {
+        let parts = Score::read(path, self.project.tempo.bar_quarters())?;
+        let stem = plain(&path.file_stem().unwrap_or_default().to_string_lossy());
+        let mut first = None;
+        for (i, (name, score)) in parts.iter().enumerate() {
+            let on = match i {
+                0 => track.to_owned(),
+                _ => {
+                    let name = if name.is_empty() { &stem } else { name };
+                    match self.project.track(name) {
+                        None if self.project.add_track(name).is_ok() => name.clone(),
+                        _ => {
+                            let free = self.project.free_track_name(&plain(name));
+                            self.project.add_track(&free)?;
+                            free
+                        }
+                    }
+                }
+            };
+            let new = self.write_notes(None, &on, start, score)?;
+            if i == 0 {
+                self.project.clips[new].name = self.project.clip_name(&stem);
+            }
+            first.get_or_insert(new);
+        }
+        first.context("there are no notes in it")
+    }
+
+    fn no_group(&self, track: &str) -> Result<()> {
+        match self.project.track(track) {
+            Some(t) if self.project.tracks[t].group => bail!("{}", nothing_on_group(track)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Puts a sound file on a track, or a file of notes. The clip's number.
     pub fn import(&mut self, path: &Path, track: &str, start: f64) -> Result<usize> {
-        if let Some(t) = self.project.track(track)
-            && self.project.tracks[t].group
-        {
-            bail!("{}", nothing_on_group(track));
+        self.no_group(track)?;
+        if is_midi(path) {
+            return self.import_notes(path, track, start);
         }
         let audio = decode_file(path, &|_| {})?;
         let stem = plain(&path.file_stem().unwrap_or_default().to_string_lossy());
@@ -2656,6 +2769,38 @@ track = 'Orc'
         let m = &s.project.markers;
         assert!(m[2].start > m[0].end && m[1].start == 0.0 && m[3].start == 0.0);
         assert_eq!(s.project.scripts.len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn notes_go_with_the_tempo() {
+        let dir = std::env::temp_dir().join(format!("auriscope-notes-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = create(&dir, "N", Start::Empty, None).unwrap();
+        let mut s = Session::open(&file).unwrap();
+        s.project.set_bpm(100.0).unwrap();
+        let score = Score::parse("E1@0 E1@4", None, 4.0).unwrap();
+        let c = s.write_notes(None, FIRST_TRACK, 2.4, &score).unwrap();
+        assert!((s.project.long(c) - 4.8).abs() < 1e-9 && s.project.clips[c].is_midi());
+        assert_eq!(s.notes(c).unwrap(), score);
+        s.project.set_bpm(120.0).unwrap();
+        let span = s.project.span(c).unwrap();
+        assert!((span.0 - 2.0).abs() < 1e-9 && (span.1 - 6.0).abs() < 1e-9);
+        assert!(s.project.set_bpm(0.0).is_err());
+        assert_eq!(s.project.span(c), Some(span));
+        // Other notes: another file, and the first is still there.
+        let was = s.project.clips[c].takes[0].file.clone();
+        let more = Score::parse("E1@0", None, 4.0).unwrap();
+        s.write_notes(Some(c), FIRST_TRACK, 0.0, &more).unwrap();
+        assert_ne!(s.project.clips[c].takes[0].file, was);
+        assert!(s.folder().join(&was).is_file());
+        // Brought in, on a new clip.
+        let from = s.folder().join(&was);
+        let new = s.import(&from, FIRST_TRACK, 8.0).unwrap();
+        assert_eq!(s.notes(new).unwrap(), score);
+        s.save().unwrap();
+        assert_eq!(Session::open(&file).unwrap().project, s.project);
         std::fs::remove_dir_all(&dir).ok();
     }
 

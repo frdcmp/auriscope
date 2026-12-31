@@ -13,9 +13,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 
 use crate::analysis::db_to_amp;
-use crate::audio::{DecodedAudio, Source, at_rate};
+use crate::audio::{Source, at_rate};
 use crate::edit::Edit;
 use crate::effects::{self, Effect, Live};
+use crate::instrument::{self, Instrument};
 use crate::project::{Project, Track, VOLUME};
 use crate::tempo::{Click, Tempo};
 
@@ -31,11 +32,46 @@ fn halves(chain: &[Effect]) -> (&[Effect], &[Effect]) {
     chain.split_at(chain.iter().rposition(whole).map_or(0, |i| i + 1))
 }
 
+/// What plays the notes of a clip, and how: two that are equal sound the same.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Voice {
+    file: PathBuf,
+    instrument: Instrument,
+    /// The bits of the tempo: it has no `Eq` as a number.
+    bpm: u64,
+    rate: u32,
+}
+
+impl Voice {
+    /// `None`: they are not notes, or the track has no instrument.
+    pub fn of(project: &Project, clip: usize) -> Option<Self> {
+        let c = project.clips.get(clip).filter(|c| c.is_midi())?;
+        Some(Self {
+            file: c.chosen()?.file.clone(),
+            instrument: project.track_of(clip)?.instrument.clone()?,
+            bpm: project.tempo.bpm.to_bits(),
+            rate: project.sample_rate,
+        })
+    }
+
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// It takes a while. `home`: the folder of the project.
+    pub fn play(&self, home: &Path) -> Result<Vec<Vec<f32>>> {
+        let bpm = f64::from_bits(self.bpm);
+        instrument::play(&self.instrument, &home.join(&self.file), bpm, self.rate)
+    }
+}
+
 /// Everything a clip that is ready depends on: two that are equal sound the
 /// same.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recipe {
     pub file: PathBuf,
+    /// What plays it, when it is notes.
+    pub voice: Option<Voice>,
     edit: Edit,
     chain: Vec<Effect>,
     rate: u32,
@@ -44,7 +80,7 @@ pub struct Recipe {
 }
 
 impl Recipe {
-    /// `None`: nothing is recorded. `dry`: without any effect. `home`: the folder
+    /// `None`: nothing is recorded, or nothing plays the notes. `dry`: without any effect. `home`: the folder
     /// of the project, where the files of its effects are.
     pub fn of(project: &Project, home: &Path, clip: usize, dry: bool) -> Option<Self> {
         let c = &project.clips[clip];
@@ -53,11 +89,16 @@ impl Recipe {
         if edit.pieces.is_empty() {
             return None;
         }
+        let voice = Voice::of(project, clip);
+        if c.is_midi() && voice.is_none() {
+            return None;
+        }
         let on = |e: &&Effect| e.on && !dry;
         let track = project.track_of(clip).map_or(&[][..], Track::chain);
         let chain = c.chain().iter().chain(halves(track).0);
         Some(Self {
             file: take.file.clone(),
+            voice,
             edit,
             chain: chain.filter(on).map(|e| e.at_home(home)).collect(),
             rate: project.sample_rate,
@@ -65,15 +106,16 @@ impl Recipe {
         })
     }
 
-    pub fn make(&self, audio: &DecodedAudio) -> Result<Vec<Vec<f32>>> {
-        let mut cut = self.edit.render(&audio.channels, audio.sample_rate());
+    /// Of the sound of its file, or what its voice played.
+    pub fn make(&self, sound: &[Vec<f32>], rate: u32) -> Result<Vec<Vec<f32>>> {
+        let mut cut = self.edit.render(sound, rate);
         if self.mono && cut.len() > 1 {
             let by = 1.0 / cut.len() as f32;
             let frames = 0..cut[0].len();
             let one = frames.map(|i| cut.iter().map(|ch| ch[i]).sum::<f32>() * by);
             cut = vec![one.collect()];
         }
-        let cut = at_rate(&cut, audio.sample_rate(), self.rate)?;
+        let cut = at_rate(&cut, rate, self.rate)?;
         effects::apply(&self.chain, cut, self.rate)
     }
 }

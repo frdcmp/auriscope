@@ -1,6 +1,8 @@
 //! The settings: of the program, a page for each kind, and of the project that is
 //! open.
 
+use std::path::PathBuf;
+
 use auriscope::audio::engine;
 use auriscope::project::MASTER;
 use gpui_kit::assets::IconName;
@@ -352,7 +354,7 @@ fn audio(suite: &Suite, cx: &App) -> AnyElement {
     all("settings-audio", rows)
 }
 
-fn playback(suite: &Suite, cx: &App) -> AnyElement {
+fn playback(suite: &Suite, cx: &mut Context<Shell>) -> AnyElement {
     let prefs = &suite.studio.read(cx).prefs;
     let stops = |id, label, on: bool| {
         let b = act(suite, id, label, "", Command::StopReturns { on });
@@ -377,35 +379,61 @@ fn playback(suite: &Suite, cx: &App) -> AnyElement {
             ))
         })
     });
+    let place = prefs.instruments();
+    let own = prefs.instruments.is_some();
+    let folder = folder_of(
+        suite,
+        ("instruments-usual", "instruments-change"),
+        own,
+        cx,
+        |path| Command::InstrumentsFolder { path },
+    );
     let rows = vec![
         setting(text::ON_STOP, "", stop),
         setting(text::HEAR, "", hear),
         setting(text::COUNT_IN, "", count),
+        setting(
+            text::INSTRUMENTS_FOLDER,
+            place.display().to_string(),
+            folder,
+        ),
     ];
     all("settings-playback", rows)
 }
 
-fn new_projects(suite: &Suite, cx: &mut Context<Shell>) -> AnyElement {
-    let prefs = &suite.studio.read(cx).prefs;
-    let (place, own, rate) = (prefs.projects(), prefs.folder.is_some(), prefs.rate);
-    let usual = Command::ProjectsFolder { path: None };
-    let folder = h_flex()
+/// To choose a folder, and to go back to the usual one.
+fn folder_of(
+    suite: &Suite,
+    (usual, change): (&'static str, &'static str),
+    own: bool,
+    cx: &mut Context<Shell>,
+    set: impl Fn(Option<PathBuf>) -> Command + Copy + 'static,
+) -> gpui_kit::Div {
+    h_flex()
         .gap_2()
         .when(own, |h| {
             h.child(
-                act(suite, "folder-usual", text::USUAL, "", usual)
+                act(suite, usual, text::USUAL, "", set(None))
                     .ghost()
                     .small(),
             )
         })
         .child(
-            press::button("folder-change")
+            press::button(change)
                 .small()
                 .label(text::CHANGE)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.ask_folder(cx, |path| Command::ProjectsFolder { path: Some(path) });
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.ask_folder(cx, move |path| set(Some(path)));
                 })),
-        );
+        )
+}
+
+fn new_projects(suite: &Suite, cx: &mut Context<Shell>) -> AnyElement {
+    let prefs = &suite.studio.read(cx).prefs;
+    let (place, own, rate) = (prefs.projects(), prefs.folder.is_some(), prefs.rate);
+    let folder = folder_of(suite, ("folder-usual", "folder-change"), own, cx, |path| {
+        Command::ProjectsFolder { path }
+    });
     let to = suite.clone();
     let rates = press::select("new-rate", text::khz(rate), WIDE, move |menu, _, _| {
         rate_menu(&to, menu, rate, |hz| Command::NewRate { hz })

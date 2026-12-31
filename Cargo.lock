@@ -724,11 +724,12 @@ dependencies = [
  "flate2",
  "jiff 0.2.37",
  "log",
+ "midly",
  "mp3lame-encoder",
  "nam-rs",
  "png",
  "realfft",
- "rtrb",
+ "rtrb 0.4.0",
  "rubato",
  "rust_xlsxwriter",
  "serde",
@@ -736,6 +737,7 @@ dependencies = [
  "symphonia",
  "toml 1.1.6+spec-1.1.0",
  "vorbis_rs",
+ "vst3-host",
 ]
 
 [[package]]
@@ -1302,6 +1304,12 @@ name = "colorous"
 version = "1.0.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4e18bf7a165bf7028fde98609a0f1e8f7498d762a212598e6c891f6893556ec"
+
+[[package]]
+name = "com-scrape-types"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ce183b975b8fc736a20919c4002717255fbd867df575c792aeefa9a56a73ad0"
 
 [[package]]
 name = "combine"
@@ -4908,6 +4916,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "midly"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "207d755f4cb882d20c4da58d707ca9130a0c9bc5061f657a4f299b8e36362b7a"
+
+[[package]]
 name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6903,6 +6917,12 @@ dependencies = [
 
 [[package]]
 name = "rtrb"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "342e1478a6e1c839e7405033eabfdc954d4d5dabd39f34e83420a43a95acfb04"
+
+[[package]]
+name = "rtrb"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9278fb35b3e730abe136e9b395b5b81b96d06b9f5478a50f0c8430a2237b22de"
@@ -8725,6 +8745,38 @@ dependencies = [
  "ogg_next_sys",
  "thiserror 2.0.20",
  "tinyvec",
+]
+
+[[package]]
+name = "vst3"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e31e3fe7a6f028ded8c5a9984cf283319e6dc63572c9b71da1d4ee9d71d3b6bf"
+dependencies = [
+ "com-scrape-types",
+]
+
+[[package]]
+name = "vst3-host"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "791124a9066dca5ef1712efb9a91d6504805716f0e52da209f8494d4c08618fc"
+dependencies = [
+ "core-foundation",
+ "crossbeam-queue",
+ "libc",
+ "libloading",
+ "log",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "rtrb 0.3.6",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "vst3",
+ "winapi",
+ "xcb",
 ]
 
 [[package]]

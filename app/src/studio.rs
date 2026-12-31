@@ -21,13 +21,15 @@ use auriscope::audio::monitor::Monitor;
 use auriscope::audio::{DecodedAudio, Engine, FileInfo, decode_file};
 use auriscope::edit::{Edit, MAX_GAIN, MIN_GAIN, SHORTEST, STRIP_STEP};
 use auriscope::export::{self, Made, Progress};
-use auriscope::mix::{Desk, Heard, Program, Ready, Recipe, Way, Wire, audible};
+use auriscope::instrument;
+use auriscope::midi::{Score, is_midi};
+use auriscope::mix::{Desk, Heard, Program, Ready, Recipe, Voice, Way, Wire, audible};
 use auriscope::project::{
     self, Changed, Clip as Sheet, EXTENSION, GAP, HEIGHT, Incoming, MASTER, Marker, Project, Rack,
     Session, Snapshot, Start, Track, VOLUME, nothing_on_group, pair,
 };
 use auriscope::take::{Measure, voice_channel};
-use auriscope::tempo::Tempo;
+use auriscope::tempo::{self, Tempo};
 use auriscope::{effects, sheet};
 use gpui_kit::{AppContext as _, Bounds, Context, Pixels};
 
@@ -74,6 +76,8 @@ pub struct Sound {
     pub audio: Arc<DecodedAudio>,
     pub pyramid: WaveformPyramid,
     pub measure: Measure,
+    /// The notes that make it.
+    pub score: Option<Score>,
 }
 
 impl Sound {
@@ -85,6 +89,7 @@ impl Sound {
             audio,
             pyramid,
             measure,
+            score: None,
         })
     }
 }
@@ -281,6 +286,10 @@ pub struct Studio {
     resting: bool,
     pub session: Option<Session>,
     sounds: HashMap<PathBuf, Arc<Sound>>,
+    /// The notes as they are played; none: the instrument could not.
+    voices: HashMap<Voice, Option<Arc<Sound>>>,
+    /// Those that are being played, away from here.
+    voicing: HashSet<Voice>,
     pub clips: Vec<Clip>,
     /// What the lines are to sound like, with their markers.
     pub references: Vec<(usize, Clip)>,
@@ -431,7 +440,36 @@ pub fn opens(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == EXTENSION) || sheet::is_sheet(path)
 }
 
+/// Notes that nothing has played yet: silence, as long as at the slowest tempo. It
+/// is seen, and never heard.
+fn unplayed(score: Score) -> Arc<Sound> {
+    const RATE: u32 = 1000;
+    let long = score.long * 60.0 / tempo::BPM.0 * f64::from(RATE);
+    let audio = sound(vec![vec![0.0; long.ceil() as usize]], RATE);
+    Arc::new(Sound {
+        pyramid: WaveformPyramid::build(&audio.channels),
+        measure: Measure::of(&[], RATE),
+        audio,
+        score: Some(score),
+    })
+}
+
+/// What an instrument made of the notes.
+fn played(voice: &Voice, folder: &Path, score: Option<Score>) -> Result<Arc<Sound>> {
+    let audio = sound(voice.play(folder)?, voice.rate());
+    let first = audio.channels.first().map_or(&[][..], |c| c);
+    Ok(Arc::new(Sound {
+        pyramid: WaveformPyramid::build(&audio.channels),
+        measure: Measure::of(first, audio.sample_rate()),
+        audio,
+        score,
+    }))
+}
+
 fn load_sound(folder: &Path, file: &Path) -> Result<Arc<Sound>> {
+    if is_midi(file) {
+        return Ok(unplayed(Score::open(&folder.join(file))?));
+    }
     let audio =
         decode_file(&folder.join(file), &|_| {}).with_context(|| file.display().to_string())?;
     Ok(Sound::new(audio))
@@ -524,6 +562,8 @@ impl Studio {
             resting: false,
             session: None,
             sounds: HashMap::new(),
+            voices: HashMap::new(),
+            voicing: HashSet::new(),
             clips: Vec::new(),
             references: Vec::new(),
             room: None,
@@ -982,6 +1022,8 @@ impl Studio {
         self.clips.clear();
         self.room = None;
         self.sounds.clear();
+        self.voices.clear();
+        self.voicing.clear();
         self.made.clear();
         (self.desk, self.engine, self.exporting) = (None, None, None);
         self.export_open = false;
@@ -1178,7 +1220,8 @@ impl Studio {
             let (Some(take), Some(lane)) = (c.chosen(), project.track(&c.track)) else {
                 continue;
             };
-            let Some(sound) = self.sounds.get(&take.file) else {
+            let voice = Voice::of(project, of).and_then(|v| self.voices.get(&v)?.as_ref());
+            let Some(sound) = voice.or_else(|| self.sounds.get(&take.file)) else {
                 continue;
             };
             let edit = take.edit();
@@ -1801,15 +1844,12 @@ impl Studio {
         }
     }
 
-    fn set_tempo(&mut self, how: impl FnOnce(&mut Tempo)) -> Result<(), String> {
+    fn set_tempo(&mut self, how: impl FnOnce(&mut Project) -> Result<()>) -> Result<(), String> {
         if self.looping && self.is_playing() {
             // The loop is as long as the old one.
             self.stop();
         }
-        self.change("tempo", |s| {
-            how(&mut s.project.tempo);
-            s.project.tempo.check()
-        })
+        self.change("tempo", |s| how(&mut s.project))
     }
 
     fn new_rate(&mut self, hz: u32) -> Result<(), String> {
@@ -2219,7 +2259,18 @@ impl Studio {
         };
         let clips = &project.clips;
         self.made.retain(|k, _| clips.iter().any(|c| c.name == k.0));
+        // They are large, and quickly played again.
+        let voices: HashSet<_> = (0..clips.len())
+            .filter_map(|i| Voice::of(&project, i))
+            .collect();
+        let failed = |v: &HashMap<_, Option<_>>| v.values().filter(|s| s.is_none()).count();
+        let had = failed(&self.voices);
+        self.voices.retain(|v, _| voices.contains(v));
+        if failed(&self.voices) < had {
+            self.error = None;
+        }
         let mut missing = Vec::new();
+        let mut mute = Vec::new();
         for (i, c) in clips.iter().enumerate() {
             let key = (c.name.clone(), dry);
             let Some(recipe) = Recipe::of(&project, s.folder(), i, dry) else {
@@ -2230,10 +2281,17 @@ impl Studio {
             if there || self.making.contains(&key) {
                 continue;
             }
-            if let Some(sound) = self.sounds.get(&recipe.file) {
+            if let Some(voice) = &recipe.voice {
+                match self.voices.get(voice) {
+                    Some(Some(sound)) => missing.push((key, recipe, sound.audio.clone())),
+                    Some(None) => drop(self.made.remove(&key)),
+                    None => mute.push((voice.clone(), recipe.file.clone())),
+                }
+            } else if let Some(sound) = self.sounds.get(&recipe.file) {
                 missing.push((key, recipe, sound.audio.clone()));
             }
         }
+        let home = s.folder().to_path_buf();
         if !self.recording() {
             if let Some(alone) = self.alone {
                 let track = project.clips.get(alone).map(|c| c.track.clone());
@@ -2249,11 +2307,15 @@ impl Studio {
             }
             self.put(&project, self.total + LONGEST.as_secs_f64());
         }
+        for (voice, file) in mute {
+            let score = self.sounds.get(&file).and_then(|s| s.score.clone());
+            self.voice(voice, home.clone(), score, cx);
+        }
         let opened = self.opened;
         for (key, recipe, audio) in missing {
             self.making.insert(key.clone());
             let work = cx.background_spawn(async move {
-                let made = recipe.make(&audio);
+                let made = recipe.make(&audio.channels, audio.sample_rate());
                 (recipe, made)
             });
             cx.spawn(async move |this, cx| {
@@ -2281,6 +2343,35 @@ impl Studio {
             })
             .detach();
         }
+    }
+
+    /// Has an instrument play some notes.
+    fn voice(&mut self, voice: Voice, home: PathBuf, score: Option<Score>, cx: &mut Context<Self>) {
+        if !self.voicing.insert(voice.clone()) {
+            return;
+        }
+        let opened = self.opened;
+        let work = cx.background_spawn(async move {
+            let made = played(&voice, &home, score);
+            (voice, made)
+        });
+        cx.spawn(async move |this, cx| {
+            let (voice, made) = work.await;
+            this.update(cx, |this, cx| {
+                if this.opened != opened {
+                    return;
+                }
+                this.voicing.remove(&voice);
+                let made = made.map_err(|e| this.error = Some(said(e))).ok();
+                this.voices.insert(voice, made);
+                this.arrange();
+                this.refresh(cx);
+                this.start_wanted();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// What is to be heard from now on; the metronome, until a time.
@@ -2345,7 +2436,7 @@ impl Studio {
     }
 
     fn start_wanted(&mut self) {
-        if !self.making.is_empty() || !self.idle() {
+        if !self.making.is_empty() || !self.voicing.is_empty() || !self.idle() {
             return;
         }
         let Some(mut p) = self.wanted.take() else {
@@ -2916,6 +3007,7 @@ impl Studio {
                 | Speakers { .. }
                 | SpeakersTest
                 | ProjectsFolder { .. }
+                | InstrumentsFolder { .. }
                 | NewRate { .. }
                 | LookForNewer { .. }
                 | ScriptOption { .. }
@@ -3055,6 +3147,47 @@ impl Studio {
             Output { to, track } => {
                 let of = self.lane(track.as_deref())?;
                 self.change("", |s| s.project.route(of, &to))?;
+            }
+            Instrument { name, track } => {
+                let of = self.lane(track.as_deref())?;
+                let folder = self.prefs.instruments();
+                let new = name.map(|n| instrument::find(&folder, &n));
+                let new = new.transpose().map_err(said)?;
+                // One that could not play is asked again.
+                self.voices.retain(|_, v| v.is_some());
+                self.change("", |s| {
+                    let p = &mut s.project;
+                    if p.tracks[of].group {
+                        bail!("{}", nothing_on_group(&p.tracks[of].name));
+                    }
+                    let own = |c: &Sheet| c.track == p.tracks[of].name && !c.is_midi();
+                    // Instruments have two channels, unless there are recordings here.
+                    p.tracks[of].stereo |= new.is_some() && !p.clips.iter().any(own);
+                    p.tracks[of].instrument = new;
+                    Ok(())
+                })?;
+            }
+            InstrumentsFolder { path } => {
+                self.prefs.instruments = path;
+                self.prefs.save();
+            }
+            WriteNotes { notes, long, new } => {
+                let p = self.project().ok_or(text::NOTHING_OPEN)?;
+                let bar = p.tempo.bar_quarters();
+                let score = Score::parse(&notes, long, bar).map_err(said)?;
+                let clip = match new {
+                    true => None,
+                    false => Some(self.clip().ok_or(text::NO_CLIP)?.of),
+                };
+                if clip.is_some_and(|c| !p.clips[c].is_midi()) {
+                    return Err(text::NO_NOTES.into());
+                }
+                let track = self.track_now().ok_or(text::NO_TRACK)?.name.clone();
+                let at = self.head.max(0.0);
+                let of = self.change("", |s| s.write_notes(clip, &track, at, &score))?;
+                self.need_sounds();
+                self.arrange();
+                self.choose(of, 0);
             }
             RenameTrack { name } => {
                 let at = (self::Rack::Track, self.track);
@@ -3217,8 +3350,11 @@ impl Studio {
                 self.metronome = on;
                 self.stir = true;
             }
-            Bpm { bpm } => self.set_tempo(|t| t.bpm = bpm)?,
-            Signature { of } => self.set_tempo(|t| t.signature = of)?,
+            Bpm { bpm } => self.set_tempo(|p| p.set_bpm(bpm))?,
+            Signature { of } => self.set_tempo(|p| {
+                p.tempo.signature = of;
+                Ok(())
+            })?,
             Ruler { to } => {
                 if let Some(s) = &mut self.session {
                     s.project.tempo.ruler = to;
@@ -3544,6 +3680,11 @@ impl Studio {
         self.selection = (b - a > SHORTEST).then_some((a, b));
     }
 
+    /// An instrument is playing: what is changed is heard when it is done.
+    pub fn waits(&self) -> Option<&'static str> {
+        (!self.voicing.is_empty()).then_some(text::PLAYING_NOTES)
+    }
+
     pub fn state(&self) -> Option<StudioState> {
         let s = self.session.as_ref()?;
         let p = &s.project;
@@ -3595,7 +3736,8 @@ impl Studio {
             stop_returns: self.prefs.stop_returns,
             speakers: self.prefs.speakers.clone(),
             microphone: self.mic.as_ref().ok().map(|m| m.device_name.clone()),
-            busy: self.busy.map(Into::into),
+            busy: self.busy.or(self.waits()).map(Into::into),
+            notes: self.cur.and_then(|c| s.notes(c)).map(|n| n.to_string()),
             error: self.error.clone().or(self.trouble.clone()),
             master: p.master.clone(),
             master_at: p.master_at.unwrap_or(p.tracks.len()).min(p.tracks.len()),
@@ -3742,8 +3884,8 @@ mod tests {
     #[test]
     fn loops_are_made_on_the_grid() {
         let (dir, mut s) = studio("tempo", "");
-        s.set_tempo(|t| t.bpm = 100.0).unwrap();
-        assert!(s.set_tempo(|t| t.bpm = 0.0).is_err());
+        s.set_tempo(|p| p.set_bpm(100.0)).unwrap();
+        assert!(s.set_tempo(|p| p.set_bpm(0.0)).is_err());
         // A beat is 0.6 seconds, a bar 2.4.
         s.take_in(vec![voice(2.35)], HZ, None).unwrap();
         let starts = |s: &Studio| s.clips.iter().map(|c| c.start()).collect::<Vec<_>>();

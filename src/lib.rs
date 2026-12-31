@@ -8,6 +8,8 @@ pub mod audio;
 pub mod edit;
 pub mod effects;
 pub mod export;
+pub mod instrument;
+pub mod midi;
 pub mod mix;
 pub mod plot;
 pub mod project;

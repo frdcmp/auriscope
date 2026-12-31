@@ -79,6 +79,7 @@ impl Suite {
             | Command::HearOthers { .. }
             | Command::CountIn { .. }
             | Command::ProjectsFolder { .. }
+            | Command::InstrumentsFolder { .. }
             | Command::NewRate { .. }
             | Command::LookForNewer { .. } => {
                 return self.studio.update(cx, |s, cx| s.run(command, cx));

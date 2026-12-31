@@ -54,6 +54,7 @@ Usage: auriscope [FILE]               a sound in the Player; a script (.xlsx, .c
 const LOG: &str = "warn,fontdb=error,gpui::text_system=error,zbus=error";
 
 fn main() -> ExitCode {
+    auriscope::instrument::serve();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(LOG)).init();
     update::begin();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -75,6 +76,7 @@ fn main() -> ExitCode {
             }
             let answer = match words[0].as_str() {
                 "wait" => control::wait(),
+                "instruments" => Ok(control::instruments()),
                 _ => control::parse(&words).and_then(|c| control::ask(&c)),
             };
             return match answer {

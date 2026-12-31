@@ -280,6 +280,22 @@ pub enum Command {
         to: String,
         track: Option<String>,
     },
+    /// What plays the notes of a track: by its name, a part of it or its file; none:
+    /// nothing.
+    Instrument {
+        name: Option<String>,
+        track: Option<String>,
+    },
+    /// Where `plugins` and `sounds` are; none: the usual place.
+    InstrumentsFolder {
+        path: Option<PathBuf>,
+    },
+    /// Into the clip, or into a new one at the playhead. How long: in quarter notes.
+    WriteNotes {
+        notes: String,
+        long: Option<f64>,
+        new: bool,
+    },
     /// What a track records from: an input, or with two channels the pair it is in;
     /// none for the usual.
     TrackInput {
@@ -717,6 +733,8 @@ pub struct StudioState {
     /// Where it plays, when it is not the system's output.
     pub speakers: Option<String>,
     pub busy: Option<String>,
+    /// Of the chosen clip, as `set_notes` takes them.
+    pub notes: Option<String>,
     pub error: Option<String>,
     pub master: Track,
     /// How many tracks are over it in the list.
@@ -842,6 +860,13 @@ Clips     clip NAME|N|next|previous                  move_clip SECONDS [TRACK]
                     split | join         cut | silence | crop  pauses | trim | whole
           copy | cut_out       paste                 (cut_out: copy, and leave silence)
           volume DB            take N                undo | redo
+Notes     instrument NAME|FILE|none [TRACK]          instruments    (those there are)
+          add_notes [long=BEATS] NOTE...             (a clip with them, at the playhead)
+          set_notes [long=BEATS] NOTE...             (instead of those of the clip)
+                    (a NOTE is KEY@BEAT+LENGTH:VELOCITY, from beat 0, as E1@0+0.5:100;
+                    KEY: a name, C3 is 60, a number, or kick snare rim clap hat open
+                    pedal tom1 tom2 tom3 crash ride bell; import FILE.mid too)
+          instruments_folder PATH|default
 Tempo     bpm N                signature 4/4 | 6/8 ...
           grid off|bar|1/2|1/4|1/8|1/8T|1/16|1/16T|1/32    (with snap on, what is moved,
                     cut, selected and pasted goes on its lines)
@@ -1115,6 +1140,30 @@ pub fn parse(words: &[String]) -> Result<Command> {
             to: word(1)?.into(),
             track: more(2),
         },
+        "instrument" => Command::Instrument {
+            name: match word(1)? {
+                "none" => None,
+                name => Some(name.into()),
+            },
+            track: more(2),
+        },
+        "instruments_folder" => Command::InstrumentsFolder {
+            path: match word(1)? {
+                "default" => None,
+                _ => Some(path(1)?),
+            },
+        },
+        "add_notes" | "set_notes" => {
+            let long = words.get(1).and_then(|w| w.strip_prefix("long="));
+            let from = if long.is_some() { 2 } else { 1 };
+            Command::WriteNotes {
+                notes: words[from.min(words.len())..].join(" "),
+                long: long
+                    .map(|l| l.parse().with_context(|| format!("{l}: beats")))
+                    .transpose()?,
+                new: name == "add_notes",
+            }
+        }
         "input" => Command::TrackInput {
             number: unless("default")?,
             track: more(2),
@@ -1507,6 +1556,14 @@ mod socket {
 }
 
 pub use socket::{ask, serve};
+
+/// The names of the instruments there are, as JSON.
+pub fn instruments() -> String {
+    let folder = crate::prefs::Prefs::load().instruments();
+    let all = auriscope::instrument::all(&folder);
+    let all: Vec<_> = all.iter().map(ToString::to_string).collect();
+    serde_json::to_string(&all).unwrap_or_default()
+}
 
 /// The state, when nothing goes on by itself any more.
 pub fn wait() -> Result<String> {

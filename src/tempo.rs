@@ -187,6 +187,16 @@ impl Tempo {
         60.0 / self.bpm
     }
 
+    /// So many quarter notes, in seconds.
+    pub fn secs(&self, quarters: f64) -> f64 {
+        quarters * self.quarter()
+    }
+
+    /// A bar in quarter notes.
+    pub fn bar_quarters(&self) -> f64 {
+        self.bar() / self.quarter()
+    }
+
     /// All in seconds.
     pub fn beat(&self) -> f64 {
         self.quarter() * 4.0 / f64::from(self.signature.note)

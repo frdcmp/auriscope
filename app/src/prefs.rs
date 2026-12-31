@@ -23,6 +23,8 @@ pub struct Prefs {
     /// Where it plays. `None`: where the system does.
     pub speakers: Option<String>,
     pub folder: Option<PathBuf>,
+    /// The folder with `plugins` and `sounds`; none: the music folder.
+    pub instruments: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
     /// The other tracks are heard while recording.
     pub hear_others: bool,
@@ -46,6 +48,7 @@ impl Default for Prefs {
             channel: None,
             speakers: None,
             folder: None,
+            instruments: None,
             recent: Vec::new(),
             hear_others: true,
             count_in: 1,
@@ -193,14 +196,22 @@ impl Prefs {
         self.save();
     }
 
+    /// Where the plugins and their sounds are.
+    pub fn instruments(&self) -> PathBuf {
+        self.instruments.clone().unwrap_or_else(|| music(&home()))
+    }
+
     /// Where new projects go.
     pub fn projects(&self) -> PathBuf {
-        self.folder.clone().unwrap_or_else(|| {
-            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-            let home = PathBuf::from(home.unwrap_or_default());
-            music(&home).join("Auriscope")
-        })
+        self.folder
+            .clone()
+            .unwrap_or_else(|| music(&home()).join("Auriscope"))
     }
+}
+
+fn home() -> PathBuf {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    PathBuf::from(home.unwrap_or_default())
 }
 
 /// The music folder, whatever it is called in the person's language.

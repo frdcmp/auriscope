@@ -476,6 +476,9 @@ struct Flag {
 }
 
 /// A clip, ready to be painted.
+/// From, to, how high from 0 to 1, and how hard.
+type Tone = (f32, f32, f32, f32);
+
 struct Mark {
     lane: usize,
     from: f32,
@@ -487,6 +490,10 @@ struct Mark {
     current: bool,
     quiet: bool,
     pieces: Vec<Drawn>,
+    midi: bool,
+    notes: Vec<Tone>,
+    /// How many keys they are over.
+    keys: f32,
 }
 
 struct Drawn {
@@ -667,6 +674,34 @@ fn sound(clip: &Clip, view: View, (x, w): (f32, f32), chosen: Option<usize>) -> 
         .collect()
 }
 
+/// The notes of a clip where they are seen, and over how many keys they are.
+fn notes(clip: &Clip, quarter: f64, view: View, (x, w): (f32, f32)) -> (Vec<Tone>, f32) {
+    let Some(score) = &clip.sound.score else {
+        return (Vec::new(), 1.0);
+    };
+    let all = || score.notes.iter().map(|n| n.key);
+    let (low, high) = (all().min().unwrap_or(0), all().max().unwrap_or(0));
+    // A few at least, or one alone would be a wall.
+    let keys = f32::from(high - low + 1).max(8.0);
+    let under = (keys - f32::from(high - low + 1)) / 2.0;
+    let mut seen = Vec::new();
+    for p in &clip.edit.pieces {
+        let place = |t: f64| {
+            let t = p.at + t.clamp(p.from, p.to) - p.from;
+            frame_x(view, x, w, clip.place(t) * RATE).clamp(x, x + w)
+        };
+        for n in &score.notes {
+            let (from, to) = (n.at * quarter, (n.at + n.long) * quarter);
+            let (a, b) = (place(from), place(to));
+            if to > p.from && from < p.to && b > a {
+                let up = (f32::from(n.key - low) + under) / keys;
+                seen.push((a, b, up, f32::from(n.hard) / 127.0));
+            }
+        }
+    }
+    (seen, keys)
+}
+
 fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     let project = s.project()?;
     let (x, _, w, h) = flat(b);
@@ -685,16 +720,20 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
         let (sheet, track) = (&project.clips[c.of], &project.tracks[c.lane]);
         let current = Some(c.of) == s.cur;
         let own = c.sound.audio.sample_rate();
+        let (notes, keys) = notes(c, project.tempo.secs(1.0), view, (x, w));
         Some(Mark {
             lane: c.lane,
             from,
             to,
             name: sheet.shown(),
-            rate: (own != project.sample_rate).then(|| text::own_rate(own)),
+            rate: (own != project.sample_rate && !sheet.is_midi()).then(|| text::own_rate(own)),
             colour: colour(Some(track)),
             current,
             quiet: sheet.mute || !audible.contains(&c.lane),
             pieces: sound(c, view, (x, w), current.then_some(s.piece)),
+            midi: sheet.is_midi(),
+            notes,
+            keys,
         })
     };
     // The one that is being recorded again is not there meanwhile.
@@ -1075,6 +1114,9 @@ fn clip(m: &Mark, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx:
         let area = bar(p.from, p.to, lane, y, h);
         let back = fill(area, m.colour.opacity(shade * faint));
         window.paint_quad(back.corner_radii(px(5.0)));
+        if m.midi {
+            continue;
+        }
         for (i, (min, max, rms)) in p.bins.iter().enumerate() {
             let at = p.at + i as f32;
             let (up, down) = (max.min(1.0) * half, min.max(-1.0) * half);
@@ -1086,6 +1128,14 @@ fn clip(m: &Mark, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx:
                 window.paint_quad(fill(all, theme::ink().opacity(0.45 * faint)));
             }
         }
+    }
+    let room = (h - NAME - 6.0).max(1.0);
+    let tall = room / m.keys;
+    for (from, to, up, hard) in &m.notes {
+        let at = y + h - 3.0 - up * room - tall;
+        let all = rect(*from, at, (to - from - 1.0).max(1.0), (tall - 1.0).max(1.0));
+        let ink = colour.opacity(0.4 + 0.6 * hard);
+        window.paint_quad(fill(all, ink).corner_radii(px(1.5)));
     }
     // Over the sound: its name and, at the right when there is room, its own rate.
     let ink = theme::ink().opacity(faint);

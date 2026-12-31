@@ -1,8 +1,11 @@
 //! The Studio in the window: the effects at the left, the tracks and their
 //! clips under the pointer, and the deck at the bottom.
 
+use std::path::PathBuf;
+
 use auriscope::analysis::amp_to_db;
 use auriscope::audio::input;
+use auriscope::instrument;
 use auriscope::project::{MASTER, Marker, Project, Rack, Track, VOLUME, bare, pair};
 use auriscope::tempo::{Grid, Ruler, Signature};
 use gpui_kit::assets::IconName;
@@ -153,10 +156,13 @@ fn number(ink: gpui_kit::Hsla) -> gpui_kit::Div {
         .text_color(ink)
 }
 
+/// Of what a track goes from and to: how wide.
+const LABEL: f32 = 64.0;
+
 /// What a track records from and where it goes, to be chosen; of a group what goes
 /// to it.
 fn route(suite: &Suite, s: &Studio, p: &Project, track: usize) -> impl IntoElement + use<> {
-    let suite = suite.clone();
+    let (suite, plays) = (suite.clone(), suite.clone());
     let Some(t) = p.tracks.get(track) else {
         return v_flex();
     };
@@ -170,7 +176,7 @@ fn route(suite: &Suite, s: &Studio, p: &Project, track: usize) -> impl IntoEleme
     let line = |what: &'static str| {
         h_flex().gap_2().text_size(px(12.5)).child(
             div()
-                .w(px(48.))
+                .w(px(LABEL))
                 .flex_none()
                 .text_color(theme::dim())
                 .child(what),
@@ -179,7 +185,7 @@ fn route(suite: &Suite, s: &Studio, p: &Project, track: usize) -> impl IntoEleme
     let menu = press::select(
         "track-output",
         now,
-        px(RACK - 24. - 56.),
+        px(RACK - 24. - LABEL - 8.),
         move |menu, _, _| match &outputs {
             Some(o) => o.menu(&suite, menu),
             None => menu,
@@ -188,7 +194,7 @@ fn route(suite: &Suite, s: &Studio, p: &Project, track: usize) -> impl IntoEleme
     v_flex()
         .gap_1p5()
         .when(!t.group, |v| {
-            let wide = px(RACK - 24. - 56.);
+            let wide = px(RACK - 24. - LABEL - 8.);
             let usual = text::usual_inputs(s.usual_inputs(t.stereo).as_deref());
             let chosen = t.inputs();
             let now = chosen.as_deref().map_or(usual.clone(), text::inputs);
@@ -213,6 +219,10 @@ fn route(suite: &Suite, s: &Studio, p: &Project, track: usize) -> impl IntoEleme
             });
             v.child(line(text::INPUT).child(menu))
         })
+        .when(!t.group, |v| {
+            let menu = instruments(&plays, t, s.prefs.instruments());
+            v.child(line(text::INSTRUMENT).child(menu))
+        })
         .when(t.group, |v| {
             let from = match from.is_empty() {
                 true => div().text_color(theme::dim()).child(text::NO_INPUT),
@@ -227,6 +237,28 @@ fn route(suite: &Suite, s: &Studio, p: &Project, track: usize) -> impl IntoEleme
         .child(line(text::OUTPUT).child(menu))
 }
 
+/// What can play the notes of a track; the folder is looked at when it is opened.
+fn instruments(suite: &Suite, t: &Track, folder: PathBuf) -> impl IntoElement + use<> {
+    let (suite, track, now) = (suite.clone(), t.name.clone(), t.instrument.clone());
+    let said = now.as_ref().map_or(text::NONE.into(), ToString::to_string);
+    let wide = px(RACK - 24. - LABEL - 8.);
+    press::select("track-instrument", said, wide, move |menu, _, _| {
+        let item = |label: String, on, name| {
+            let track = Some(track.clone());
+            pick(&suite, label, on, Command::Instrument { name, track })
+        };
+        let menu = menu
+            .scrollable(true)
+            .item(item(text::NONE.into(), now.is_none(), None));
+        let all = instrument::all(&folder).into_iter();
+        all.fold(menu, |menu, i| {
+            let file = i.sound.as_ref().unwrap_or(&i.plugin);
+            let name = Some(file.to_string_lossy().into_owned());
+            menu.item(item(i.to_string(), now.as_ref() == Some(&i), name))
+        })
+    })
+}
+
 /// What goes to the master, and what plays it.
 fn into_master(s: &Studio, p: &Project) -> gpui_kit::Div {
     let from = (0..p.tracks.len()).filter(|i| p.output(*i).is_none());
@@ -239,7 +271,7 @@ fn into_master(s: &Studio, p: &Project) -> gpui_kit::Div {
             .text_size(px(12.5))
             .child(
                 div()
-                    .w(px(48.))
+                    .w(px(LABEL))
                     .flex_none()
                     .text_color(theme::dim())
                     .child(what),
@@ -2426,7 +2458,7 @@ impl Shell {
             (Phase::Testing(_), _, _) => (text::TESTING.to_owned(), theme::accent()),
             (_, Some(e), _) => (e.clone(), theme::red()),
             (_, _, Some((said, _))) => (said.clone(), theme::soft()),
-            _ => match (&s.mic, s.busy) {
+            _ => match (&s.mic, s.busy.or(s.waits())) {
                 (Err(e), _) if !e.is_empty() => (format!("{}: {e}", text::NO_MIC), theme::warn()),
                 (_, Some(b)) => (format!("{b}…"), theme::dim()),
                 _ => (String::new(), theme::dim()),

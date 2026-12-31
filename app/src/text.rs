@@ -22,6 +22,9 @@ pub fn project_in(file: &std::path::Path) -> String {
 pub const TEMPLATE_NAME: &str = "Voice lines.xlsx";
 
 pub const OPENING: &str = "Opening";
+pub const PLAYING_NOTES: &str = "Rendering";
+pub const INSTRUMENT: &str = "Instrument";
+pub const NO_NOTES: &str = "The clip has no notes";
 pub const NO_RECORDING: &str = "Nothing is recorded here yet";
 pub const NO_PAUSES: &str = "No long pauses in it";
 pub const MIC_GONE: &str = "The microphone was unplugged";
@@ -470,6 +473,7 @@ pub const TEST: &str = "Test";
 pub const ON_STOP: &str = "On stop, the playhead";
 pub const HEAR: &str = "Hear other tracks while recording";
 pub const PROJECTS_FOLDER: &str = "Folder";
+pub const INSTRUMENTS_FOLDER: &str = "Instruments folder";
 pub const CHANGE: &str = "Change…";
 pub const USUAL: &str = "Default";
 pub const PROJECT_RATE: &str = "Sample rate";
