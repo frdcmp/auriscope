@@ -239,6 +239,10 @@ pub struct Carrying {
     pub top: f32,
 }
 
+/// A window less wide than this has icons where there were words, and no inspector
+/// until it is asked for.
+const TIGHT: f32 = 1100.0;
+
 /// How long lanes take to go to a new place.
 const SLIDE: Duration = Duration::from_millis(170);
 
@@ -327,6 +331,10 @@ pub struct Studio {
     /// How long it counts in before what is being recorded, in seconds.
     pub lead: f64,
     pub script_open: bool,
+    /// The window is narrow: there is less in it.
+    tight: bool,
+    /// Whether the inspector was opened or closed, since it is as wide as it is.
+    inspector: Option<bool>,
     /// The script is recorded, line after line.
     pub run: Option<Run>,
     /// The track whose lines alone are in the script's window.
@@ -595,6 +603,8 @@ impl Studio {
             metronome: false,
             lead: 0.0,
             script_open: false,
+            tight: false,
+            inspector: None,
             run: None,
             script_of: None,
             export_open: false,
@@ -2874,6 +2884,24 @@ impl Studio {
         }
     }
 
+    // ---- how wide the window is ----------------------------------------------------------
+
+    /// Going from wide to narrow, or back, the inspector is as is usual there.
+    pub fn fit_in(&mut self, wide: f32) {
+        let tight = wide < TIGHT;
+        if tight != self.tight {
+            (self.tight, self.inspector) = (tight, None);
+        }
+    }
+
+    pub fn tight(&self) -> bool {
+        self.tight
+    }
+
+    pub fn inspects(&self) -> bool {
+        self.inspector.unwrap_or(!self.tight)
+    }
+
     // ---- a track is carried to another place -------------------------------------------
 
     pub fn sliding(&self) -> bool {
@@ -3093,6 +3121,7 @@ impl Studio {
                 | TrackHeight { .. }
                 | TracksTaller { .. }
                 | TrackAlone
+                | self::Command::Inspector { .. }
         );
         if matches!(command, ScriptPanel { on: false }) {
             self.leave_run();
@@ -3603,6 +3632,7 @@ impl Studio {
                     }
                 }
             }
+            self::Command::Inspector { on } => self.inspector = Some(on),
             ScriptPanel { on } => {
                 self.script_open = on;
                 self.raise = on.then_some(Beside::Script);
@@ -3802,6 +3832,7 @@ impl Studio {
             track: self.track_now().map_or(String::new(), |t| t.name.clone()),
             rack: self.rack.clone(),
             script_window: self.script_open,
+            inspector: self.inspects(),
             script_step: self.run.as_ref().map(|r| r.step.name()),
             script_options: self.prefs.script,
             script_of: self.whose_lines().map(str::to_owned),

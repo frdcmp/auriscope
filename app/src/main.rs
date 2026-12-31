@@ -53,6 +53,8 @@ Usage: auriscope [FILE]               a sound in the Player; a script (.xlsx, .c
   -h, --help     print this help and exit";
 
 /// Without what the system's fonts and dialogs have to say about themselves.
+/// The smallest window: less than half of a usual screen.
+const LEAST: (f32, f32) = (860.0, 560.0);
 const LOG: &str = "warn,fontdb=error,gpui::text_system=error,zbus=error";
 
 fn main() -> ExitCode {
@@ -141,8 +143,8 @@ fn open(file: Option<PathBuf>, cx: &mut App) {
             .max(least))
     };
     let (wide, high) = (
-        fit(1360., screen.map(|s| s.width), 1040.),
-        fit(860., screen.map(|s| s.height), 560.),
+        fit(1360., screen.map(|s| s.width), LEAST.0),
+        fit(860., screen.map(|s| s.height), LEAST.1),
     );
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -150,7 +152,7 @@ fn open(file: Option<PathBuf>, cx: &mut App) {
             size(wide, high),
             cx,
         ))),
-        window_min_size: Some(size(px(1040.), px(560.))),
+        window_min_size: Some(size(px(LEAST.0), px(LEAST.1))),
         app_id: Some("io.github.frdcmp.Auriscope".into()),
         // For X11; elsewhere it comes from the program or its .desktop file.
         icon: image::load_from_memory(include_bytes!("../../assets/icon.png"))

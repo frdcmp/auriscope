@@ -73,6 +73,7 @@ pub const REDO: &str = "Redo";
 pub const CLOSER: &str = "Zoom in";
 pub const FURTHER: &str = "Zoom out";
 pub const TRIM_HINT: &str = "Trim silence: cuts what is before and after the voice";
+pub const INSPECTOR: &str = "Inspector";
 pub const RECORDER: &str = "Script Recorder";
 pub const REFERENCE_FIRST: &str = "Play the reference first";
 pub const COUNTDOWN: &str = "Countdown";

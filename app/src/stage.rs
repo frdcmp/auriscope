@@ -1193,12 +1193,12 @@ impl Shell {
         let audio = Command::Settings {
             page: Some(Page::Audio),
         };
-        let audio = act(&self.suite, "audio", text::audio(&mic, rate), "", audio)
-            .ghost()
-            .small()
-            .icon(IconName::Mic)
-            .max_w(px(320.))
-            .tooltip(text::AUDIO_SETTINGS);
+        let says = text::audio(&mic, rate);
+        let audio = match s.tight() {
+            true => act(&self.suite, "audio", "", "", audio).tooltip(says),
+            false => act(&self.suite, "audio", says, "", audio).tooltip(text::AUDIO_SETTINGS),
+        };
+        let audio = audio.ghost().small().icon(IconName::Mic).max_w(px(320.));
         let export = Command::ExportPanel { on: true };
         let export = act(&self.suite, "export", text::EXPORT, "", export)
             .small()
@@ -1228,7 +1228,7 @@ impl Shell {
             .flex_1()
             .min_w_0()
             .items_stretch()
-            .child(self.inspector(cx))
+            .when(s.inspects(), |h| h.child(self.inspector(cx)))
             .child(
                 v_flex().flex_1().min_w_0().child(self.tools(cx)).child(
                     h_flex()
@@ -2247,6 +2247,9 @@ impl Shell {
         };
         let ripple = s.project().is_some_and(|p| p.ripple);
         let clip = s.clip().is_some();
+        // Its name too, where there is room.
+        let words = !s.tight();
+        let inspects = s.inspects();
         let tools = h_flex()
             .gap_0p5()
             .p_0p5()
@@ -2282,6 +2285,14 @@ impl Shell {
             .gap_1()
             .border_b_1()
             .border_color(theme::line())
+            .child(mode(
+                "inspector-open",
+                IconName::PanelLeft,
+                keys::tip(text::INSPECTOR, "inspector"),
+                inspects,
+                Command::Inspector { on: !inspects },
+            ))
+            .child(line())
             .child(does(
                 "undo",
                 IconName::Undo2,
@@ -2338,7 +2349,7 @@ impl Shell {
                     false,
                     Command::AddMarker { name: None },
                 )
-                .label(text::ADD_MARKER)
+                .when(words, |b| b.label(text::ADD_MARKER))
                 .small(),
             )
             .child(lit(
@@ -2349,7 +2360,7 @@ impl Shell {
                     false,
                     Command::ScriptPanel { on: !s.script_open },
                 )
-                .label(text::RECORDER)
+                .when(words, |b| b.label(text::RECORDER))
                 .small(),
                 s.script_open,
             ))
@@ -2358,7 +2369,7 @@ impl Shell {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Import).text_color(theme::soft()))
-                    .label(text::IMPORT)
+                    .when(words, |b| b.label(text::IMPORT))
                     .tooltip(keys::tip(text::IMPORT_HINT, "import"))
                     .on_click(cx.listener(|this, _, _, cx| this.ask_sounds(None, cx))),
             )
@@ -2474,6 +2485,9 @@ impl Shell {
         let suite = &self.suite;
         let recording = s.recording();
         let busy = !s.idle();
+        let tight = s.tight();
+        // In a narrow window there is one meter: what comes in while that matters.
+        let hears = recording || matches!(s.phase, Phase::Testing(_));
         let id = match s.room.and_then(|r| r.marker) {
             Some(_) => s.marker().map(|m| m.id().to_owned()),
             None => s.project().map(|p| {
@@ -2529,6 +2543,10 @@ impl Shell {
                 )
                 .on_click(move |_, _, cx| suite.press(start_or_stop(recording), cx))
         };
+        let meter = |level| {
+            let meter = div().w(px(if tight { 60. } else { 90. })).h(px(13.));
+            meter.flex_none().child(views::meter(level))
+        };
         let other_take = |id, icon, tip, number: usize| {
             self.key(id, icon, tip, false, Command::Take { number })
                 .small()
@@ -2539,7 +2557,7 @@ impl Shell {
                 .h(px(72.))
                 .flex_none()
                 .px_4()
-                .gap_3()
+                .map(|h| if tight { h.gap_1p5() } else { h.gap_3() })
                 .bg(theme::panel())
                 .border_t_1()
                 .border_color(theme::line())
@@ -2547,22 +2565,16 @@ impl Shell {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(132.))
+                        .w(px(if tight { 108. } else { 132. }))
                         .font_family(theme::MONO)
-                        .text_size(px(22.))
+                        .text_size(px(if tight { 18. } else { 22. }))
                         .child(format!(
                             "{}{}",
                             if clock < 0.0 { "−" } else { "" },
                             views::clock(clock.abs())
                         )),
                 )
-                .child(
-                    div()
-                        .w(px(90.))
-                        .h(px(13.))
-                        .flex_none()
-                        .child(views::meter([s.level, s.level])),
-                )
+                .when(!tight || hears, |h| h.child(meter([s.level, s.level])))
                 .child(self.key(
                     "play",
                     play,
@@ -2594,11 +2606,17 @@ impl Shell {
                 .children(self.tempo(s, cx))
                 .child(
                     div()
+                        .id("deck-note")
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_size(px(13.))
                         .text_color(colour)
+                        .when(!note.is_empty(), |d| {
+                            // It may be cut.
+                            let all = SharedString::from(note.clone());
+                            d.tooltip(move |w, cx| Tooltip::new(all.clone()).build(w, cx))
+                        })
                         .child(note),
                 )
                 .when(!recording && takes > 1, |h| {
@@ -2629,25 +2647,20 @@ impl Shell {
                 .map(|h| match busy {
                     true => h.child(act(suite, "stop", text::STOP, "record", Command::Pause)),
                     false => h.when(has, |h| {
-                        h.child(
-                            act(
-                                suite,
+                        let again = Command::Record { again: true };
+                        h.child(match tight {
+                            true => self.key(
                                 "again",
+                                IconName::RotateCcw,
                                 text::RECORD_AGAIN,
-                                "",
-                                Command::Record { again: true },
-                            )
-                            .ghost(),
-                        )
+                                false,
+                                again,
+                            ),
+                            false => act(suite, "again", text::RECORD_AGAIN, "", again).ghost(),
+                        })
                     }),
                 })
-                .child(
-                    div()
-                        .w(px(90.))
-                        .h(px(13.))
-                        .flex_none()
-                        .child(views::meter(s.meter)),
-                )
+                .when(!tight || !hears, |h| h.child(meter(s.meter)))
                 .child(self.loudness(cx)),
         )
     }

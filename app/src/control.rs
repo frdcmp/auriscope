@@ -532,6 +532,10 @@ pub enum Command {
     ScriptPanel {
         on: bool,
     },
+    /// The column at the left.
+    Inspector {
+        on: bool,
+    },
     /// The lines are recorded one after the other, from the chosen one; or it stops,
     /// keeping what was said.
     ScriptRecord {
@@ -721,6 +725,8 @@ pub struct StudioState {
     pub track: String,
     pub rack: Rack,
     pub script_window: bool,
+    /// Whether the column at the left is there; a narrow window has none by itself.
+    pub inspector: bool,
     /// The track whose input is heard at once.
     pub monitor: Option<String>,
     /// rest, reference, count or record, while the script is recorded.
@@ -899,6 +905,7 @@ Recording record [again]       stop                  wait
 Listening play | pause         play_clip [NAME]      play_dry | escape
 Window    tool move|select|split                     snap on|off
                     script_panel on|off  script_of TRACK|all
+          inspector on|off     the column at the left; a narrow window closes it
           script_record on|off           the lines with no recording, one after
                     the other: the reference, the count, the voice, the next
           script_option reference|beep on|off        script_option count SECONDS|off
@@ -1393,6 +1400,7 @@ pub fn parse(words: &[String]) -> Result<Command> {
             },
         },
         "script_panel" => Command::ScriptPanel { on: on(1)? },
+        "inspector" => Command::Inspector { on: on(1)? },
         "script_record" => Command::ScriptRecord { on: on(1)? },
         "script_option" => Command::ScriptOption {
             what: match word(1)? {

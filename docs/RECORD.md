@@ -226,6 +226,9 @@ asked: too short to have a loudness, or held lower by its peaks.
 
 ## The window
 
+It fits in half of a screen. Under 1100 pixels wide the column at the left, the **Inspector**, closes and the
+buttons have no names, only icons; the first button over the tracks opens and closes it, at any width (`ctl inspector on|off`).
+
 On the left the effects of the track, of the clip, or of the master when it is chosen, each with its switch;
 drag one to another place, press it to open its window. *Add an effect* opens the list of them: write
 part of a name or of what it does, or press a group; the arrows and Enter take one, Esc closes it. Each is a window of its own: put it

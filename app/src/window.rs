@@ -1158,7 +1158,11 @@ impl Shell {
         let panel = self.player.read(cx).panel;
         let index = TABS.iter().position(|(t, _)| *t == panel).unwrap_or(0);
         v_flex()
-            .w(px(300.))
+            .w(px(if self.studio.read(cx).tight() {
+                260.
+            } else {
+                300.
+            }))
             .h_full()
             .flex_none()
             .bg(theme::panel())
@@ -1223,6 +1227,7 @@ impl Shell {
     fn transport(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = self.player.read(cx);
         let (rate, playing) = (p.rate(), p.playing());
+        let tight = self.studio.read(cx).tight();
         let note = p
             .error
             .clone()
@@ -1231,12 +1236,11 @@ impl Shell {
             .or(p.said.clone().map(|s| (s, theme::soft())));
         let range = p.selection.map(|(a, b)| {
             let (a, b) = (a / rate, b / rate);
-            format!(
-                "{} – {}  ({:.3} s)",
-                views::clock(a),
-                views::clock(b),
-                b - a
-            )
+            let span = format!("{} – {}", views::clock(a), views::clock(b));
+            match tight {
+                true => span,
+                false => format!("{span}  ({:.3} s)", b - a),
+            }
         });
         let play = if playing {
             IconName::Pause
@@ -1251,7 +1255,7 @@ impl Shell {
             .h(px(60.))
             .flex_none()
             .px_4()
-            .gap_4()
+            .map(|h| if tight { h.gap_2() } else { h.gap_4() })
             .bg(theme::panel())
             .border_t_1()
             .border_color(theme::line())
@@ -1336,7 +1340,13 @@ impl Shell {
                         this.ask_new(".png", cx, |path| Command::Picture { path });
                     })),
             )
-            .child(div().w(px(110.)).h(px(13.)).child(views::meter(meter)))
+            .child(
+                div()
+                    .w(px(if tight { 60. } else { 110. }))
+                    .flex_none()
+                    .h(px(13.))
+                    .child(views::meter(meter)),
+            )
             .child(self.loudness(cx))
     }
 
@@ -1346,22 +1356,20 @@ impl Shell {
             db if db <= -60.0 => "−∞ dB".into(),
             db => format!("{db:+.1} dB").replace('-', "−"),
         };
+        let tight = self.studio.read(cx).tight();
         h_flex()
             .gap_2()
             .flex_none()
             .child(Icon::new(IconName::Volume2).text_color(theme::dim()))
             .child(
                 div()
-                    .w(px(100.))
+                    .w(px(if tight { 70. } else { 100. }))
                     .child(Slider::new(&self.volume).accessibility_label(text::VOLUME)),
             )
-            .child(
-                div()
-                    .font_family(theme::MONO)
-                    .w(px(66.))
-                    .text_size(px(12.5))
-                    .child(gain),
-            )
+            .when(!tight, |h| {
+                let gain = div().text_size(px(12.5)).child(gain);
+                h.child(gain.font_family(theme::MONO).w(px(66.)))
+            })
     }
 
     /// Asks where to put something made from the open file, beside it and
@@ -1561,6 +1569,8 @@ impl Render for Shell {
         if self.studio.read(cx).sliding() {
             window.request_animation_frame();
         }
+        let wide = f32::from(window.viewport_size().width);
+        self.studio.update(cx, |s, _| s.fit_in(wide));
         let moving = self.studio.read(cx).moving();
         if moving {
             self.studio.update(cx, |s, cx| s.tick(cx));
