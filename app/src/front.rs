@@ -197,7 +197,10 @@ impl Fronts {
             opens: true,
         };
         let all = front.shown.clone();
-        front.ask(&Ask::Show { all, load: false });
+        front.ask(&Ask::Show {
+            all: Box::new(all),
+            load: false,
+        });
         self.all.insert(id, front);
         Ok(())
     }
@@ -245,7 +248,10 @@ impl Fronts {
         for f in self.all.values_mut().filter(|f| f.shown.track == from) {
             f.shown.track = to.to_owned();
             let all = f.shown.clone();
-            f.ask(&Ask::Show { all, load: false });
+            f.ask(&Ask::Show {
+                all: Box::new(all),
+                load: false,
+            });
         }
     }
 
@@ -270,7 +276,10 @@ impl Fronts {
                 let own = from == Some(new.track.as_str());
                 let load = new.state != f.shown.state && !own;
                 f.shown = new.clone();
-                f.ask(&Ask::Show { all: new, load });
+                f.ask(&Ask::Show {
+                    all: Box::new(new),
+                    load,
+                });
             }
         }
         for front in gone.iter().filter_map(|id| self.all.remove(id)) {

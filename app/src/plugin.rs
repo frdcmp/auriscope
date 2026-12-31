@@ -78,7 +78,7 @@ pub struct Shown {
 pub enum Ask {
     /// `load`: it is set in another way than here.
     Show {
-        all: Shown,
+        all: Box<Shown>,
         load: bool,
     },
     Raise,
@@ -118,7 +118,7 @@ pub fn serve() {
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::init(cx);
-            match open(all, cx) {
+            match open(*all, cx) {
                 Ok(()) => tell(&Tell::Open),
                 Err(e) => {
                     tell(&Tell::Failed(format!("{e:#}")));
@@ -330,7 +330,7 @@ impl Face {
                     (self.known, self.seen) = (None, None);
                     self.looked = Instant::now();
                 }
-                self.all = all;
+                self.all = *all;
             }
         }
         cx.notify();
@@ -963,14 +963,12 @@ impl Screen {
     /// Leaves this part to what is under it, with all that is pressed. Whether that
     /// is new.
     fn uncover(&mut self, over: Option<EditorRect>) -> bool {
-        if std::mem::replace(&mut self.over, over) == over {
-            return false;
-        }
+        let new = std::mem::replace(&mut self.over, over) != over;
         #[cfg(target_os = "linux")]
-        if let Some(all) = self.at {
+        if let Some(all) = self.at.filter(|_| new) {
             self.holder.uncover(all, over).ok();
         }
-        true
+        new
     }
 
     fn show(&mut self, yes: bool) {
@@ -1191,7 +1189,6 @@ mod holder {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_rounded_size_is_not_asked_for_again() {
         // 614 pixels at 133 %, of which Hyprland makes 613.
@@ -1201,6 +1198,7 @@ mod tests {
         assert!(!alike(size(px(600.0), px(460.25)), wanted));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_list_over_a_plugin_leaves_what_is_around_it() {
         let all = |x, y, width, height| EditorRect {
