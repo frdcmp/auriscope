@@ -626,6 +626,10 @@ pub fn colour(track: Option<&auriscope::project::Track>) -> Hsla {
     own.map_or(theme::accent(), theme::of)
 }
 
+pub fn rgb_of(track: &auriscope::project::Track) -> crate::control::Rgb {
+    rgb(&track.colour).unwrap_or(crate::prefs::WAVE)
+}
+
 fn sound(clip: &Clip, view: View, (x, w): (f32, f32), chosen: Option<usize>) -> Vec<Drawn> {
     let place = |t: f64| frame_x(view, x, w, clip.place(t) * RATE);
     let audio = &clip.sound.audio;

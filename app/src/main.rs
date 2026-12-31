@@ -5,6 +5,7 @@ mod adding;
 mod control;
 mod floating;
 mod flow;
+mod front;
 mod gear;
 mod history;
 mod incoming;
@@ -12,6 +13,7 @@ mod keys;
 mod menus;
 mod mixdown;
 mod model;
+mod plugin;
 mod prefs;
 mod press;
 mod rack;
@@ -56,6 +58,7 @@ const LOG: &str = "warn,fontdb=error,gpui::text_system=error,zbus=error";
 fn main() -> ExitCode {
     auriscope::instrument::serve();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(LOG)).init();
+    plugin::serve();
     update::begin();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let words = || -> Vec<String> {
@@ -77,6 +80,7 @@ fn main() -> ExitCode {
             let answer = match words[0].as_str() {
                 "wait" => control::wait(),
                 "instruments" => Ok(control::instruments()),
+                "instrument_presets" if words.len() > 1 => Ok(control::presets(&words[1])),
                 _ => control::parse(&words).and_then(|c| control::ask(&c)),
             };
             return match answer {

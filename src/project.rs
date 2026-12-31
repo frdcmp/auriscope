@@ -11,6 +11,7 @@
 //!       references/       what the lines are to sound like
 //!     imported/scripts/   the spreadsheets, as they came
 //!     imported/effects/   what the effects work with: models of amps, cabinets
+//!     imported/instruments/  how the instruments are set
 //!     extracted/audio/    what was exported, unless another folder was asked for
 //!     extracted/scripts/  the lines as spreadsheets
 //! ```
@@ -50,6 +51,7 @@ const RAW: &str = "data/raw";
 const REFERENCES: &str = "data/raw/references";
 const SCRIPTS: &str = "data/imported/scripts";
 const EFFECT_FILES: &str = "data/imported/effects";
+const INSTRUMENT_FILES: &str = "data/imported/instruments";
 pub const EXTRACTED: &str = "data/extracted/audio";
 const EXTRACTED_SCRIPTS: &str = "data/extracted/scripts";
 /// Of the file. A project with another number is not opened.
@@ -2058,6 +2060,27 @@ impl Session {
         let name = self.recording_name(track);
         self.project.clips.push(Clip::new(name, track, start));
         self.project.clips.len() - 1
+    }
+
+    /// How the instrument of a track is set, out of a preset. The file is new each
+    /// time: Undo needs the one before.
+    pub fn set_instrument(
+        &mut self,
+        track: usize,
+        preset: &Path,
+        name: Option<&str>,
+    ) -> Result<()> {
+        let mut copies = Copies::default();
+        let home = self.folder().to_path_buf();
+        let t = self.project.tracks.get_mut(track);
+        let t = t.context("there is no track")?;
+        let Some(of) = &mut t.instrument else {
+            bail!("{} has no instrument", t.name);
+        };
+        let own = copies.place(&home, INSTRUMENT_FILES, preset)?;
+        copies.make(&home)?;
+        (of.state, of.preset) = (Some(own), name.map(Into::into));
+        Ok(())
     }
 
     /// Notes to put in a clip, or in a new one there. The clip's number.

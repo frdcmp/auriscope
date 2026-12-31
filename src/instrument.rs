@@ -8,6 +8,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -16,7 +17,10 @@ use vst3_host::midi::{MidiChannel, MidiEvent};
 use vst3_host::transport::TransportState;
 use vst3_host::{AudioBuffers, Plugin, ProcessMode, Vst3Host};
 
+use crate::audio::Source;
 use crate::midi::Score;
+
+pub use vst3_host;
 
 const ASKED: &str = "--play-instrument";
 const BLOCK: usize = 512;
@@ -24,8 +28,16 @@ const BLOCK: usize = 512;
 const PATIENCE: Duration = Duration::from_secs(120);
 /// At the end of a clip, or what is cut there clicks.
 const FADE: f64 = 0.005;
-/// The plugin that plays `.sfz` files.
-const PLAYER: &str = "sfizz";
+/// The settings of a plugin, in the format every VST3 program has.
+pub const PRESET: &str = "vstpreset";
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
 
 /// What plays the notes of a track.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -33,16 +45,25 @@ const PLAYER: &str = "sfizz";
 pub struct Instrument {
     /// The `.vst3`.
     pub plugin: PathBuf,
-    /// The `.sfz` it plays, when it is a player of them.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub on: bool,
+    /// How it is set, from the project's folder; none: as it begins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sound: Option<PathBuf>,
+    pub state: Option<PathBuf>,
+    /// The name of the preset it was set by last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 impl fmt::Display for Instrument {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let of = self.sound.as_ref().unwrap_or(&self.plugin);
-        f.write_str(&of.file_stem().unwrap_or_default().to_string_lossy())
+        f.write_str(&stem(&self.plugin))
     }
+}
+
+fn stem(file: &Path) -> String {
+    let stem = file.file_stem().unwrap_or_default();
+    stem.to_string_lossy().into_owned()
 }
 
 fn ends(path: &Path, with: &str) -> bool {
@@ -50,79 +71,95 @@ fn ends(path: &Path, with: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case(with))
 }
 
-/// What is directly in a folder, by name.
-fn inside(folder: &Path) -> Vec<PathBuf> {
+/// The files that end like this in a folder and those in it, by name. A plugin is
+/// often a folder itself, and is not looked into.
+fn inside(folder: &Path, ending: &str, deep: usize) -> Vec<PathBuf> {
     let all = std::fs::read_dir(folder).into_iter().flatten().flatten();
     let mut all: Vec<_> = all.map(|e| e.path()).collect();
     all.sort();
-    all
-}
-
-/// The `.sfz` files of a library: those nearest to its folder. Deeper ones are
-/// parts of them.
-fn sfz(folder: &Path, deep: usize) -> Vec<PathBuf> {
-    let all = inside(folder);
-    let own: Vec<_> = all.iter().filter(|p| ends(p, "sfz")).cloned().collect();
-    if !own.is_empty() || deep == 0 {
-        return own;
+    let mut found = Vec::new();
+    for path in all {
+        if ends(&path, ending) {
+            found.push(path);
+        } else if deep > 0 && path.is_dir() {
+            found.extend(inside(&path, ending, deep - 1));
+        }
     }
-    let folders = all.iter().filter(|p| p.is_dir());
-    folders.flat_map(|p| sfz(p, deep - 1)).collect()
+    found
 }
 
-/// All there are in a folder: the plugins in `plugins`, and the sounds in `sounds`.
+/// By its name, or by a part of it.
+fn called<'a, T>(all: &'a [T], name: &str, of: impl Fn(&T) -> String) -> Option<&'a T> {
+    let name = name.to_lowercase();
+    let is = |i: &&T| of(i).to_lowercase() == name;
+    let has = |i: &&T| of(i).to_lowercase().contains(&name);
+    all.iter().find(is).or_else(|| all.iter().find(has))
+}
+
+/// All there are in a folder, in its `plugins`.
 pub fn all(folder: &Path) -> Vec<Instrument> {
-    let plugins = inside(&folder.join("plugins"));
-    let plugins: Vec<_> = plugins.into_iter().filter(|p| ends(p, "vst3")).collect();
-    let is_player = |p: &&PathBuf| p.file_stem().is_some_and(|n| n == PLAYER);
-    let player = plugins.iter().find(is_player).cloned();
-    let sounds = player.iter().flat_map(|player| {
-        let sounds = sfz(&folder.join("sounds"), 5).into_iter();
-        sounds.map(|s| Instrument {
-            plugin: player.clone(),
-            sound: Some(s),
-        })
-    });
-    let own = plugins.iter().filter(|p| !is_player(p));
-    let own = own.map(|p| Instrument {
-        plugin: p.clone(),
-        sound: None,
-    });
-    sounds.chain(own).collect()
+    let plugins = inside(&folder.join("plugins"), "vst3", 2);
+    let new = |plugin| Instrument {
+        plugin,
+        on: true,
+        state: None,
+        preset: None,
+    };
+    plugins.into_iter().map(new).collect()
 }
 
 /// By its name or a part of it, or by its file.
 pub fn find(folder: &Path, name: &str) -> Result<Instrument> {
-    let (all, path) = (all(folder), Path::new(name));
+    let path = Path::new(name);
     if path.is_absolute() {
-        if !path.exists() {
-            bail!("{name} is not there");
+        if !path.exists() || !ends(path, "vst3") {
+            bail!("{name} is no VST3 plugin");
         }
-        if ends(path, "vst3") {
-            return Ok(Instrument {
-                plugin: path.into(),
-                sound: None,
-            });
-        }
-        let player = all.into_iter().find(|i| i.sound.is_some());
-        let player = player.with_context(|| {
-            format!(
-                "{PLAYER}.vst3 plays .sfz files, and is not in {}",
-                folder.display()
-            )
-        })?;
         return Ok(Instrument {
-            sound: Some(path.into()),
-            ..player
+            plugin: path.into(),
+            on: true,
+            state: None,
+            preset: None,
         });
     }
-    let name = name.to_lowercase();
-    let is = |i: &&Instrument| i.to_string().to_lowercase() == name;
-    let has = |i: &&Instrument| i.to_string().to_lowercase().contains(&name);
-    let found = all.iter().find(is).or_else(|| all.iter().find(has));
-    found
-        .cloned()
-        .with_context(|| format!("no instrument in {} is called “{name}”", folder.display()))
+    let found = called(&all(folder), name, ToString::to_string).cloned();
+    found.with_context(|| {
+        let folder = folder.join("plugins");
+        format!("no plugin in {} is called “{name}”", folder.display())
+    })
+}
+
+/// Where the presets of a plugin are.
+pub fn presets_of(folder: &Path, plugin: &Path) -> PathBuf {
+    folder.join("presets").join(stem(plugin))
+}
+
+/// Each with its name, that has the folders it is in: `Bass/Warm`.
+pub fn presets(folder: &Path, plugin: &Path) -> Vec<(String, PathBuf)> {
+    let own = presets_of(folder, plugin);
+    let all = inside(&own, PRESET, 3).into_iter();
+    all.map(|file| {
+        let name = file.strip_prefix(&own).unwrap_or(&file).with_extension("");
+        (name.to_string_lossy().replace('\\', "/"), file)
+    })
+    .collect()
+}
+
+pub fn preset(folder: &Path, plugin: &Path, name: &str) -> Result<(String, PathBuf)> {
+    let found = called(&presets(folder, plugin), name, |p| p.0.clone()).cloned();
+    found.with_context(|| format!("{} has no preset called “{name}”", stem(plugin)))
+}
+
+/// A plugin that is there, to be played or, with its `screen`, to be looked at.
+pub fn load(plugin: &Path, rate: f64, bpm: f64, screen: bool) -> Result<(Vst3Host, Plugin)> {
+    let mut host = Vst3Host::builder()
+        .sample_rate(rate)
+        .block_size(BLOCK)
+        .tempo(bpm)
+        .probe_editor_on_load(screen)
+        .build()?;
+    let plugin = host.load_plugin(plugin)?;
+    Ok((host, plugin))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -148,12 +185,7 @@ pub fn play(instrument: &Instrument, score: &Path, bpm: f64, rate: u32) -> Resul
         bpm,
         rate,
     })?;
-    // The file of the program may be a newer one by now.
-    let own = match cfg!(target_os = "linux") {
-        true => PathBuf::from("/proc/self/exe"),
-        false => std::env::current_exe()?,
-    };
-    let played = run(Command::new(own).arg(ASKED).arg(request)).and_then(|()| {
+    let played = run(Command::new(own_program()?).arg(ASKED).arg(request)).and_then(|()| {
         let bytes = std::fs::read(&to).context("it played nothing")?;
         let samples = bytes.as_chunks::<4>().0.iter();
         let samples: Vec<f32> = samples.map(|b| f32::from_le_bytes(*b)).collect();
@@ -162,6 +194,14 @@ pub fn play(instrument: &Instrument, score: &Path, bpm: f64, rate: u32) -> Resul
     });
     std::fs::remove_file(&to).ok();
     played.with_context(|| instrument.to_string())
+}
+
+/// This program, to be started again. Its file may be a newer one by now.
+pub fn own_program() -> Result<PathBuf> {
+    match cfg!(target_os = "linux") {
+        true => Ok("/proc/self/exe".into()),
+        false => Ok(std::env::current_exe()?),
+    }
 }
 
 /// What it says when it fails is its last line.
@@ -223,16 +263,10 @@ fn perform(r: &Request) -> Result<()> {
     let score = Score::open(&r.score)?;
     let rate = f64::from(r.rate);
     let beat = 60.0 / r.bpm * rate;
-    let mut host = Vst3Host::builder()
-        .sample_rate(rate)
-        .block_size(BLOCK)
-        .tempo(r.bpm)
-        .probe_editor_on_load(false)
-        .build()?;
-    let mut plugin = host.load_plugin(&r.instrument.plugin)?;
+    let (_host, mut plugin) = load(&r.instrument.plugin, rate, r.bpm, false)?;
     plugin.set_process_mode(ProcessMode::Offline)?;
-    if let Some(sound) = &r.instrument.sound {
-        open_sound(&mut plugin, sound)?;
+    if let Some(state) = &r.instrument.state {
+        plugin.load_vstpreset(state)?;
     }
     plugin.start_processing()?;
     let channel = MidiChannel::Ch1;
@@ -290,34 +324,39 @@ fn perform(r: &Request) -> Result<()> {
     Ok(())
 }
 
-/// Has the player open an `.sfz`. That is not something every plugin can be asked: it
-/// is told by what it remembers, where the file is written after the number of
-/// its version.
-fn open_sound(plugin: &mut Plugin, sound: &Path) -> Result<()> {
-    // The host's own: 16 bytes, its version, how long the plugin's part is, and
-    // how long the one of its window.
-    const LONG: usize = 20;
-    const OWN: usize = 28;
-    // Of the plugin's: its version, then an empty name, that is one zero.
-    const NAME: usize = OWN + 8;
-    let state = plugin.save_state()?;
-    let long = state.get(NAME..NAME + 5);
-    if plugin.info().name != PLAYER || long != Some([1, 0, 0, 0, 0].as_slice()) {
-        bail!("only {PLAYER} plays .sfz files, a version of it that is known");
+/// A plugin that is heard as it is played, for its window.
+pub struct Live(pub Arc<Mutex<Plugin>>, pub u32);
+
+impl Source for Live {
+    fn rate(&self) -> u32 {
+        self.1
     }
-    if !sound.is_file() {
-        bail!("{} is not there", sound.display());
+
+    fn channels(&self) -> usize {
+        2
     }
-    let name = sound.to_str().context("the name of the file")?.as_bytes();
-    let mut new = state[OWN..NAME].to_vec();
-    new.extend((name.len() as u32 + 1).to_le_bytes());
-    new.extend(name);
-    new.extend(&state[NAME + 4..]);
-    let mut all = state[..LONG].to_vec();
-    all.extend((new.len() as u32).to_le_bytes());
-    all.extend(&state[LONG + 4..OWN]);
-    all.extend(new);
-    Ok(plugin.load_state(&all)?)
+
+    fn frames(&self) -> u64 {
+        // It has no end.
+        u64::MAX / 4
+    }
+
+    fn read(&mut self, _: u64, out: &mut [Vec<f32>], n: usize) {
+        out.iter_mut().for_each(|o| o[..n].fill(0.0));
+        let Ok(mut plugin) = self.0.lock() else {
+            return;
+        };
+        for at in (0..n).step_by(BLOCK) {
+            let long = BLOCK.min(n - at);
+            let mut buffers = AudioBuffers::new(0, 2, long, f64::from(self.1));
+            if plugin.process_audio(&mut buffers).is_err() {
+                return;
+            }
+            for (o, b) in out.iter_mut().zip(&buffers.outputs) {
+                o[at..at + long].copy_from_slice(&b[..long]);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -325,27 +364,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_folder_has_plugins_and_sounds() {
+    fn a_folder_has_plugins_and_their_presets() {
         let dir = std::env::temp_dir().join(format!("auriscope-inst-{}", std::process::id()));
         for f in [
-            "sounds/bass/Fingers/Programs/01 soft.sfz",
-            "sounds/bass/Fingers/Programs/maps/a.sfz",
-            "sounds/drums/Rock.sfz",
             "plugins/Synth.vst3/x",
+            "plugins/Maker/Drums.vst3/Contents/inner.vst3",
+            "presets/Synth/Bass/Warm.vstpreset",
+            "presets/Synth/Init.vstpreset",
+            "presets/Drums/Rock.vstpreset",
         ] {
             let f = dir.join(f);
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
             std::fs::write(f, "").unwrap();
         }
-        let names = |d: &Path| all(d).iter().map(ToString::to_string).collect::<Vec<_>>();
-        assert_eq!(names(&dir), ["Synth"], "nothing plays the sounds");
-        std::fs::create_dir_all(dir.join("plugins/sfizz.vst3")).unwrap();
-        let there = names(&dir);
-        assert_eq!(there, ["01 soft", "Rock", "Synth"]);
-        assert_eq!(find(&dir, "soft").unwrap().to_string(), "01 soft");
-        assert!(find(&dir, "piano").is_err());
-        let own = dir.join("sounds/bass/Fingers/Programs/maps/a.sfz");
-        assert_eq!(find(&dir, own.to_str().unwrap()).unwrap().sound, Some(own));
+        let names: Vec<_> = all(&dir).iter().map(ToString::to_string).collect();
+        assert_eq!(names, ["Drums", "Synth"]);
+        let synth = find(&dir, "syn").unwrap().plugin;
+        assert!(find(&dir, "piano").is_err() && find(&dir, "/nowhere.vst3").is_err());
+        let names: Vec<_> = presets(&dir, &synth).into_iter().map(|p| p.0).collect();
+        assert_eq!(names, ["Bass/Warm", "Init"]);
+        assert_eq!(preset(&dir, &synth, "warm").unwrap().0, "Bass/Warm");
+        assert!(preset(&dir, &synth, "rock").is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

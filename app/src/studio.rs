@@ -35,7 +35,9 @@ use gpui_kit::{AppContext as _, Bounds, Context, Pixels};
 
 use crate::control::{Command, ExportState, Said, Shown, StudioState, Tool, Whose, hex};
 use crate::flow::{self, Flow, Run, Step};
+use crate::front::Fronts;
 use crate::model::View;
+use crate::plugin::Tell;
 use crate::prefs::Prefs;
 use crate::stage::LOW;
 use crate::track::{lanes, resting};
@@ -290,6 +292,8 @@ pub struct Studio {
     voices: HashMap<Voice, Option<Arc<Sound>>>,
     /// Those that are being played, away from here.
     voicing: HashSet<Voice>,
+    /// The windows of the instruments.
+    fronts: Fronts,
     pub clips: Vec<Clip>,
     /// What the lines are to sound like, with their markers.
     pub references: Vec<(usize, Clip)>,
@@ -564,6 +568,7 @@ impl Studio {
             sounds: HashMap::new(),
             voices: HashMap::new(),
             voicing: HashSet::new(),
+            fronts: Fronts::default(),
             clips: Vec::new(),
             references: Vec::new(),
             room: None,
@@ -808,6 +813,60 @@ impl Studio {
         self.windows = all;
     }
 
+    /// What was changed in the windows of the instruments, and they follow the rest.
+    fn settle_fronts(&mut self) -> bool {
+        let mut any = false;
+        while let Some((track, said)) = self.fronts.next() {
+            any = true;
+            let done = match said {
+                Tell::Set { file, preset } => {
+                    let done = self.set_instrument(&track, &file, preset.as_deref());
+                    std::fs::remove_file(&file).ok();
+                    self.follow_fronts(Some(&track));
+                    done
+                }
+                Tell::On(on) => {
+                    let track = Some(track);
+                    self.instrument_on(on, track.as_deref())
+                }
+                Tell::Failed(e) => Err(e),
+            };
+            if let Err(e) = done {
+                self.error = Some(e);
+            }
+        }
+        self.follow_fronts(None);
+        any
+    }
+
+    fn follow_fronts(&mut self, from: Option<&str>) {
+        if let Some(s) = &self.session {
+            let fronts = &mut self.fronts;
+            fronts.follow(&s.project, s.folder(), &self.prefs, from);
+        }
+    }
+
+    fn set_instrument(
+        &mut self,
+        track: &str,
+        file: &Path,
+        preset: Option<&str>,
+    ) -> Result<(), String> {
+        let of = self.lane(Some(track))?;
+        // Turned about for a while, it is one change.
+        let key = format!("instrument {track}");
+        self.change(&key, |s| s.set_instrument(of, file, preset))
+    }
+
+    fn instrument_on(&mut self, on: bool, track: Option<&str>) -> Result<(), String> {
+        let of = self.lane(track)?;
+        self.change("", |s| {
+            let i = s.project.tracks[of].instrument.as_mut();
+            i.context(text::NO_INSTRUMENT)?.on = on;
+            Ok(())
+        })
+    }
+
     /// They follow what has another name now.
     fn windows_go(&mut self, from: &Whose, to: &Whose) {
         for f in self.windows.iter_mut().filter(|f| f.whose == *from) {
@@ -1013,6 +1072,7 @@ impl Studio {
 
     pub fn close(&mut self) {
         self.leave();
+        self.fronts.hide_all();
         if let Some(e) = &self.exporting {
             e.progress.stop.store(true, Ordering::Relaxed);
         }
@@ -2716,6 +2776,9 @@ impl Studio {
         }
         let level = self.level;
         self.settle_windows();
+        if self.settle_fronts() {
+            cx.notify();
+        }
         self.listen();
         match &self.phase {
             Phase::Recording { since, .. } => {
@@ -3167,6 +3230,38 @@ impl Studio {
                     Ok(())
                 })?;
             }
+            InstrumentOn { on, track } => self.instrument_on(on, track.as_deref())?,
+            InstrumentPreset { name, track } => {
+                let of = self.lane(track.as_deref())?;
+                let t = &self.project().ok_or(text::NOTHING_OPEN)?.tracks[of];
+                let plugin = t.instrument.as_ref().ok_or(text::NO_INSTRUMENT)?;
+                let track = t.name.clone();
+                let path = PathBuf::from(&name);
+                let (name, file) = match path.is_absolute() {
+                    true => {
+                        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                        (name.into_owned(), path)
+                    }
+                    false => instrument::preset(&self.prefs.instruments(), &plugin.plugin, &name)
+                        .map_err(said)?,
+                };
+                self.last = None;
+                self.set_instrument(&track, &file, Some(&name))?;
+            }
+            ShowInstrument { on, track } => {
+                let of = self.lane(track.as_deref())?;
+                let s = self.session.as_ref().ok_or(text::NOTHING_OPEN)?;
+                let track = s.project.tracks[of].name.clone();
+                match on {
+                    true => {
+                        let fronts = &mut self.fronts;
+                        fronts
+                            .show(&s.project, s.folder(), &self.prefs, &track)
+                            .map_err(said)?;
+                    }
+                    false => self.fronts.hide(&track),
+                }
+            }
             InstrumentsFolder { path } => {
                 self.prefs.instruments = path;
                 self.prefs.save();
@@ -3195,6 +3290,9 @@ impl Studio {
                 self.change("", |s| s.project.rename_track(at.1, &name))?;
                 if let (Some(was), Some(now)) = (was, self.named(&at)) {
                     self.windows_go(&was, &now);
+                    if let (Whose::Track(was), Whose::Track(now)) = (&was, &now) {
+                        self.fronts.rename(was, now);
+                    }
                 }
             }
             TrackInput { number, track } => {
@@ -3737,6 +3835,7 @@ impl Studio {
             speakers: self.prefs.speakers.clone(),
             microphone: self.mic.as_ref().ok().map(|m| m.device_name.clone()),
             busy: self.busy.or(self.waits()).map(Into::into),
+            instrument_windows: self.fronts.open(),
             notes: self.cur.and_then(|c| s.notes(c)).map(|n| n.to_string()),
             error: self.error.clone().or(self.trouble.clone()),
             master: p.master.clone(),

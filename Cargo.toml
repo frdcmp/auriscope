@@ -59,7 +59,7 @@ flacenc = { version = "0.5", default-features = false }
 # Plays Neural Amp Modeler files (.nam), for the Amp Simulator. Pure Rust.
 nam-rs = "0.5.1"
 midly = { version = "0.5", default-features = false, features = ["std"] }
-vst3-host = { version = "0.13", default-features = false }
+vst3-host = { version = "0.13", default-features = false, features = ["native-embed"] }
 # The amps that come with Auriscope are gzipped. Already here, for png and zip.
 flate2 = "1"
 

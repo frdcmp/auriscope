@@ -46,9 +46,10 @@ impl Voice {
     /// `None`: they are not notes, or the track has no instrument.
     pub fn of(project: &Project, clip: usize) -> Option<Self> {
         let c = project.clips.get(clip).filter(|c| c.is_midi())?;
+        let instrument = project.track_of(clip)?.instrument.clone();
         Some(Self {
             file: c.chosen()?.file.clone(),
-            instrument: project.track_of(clip)?.instrument.clone()?,
+            instrument: instrument.filter(|i| i.on)?,
             bpm: project.tempo.bpm.to_bits(),
             rate: project.sample_rate,
         })
@@ -61,7 +62,9 @@ impl Voice {
     /// It takes a while. `home`: the folder of the project.
     pub fn play(&self, home: &Path) -> Result<Vec<Vec<f32>>> {
         let bpm = f64::from_bits(self.bpm);
-        instrument::play(&self.instrument, &home.join(&self.file), bpm, self.rate)
+        let mut own = self.instrument.clone();
+        own.state = own.state.map(|s| home.join(s));
+        instrument::play(&own, &home.join(&self.file), bpm, self.rate)
     }
 }
 

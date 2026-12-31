@@ -286,7 +286,22 @@ pub enum Command {
         name: Option<String>,
         track: Option<String>,
     },
-    /// Where `plugins` and `sounds` are; none: the usual place.
+    /// Whether it plays.
+    InstrumentOn {
+        on: bool,
+        track: Option<String>,
+    },
+    /// By its name, a part of it or its file.
+    InstrumentPreset {
+        name: String,
+        track: Option<String>,
+    },
+    /// Its window.
+    ShowInstrument {
+        on: bool,
+        track: Option<String>,
+    },
+    /// Where `plugins` and `presets` are; none: the usual place.
     InstrumentsFolder {
         path: Option<PathBuf>,
     },
@@ -733,6 +748,8 @@ pub struct StudioState {
     /// Where it plays, when it is not the system's output.
     pub speakers: Option<String>,
     pub busy: Option<String>,
+    /// The tracks whose instrument has its window open.
+    pub instrument_windows: Vec<String>,
     /// Of the chosen clip, as `set_notes` takes them.
     pub notes: Option<String>,
     pub error: Option<String>,
@@ -860,7 +877,10 @@ Clips     clip NAME|N|next|previous                  move_clip SECONDS [TRACK]
                     split | join         cut | silence | crop  pauses | trim | whole
           copy | cut_out       paste                 (cut_out: copy, and leave silence)
           volume DB            take N                undo | redo
-Notes     instrument NAME|FILE|none [TRACK]          instruments    (those there are)
+Notes     instrument NAME|FILE.vst3|none [TRACK]     instruments    (those there are)
+          instrument_preset NAME|FILE.vstpreset [TRACK]
+          instrument_presets NAME                    (those there are of an instrument)
+          instrument_on on|off [TRACK]               show_instrument | hide_instrument [TRACK]
           add_notes [long=BEATS] NOTE...             (a clip with them, at the playhead)
           set_notes [long=BEATS] NOTE...             (instead of those of the clip)
                     (a NOTE is KEY@BEAT+LENGTH:VELOCITY, from beat 0, as E1@0+0.5:100;
@@ -1146,6 +1166,18 @@ pub fn parse(words: &[String]) -> Result<Command> {
                 name => Some(name.into()),
             },
             track: more(2),
+        },
+        "instrument_on" => Command::InstrumentOn {
+            on: on(1)?,
+            track: more(2),
+        },
+        "instrument_preset" => Command::InstrumentPreset {
+            name: word(1)?.into(),
+            track: more(2),
+        },
+        "show_instrument" | "hide_instrument" => Command::ShowInstrument {
+            on: name == "show_instrument",
+            track: more(1),
         },
         "instruments_folder" => Command::InstrumentsFolder {
             path: match word(1)? {
@@ -1562,6 +1594,15 @@ pub fn instruments() -> String {
     let folder = crate::prefs::Prefs::load().instruments();
     let all = auriscope::instrument::all(&folder);
     let all: Vec<_> = all.iter().map(ToString::to_string).collect();
+    serde_json::to_string(&all).unwrap_or_default()
+}
+
+/// The presets of an instrument, as JSON.
+pub fn presets(name: &str) -> String {
+    let folder = crate::prefs::Prefs::load().instruments();
+    let of = auriscope::instrument::find(&folder, name);
+    let all = of.map(|i| auriscope::instrument::presets(&folder, &i.plugin));
+    let all: Vec<_> = all.unwrap_or_default().into_iter().map(|p| p.0).collect();
     serde_json::to_string(&all).unwrap_or_default()
 }
 

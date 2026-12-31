@@ -237,26 +237,55 @@ fn route(suite: &Suite, s: &Studio, p: &Project, track: usize) -> impl IntoEleme
         .child(line(text::OUTPUT).child(menu))
 }
 
-/// What can play the notes of a track; the folder is looked at when it is opened.
+/// What plays the notes of a track, and its window. The folder is looked at when the
+/// list is opened.
 fn instruments(suite: &Suite, t: &Track, folder: PathBuf) -> impl IntoElement + use<> {
-    let (suite, track, now) = (suite.clone(), t.name.clone(), t.instrument.clone());
+    let (track, now) = (t.name.clone(), t.instrument.clone());
     let said = now.as_ref().map_or(text::NONE.into(), ToString::to_string);
-    let wide = px(RACK - 24. - LABEL - 8.);
-    press::select("track-instrument", said, wide, move |menu, _, _| {
-        let item = |label: String, on, name| {
-            let track = Some(track.clone());
-            pick(&suite, label, on, Command::Instrument { name, track })
+    let edit = Command::ShowInstrument {
+        on: true,
+        track: Some(track.clone()),
+    };
+    let edit = now.is_some().then(|| {
+        act(suite, "track-instrument-edit", "", "", edit)
+            .small()
+            .icon(IconName::Piano)
+            .tooltip(text::EDIT_INSTRUMENT)
+    });
+    let beside = if edit.is_some() { 32. } else { 0. };
+    let wide = px(RACK - 24. - LABEL - 8. - beside);
+    let suite = suite.clone();
+    let menu = press::select("track-instrument", said, wide, move |menu, _, _| {
+        let item = |label: String, on, name: Option<String>| {
+            let (suite, track) = (suite.clone(), Some(track.clone()));
+            press::item(label, true)
+                .checked(on)
+                .on_click(move |_, _, cx| {
+                    let (name, track) = (name.clone(), track.clone());
+                    let new = name.is_some();
+                    suite.press(
+                        Command::Instrument {
+                            name,
+                            track: track.clone(),
+                        },
+                        cx,
+                    );
+                    if new {
+                        suite.press(Command::ShowInstrument { on: true, track }, cx);
+                    }
+                })
         };
         let menu = menu
             .scrollable(true)
             .item(item(text::NONE.into(), now.is_none(), None));
         let all = instrument::all(&folder).into_iter();
         all.fold(menu, |menu, i| {
-            let file = i.sound.as_ref().unwrap_or(&i.plugin);
-            let name = Some(file.to_string_lossy().into_owned());
-            menu.item(item(i.to_string(), now.as_ref() == Some(&i), name))
+            let is = now.as_ref().is_some_and(|n| n.plugin == i.plugin);
+            let name = Some(i.plugin.to_string_lossy().into_owned());
+            menu.item(item(i.to_string(), is, name))
         })
-    })
+    });
+    h_flex().gap_1().child(menu).children(edit)
 }
 
 /// What goes to the master, and what plays it.
