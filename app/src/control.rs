@@ -463,6 +463,22 @@ pub enum Command {
     Marker {
         which: String,
     },
+    /// The part of the song to go to: a name, a number, next or previous.
+    Section {
+        which: String,
+    },
+    /// From a time on; none: from the selection or the playhead.
+    AddSection {
+        name: Option<String>,
+        at: Option<f64>,
+    },
+    RenameSection {
+        name: String,
+    },
+    MoveSection {
+        to: f64,
+    },
+    RemoveSection,
     /// Around the selection, or the clip, or from the playhead on.
     AddMarker {
         name: Option<String>,
@@ -752,6 +768,9 @@ pub struct StudioState {
     pub looping: bool,
     /// Where the loop is, on or off.
     pub loop_range: Option<(f64, f64)>,
+    /// The one that was chosen, and all: name, from, to.
+    pub section: Option<String>,
+    pub sections: Vec<(String, f64, f64)>,
     pub ripple: bool,
     pub tempo: Tempo,
     pub metronome: bool,
@@ -904,6 +923,9 @@ Notes     instrument NAME|FILE.vst3|none [TRACK [PRESET]]
                     KEY: a name, C3 is 60, a number, or kick snare rim clap hat open
                     pedal tom1 tom2 tom3 crash ride bell; import FILE.mid too)
           instruments_folder PATH|default
+Sections  section NAME|N|next|previous               add_section [NAME [SECONDS]]
+          rename_section NAME  move_section SECONDS  remove_section
+                    (the parts of a song; each goes on until the next one)
 Loop      loop on|off          around the clip or the selection that was chosen, else
                                where it was; loop FROM TO: there, and on
 Tempo     bpm N                signature 4/4 | 6/8 ...
@@ -1355,6 +1377,18 @@ pub fn parse(words: &[String]) -> Result<Command> {
         "marker" => Command::Marker {
             which: word(1)?.into(),
         },
+        "section" => Command::Section {
+            which: word(1)?.into(),
+        },
+        "add_section" => Command::AddSection {
+            name: more(1),
+            at: more(2).map(|_| num(2)).transpose()?,
+        },
+        "rename_section" => Command::RenameSection {
+            name: word(1)?.into(),
+        },
+        "move_section" => Command::MoveSection { to: num(1)? },
+        "remove_section" => Command::RemoveSection,
         "add_marker" => Command::AddMarker { name: more(1) },
         "rename_marker" => Command::RenameMarker {
             name: word(1)?.into(),
@@ -1664,6 +1698,11 @@ mod tests {
         assert_eq!(cmd("loop on").unwrap(), Command::Loop { on: true });
         let range = Command::LoopRange { from: 0.0, to: 2.4 };
         assert_eq!(cmd("loop 0 2.4").unwrap(), range);
+        let verse = Command::AddSection {
+            name: Some("Verse".into()),
+            at: Some(15.0),
+        };
+        assert_eq!(cmd("add_section Verse 15").unwrap(), verse);
         assert_eq!(
             cmd("select 0.2 1").unwrap(),
             Command::Select { from: 0.2, to: 1.0 }

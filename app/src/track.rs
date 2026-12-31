@@ -19,7 +19,9 @@ use crate::{keys, text, theme};
 /// The name of a reference, over its sound.
 const TITLE: f32 = 16.0;
 pub const RULER: f32 = 36.0;
-/// The upper part of it, where the loop is.
+/// Over them, the parts of the song, if it has any.
+pub const SECTIONS: f32 = 18.0;
+/// The upper part of the times, where the loop is.
 pub const LOOP: f32 = 11.0;
 /// The strip of a track's markers, over its clips.
 const FLAGS: f32 = 20.0;
@@ -339,7 +341,7 @@ pub fn lanes(s: &Studio, space: f32) -> Lanes {
 /// As they are in the project.
 pub fn resting(s: &Studio, space: f32) -> Lanes {
     match s.project() {
-        Some(p) => Lanes::new(p, s.mark, |i| refers(s, i), space - RULER),
+        Some(p) => Lanes::new(p, s.mark, |i| refers(s, i), space - ruler(s)),
         None => Lanes {
             all: vec![(0.0, 0.0)],
             listed: vec![0],
@@ -354,7 +356,7 @@ pub fn resting(s: &Studio, space: f32) -> Lanes {
 
 /// From the top of the timeline to a lane.
 pub fn lane_top(s: &Studio, b: Bounds<Pixels>, lane: usize) -> f32 {
-    RULER + lanes(s, f32::from(b.size.height)).top(lane) - s.scroll
+    ruler(s) + lanes(s, f32::from(b.size.height)).top(lane) - s.scroll
 }
 
 /// From its left edge to a time, in pixels.
@@ -365,14 +367,14 @@ pub fn x_of(view: View, b: Bounds<Pixels>, t: f64) -> f32 {
 
 /// The track under the pointer.
 pub fn lane_at(s: &Studio, b: Bounds<Pixels>, y: Pixels) -> Option<usize> {
-    let down = f32::from(y - b.origin.y) - RULER;
+    let down = f32::from(y - b.origin.y) - ruler(s);
     let lanes = lanes(s, f32::from(b.size.height));
     (down >= 0.0).then(|| lanes.at(down + s.scroll))?
 }
 
 /// Whether the master is under the pointer.
 pub fn on_master(s: &Studio, b: Bounds<Pixels>, y: Pixels) -> bool {
-    let down = f32::from(y - b.origin.y) - RULER;
+    let down = f32::from(y - b.origin.y) - ruler(s);
     let lanes = lanes(s, f32::from(b.size.height));
     s.project().is_some() && down >= 0.0 && lanes.is_at(lanes.len(), down + s.scroll)
 }
@@ -386,10 +388,40 @@ pub enum Edge {
     Body(f64),
 }
 
+/// How tall is what is over the tracks.
+pub fn ruler(s: &Studio) -> f32 {
+    RULER + sections_high(s)
+}
+
+fn sections_high(s: &Studio) -> f32 {
+    let any = s.project().is_some_and(|p| !p.sections.is_empty());
+    if any { SECTIONS } else { 0.0 }
+}
+
+/// The part of the song under the pointer, and whether that is where it starts.
+pub fn section_at(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<(usize, bool)> {
+    let (x, y, w, _) = flat(b);
+    let (px_x, px_y) = (f32::from(at.x), f32::from(at.y));
+    if !(y..y + sections_high(s)).contains(&px_y) || !(x..=x + w).contains(&px_x) {
+        return None;
+    }
+    let project = s.project()?;
+    let place = |t: f64| frame_x(s.view, x, w - GUTTER, t * RATE);
+    let all = 0..project.sections.len();
+    let near = |i: usize| (px_x - place(project.sections[i].start)).abs() <= NEAR;
+    let over = |i: &usize| {
+        let on = project.section(*i);
+        on.is_some_and(|(a, z)| (place(a)..place(z)).contains(&px_x))
+    };
+    let edge = all.clone().rev().find(|i| near(*i)).map(|i| (i, true));
+    edge.or_else(|| all.clone().find(over).map(|i| (i, false)))
+}
+
 /// Whether it is on the strip of the loop, and what of the loop is there.
 pub fn loop_at(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<Option<Edge>> {
     let (x, y, w, _) = flat(b);
     let (px_x, px_y) = (f32::from(at.x), f32::from(at.y));
+    let y = y + sections_high(s);
     if !(y..y + LOOP).contains(&px_y) || !(x..=x + w).contains(&px_x) {
         return None;
     }
@@ -548,6 +580,15 @@ struct Landed {
     colour: Hsla,
 }
 
+/// A part of the song, as it is drawn.
+struct Part {
+    from: f32,
+    to: f32,
+    name: String,
+    colour: Hsla,
+    current: bool,
+}
+
 struct Scene {
     view: View,
     tempo: Tempo,
@@ -563,6 +604,7 @@ struct Scene {
     selection: Option<(f32, f32)>,
     /// And whether it is on.
     around: Option<(f32, f32, bool)>,
+    sections: Vec<Part>,
     head: f32,
 }
 
@@ -596,7 +638,7 @@ pub fn hold(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<(usize, 
     }
     let lanes = lanes(s, h);
     let (from, tall) = parts(s, &lanes, track).clips;
-    let down = px_y - (y + RULER + lanes.top(track) - s.scroll) - from;
+    let down = px_y - (y + ruler(s) + lanes.top(track) - s.scroll) - from;
     if !(0.0..=tall).contains(&down) {
         return None;
     }
@@ -889,6 +931,18 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
         landing,
         selection: s.selection.map(|(a, b)| (place(a), place(b))),
         around: s.loop_now().map(|l| (place(l.from), place(l.to), l.on)),
+        sections: (0..project.sections.len())
+            .filter_map(|i| {
+                let (a, b) = project.section(i)?;
+                Some(Part {
+                    from: place(a),
+                    to: place(b),
+                    name: project.sections[i].name.clone(),
+                    colour: rgb(project.section_colour(i)).map_or(theme::accent(), theme::of),
+                    current: s.section == Some(i),
+                })
+            })
+            .collect(),
         head: place(s.head),
     })
 }
@@ -941,8 +995,15 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
         },
         |b, scene, window, cx| {
             let Some(scene) = scene else { return };
-            let (x, y, w, h) = flat(b);
+            let (x, mut y, w, mut h) = flat(b);
             let w = w - GUTTER;
+            if !scene.sections.is_empty() {
+                window.paint_quad(fill(rect(x, y, w + GUTTER, SECTIONS), theme::back()));
+                for s in &scene.sections {
+                    section(s, (x, w), (y, h), window, cx);
+                }
+                (y, h) = (y + SECTIONS, h - SECTIONS);
+            }
             window.paint_quad(fill(rect(x, y, w + GUTTER, RULER), theme::panel()));
             let of = |y: f32, h: f32| rect(x, y, w + GUTTER, h);
             window.paint_quad(fill(of(y, LOOP), theme::back()));
@@ -1064,7 +1125,22 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
     .size_full()
 }
 
-/// The marker over what is recorded for it: its name, and what is said.
+/// A part of the song: its name over everything, and a line where it starts.
+fn section(s: &Part, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
+    let all = bar(s.from + 0.5, s.to - 0.5, lane, y + 1.0, SECTIONS - 2.0);
+    let much = if s.current { 1.0 } else { 0.32 };
+    window.paint_quad(fill(all, s.colour.opacity(much)).corner_radii(px(3.0)));
+    let ink = match s.current {
+        true => theme::on_accent(),
+        false => theme::ink(),
+    };
+    name_tag(&s.name, ink, all, window, cx);
+    if (lane.0..=lane.0 + lane.1).contains(&s.from) {
+        let line = rect(s.from.round(), y + SECTIONS, 1.0, h - SECTIONS);
+        window.paint_quad(fill(line, s.colour.opacity(0.4)));
+    }
+}
+
 /// The loop: its bar over the times, and where it is on all of the tracks.
 fn around(
     (from, to, on): (f32, f32, bool),
@@ -1092,6 +1168,7 @@ fn around(
     }
 }
 
+/// The marker over what is recorded for it: its name, and what is said.
 fn flag(f: &Flag, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
     let all = bar(f.from + 0.5, f.to - 0.5, lane, y + 1.5, h - 2.0);
     let back = f.colour.opacity(if f.current { 1.0 } else { 0.28 });

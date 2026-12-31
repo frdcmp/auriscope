@@ -29,8 +29,8 @@ use crate::side::{adds, asks, chain_menu, chain_name, choice, heading};
 use crate::studio::{Clip, Grip, Phase, RATE, Studio, pulled};
 use crate::suite::Suite;
 use crate::track::{
-    self, Edge, Hold, RULER, flag_at, hold, lane_at, lanes, loop_at, on_master, reference_at, secs,
-    time_at,
+    self, Edge, Hold, flag_at, hold, lane_at, lanes, loop_at, on_master, reference_at, secs,
+    section_at, time_at,
 };
 use crate::window::{CLICK, Held, Shell};
 use crate::{keys, press, text, theme, views};
@@ -298,7 +298,7 @@ const BAR: f32 = 12.0;
 
 /// How tall it is, and its handle.
 fn bar(lanes: &track::Lanes, high: f32) -> (f32, f32) {
-    let room = (high - track::RULER).max(1.0);
+    let room = high.max(1.0);
     let part = room / (room + lanes.over());
     (room, (room * part).max(32.0).min(room))
 }
@@ -321,6 +321,14 @@ const NAMES: f32 = 168.0;
 pub enum Pull {
     /// The playhead, by the times.
     Head,
+    /// Where a part of the song starts.
+    Section {
+        key: String,
+        of: usize,
+        at: Point<Pixels>,
+        moved: bool,
+        edge: bool,
+    },
     /// The loop, or a new one from here.
     Loop {
         was: Option<Loop>,
@@ -392,6 +400,7 @@ const EDGE: f32 = 6.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum What {
     Marker,
+    Section,
     Clip,
     Track,
     Preset,
@@ -610,6 +619,22 @@ impl Shell {
             self.run(Command::PlayClip { which }, cx);
             return;
         }
+        if let Some((of, edge)) = section_at(s, b, e.position) {
+            let name = s.project().map(|p| p.sections[of].name.clone());
+            if e.click_count > 1 {
+                self.studio.update(cx, |s, _| s.section = Some(of));
+                self.start_typing(What::Section, name.unwrap_or_default(), window, cx);
+                return;
+            }
+            self.pull = Some(Pull::Section {
+                key,
+                of,
+                at: e.position,
+                moved: false,
+                edge,
+            });
+            return;
+        }
         if e.button == MouseButton::Left
             && let Some(edge) = loop_at(s, b, e.position)
         {
@@ -630,7 +655,7 @@ impl Shell {
                 if master {
                     s.rack = Rack::Master;
                 }
-                (s.selection, s.picked) = (None, false);
+                (s.selection, s.section, s.picked) = (None, None, false);
                 s.seek(line);
                 cx.notify();
             });
@@ -642,7 +667,7 @@ impl Shell {
         self.studio.update(cx, |s, cx| {
             s.track = lane;
             s.off_master();
-            s.picked = held.is_some();
+            (s.picked, s.section) = (held.is_some(), None);
             if let Some((c, h)) = &held {
                 let piece = match h {
                     Hold::Piece(p, _) => *p,
@@ -831,6 +856,29 @@ impl Shell {
                     });
                 }
             }
+            Some(Pull::Section {
+                key,
+                of,
+                at,
+                moved,
+                edge,
+            }) => {
+                *moved |= *edge && far(at);
+                if !*moved {
+                    return;
+                }
+                let to = settled(t, &[0.0], &stops(s, None), near);
+                let to = lined(s, t).unwrap_or(to).max(0.0);
+                let (key, of) = (key.clone(), *of);
+                self.studio.update(cx, |s, cx| {
+                    let moved = |s: &mut auriscope::project::Session| {
+                        s.project.move_section(of, to);
+                        Ok(())
+                    };
+                    s.change(&key, moved).ok();
+                    cx.notify();
+                });
+            }
             Some(Pull::Loop {
                 was,
                 edge,
@@ -871,7 +919,7 @@ impl Shell {
                 let (at, was) = (*at, *was);
                 self.studio.update(cx, |s, cx| {
                     let lanes = lanes(s, high);
-                    let (room, thumb) = bar(&lanes, high);
+                    let (room, thumb) = bar(&lanes, high - track::ruler(s));
                     let by = f32::from(e.position.y - at) * lanes.over() / (room - thumb).max(1.0);
                     s.scroll = (was + by).clamp(0.0, lanes.over());
                     cx.notify();
@@ -894,6 +942,15 @@ impl Shell {
         let b = self.track.get();
         // A click: the playhead goes there.
         let pull = self.pull.take();
+        if let Some(Pull::Section { of, moved, .. }) = pull {
+            if !moved {
+                self.studio.update(cx, |s, cx| {
+                    s.go_section(of);
+                    cx.notify();
+                });
+            }
+            return;
+        }
         // On its bar: on or off. Beside it, as on the times.
         if let Some(Pull::Loop {
             was,
@@ -979,7 +1036,8 @@ impl Shell {
         if over < 1.0 {
             return None;
         }
-        let (room, thumb) = bar(&lanes, high);
+        let above = track::ruler(s);
+        let (room, thumb) = bar(&lanes, high - above);
         let top = s.scroll / over * (room - thumb);
         let held = matches!(self.pull, Some(Pull::Scroll { .. }));
         Some(
@@ -987,7 +1045,7 @@ impl Shell {
                 .id("tracks-bar")
                 .group("tracks-bar")
                 .absolute()
-                .top(px(track::RULER))
+                .top(px(above))
                 .bottom_0()
                 .right_0()
                 .w(px(BAR))
@@ -1010,7 +1068,7 @@ impl Shell {
                     MouseButton::Left,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        let at = f32::from(e.position.y - this.track.get().top()) - track::RULER;
+                        let at = f32::from(e.position.y - this.track.get().top()) - above;
                         // Beside the handle, that comes under the pointer first.
                         if !(top..=top + thumb).contains(&at) {
                             let to = (at - thumb / 2.0) / (room - thumb).max(1.0) * over;
@@ -1073,6 +1131,7 @@ impl Shell {
                     _ => CursorStyle::ResizeLeftRight,
                 };
             }
+            Some(Pull::Section { edge: true, .. }) => return CursorStyle::ResizeLeftRight,
             Some(Pull::Loop { edge, .. }) => {
                 return match edge {
                     Some(Edge::Body(_)) => CursorStyle::ClosedHand,
@@ -1088,6 +1147,15 @@ impl Shell {
                 .and_then(|at| hold(s, self.track.get(), at))
                 .map(|h| h.1),
         };
+        let part = self
+            .hover
+            .and_then(|at| section_at(s, self.track.get(), at));
+        if let Some((_, edge)) = part {
+            return match edge {
+                true => CursorStyle::ResizeLeftRight,
+                false => CursorStyle::PointingHand,
+            };
+        }
         let around = self.hover.and_then(|at| loop_at(s, self.track.get(), at));
         match around {
             Some(Some(Edge::Body(_))) => return CursorStyle::OpenHand,
@@ -1154,6 +1222,7 @@ impl Shell {
                     What::Marker => Command::RenameMarker {
                         name: this.in_folder(name, cx),
                     },
+                    What::Section => Command::RenameSection { name },
                     What::Clip => Command::Rename { name },
                     What::Track => Command::RenameTrack { name },
                     What::Preset => Command::SavePreset { name },
@@ -1330,8 +1399,9 @@ impl Shell {
         const NEAR: f32 = 24.0;
         cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
         let from = e.drag(cx).from;
-        let down = f32::from(e.event.position.y - e.bounds.top()) - RULER;
-        let high = f32::from(e.bounds.size.height) - RULER;
+        let above = track::ruler(self.studio.read(cx));
+        let down = f32::from(e.event.position.y - e.bounds.top()) - above;
+        let high = f32::from(e.bounds.size.height) - above;
         // At the ends it goes on to those that are out of sight.
         if down < NEAR {
             self.scroll_tracks(NEAR - down.max(0.0), cx);
@@ -1395,7 +1465,7 @@ impl Shell {
             .absolute()
             .left_0()
             .right_0()
-            .top(px(RULER))
+            .top(px(track::ruler(s)))
             .bottom_0()
             .overflow_hidden()
             .child(along(top + high, SHADOW).bg(shadow(180.0, 0.55)))
@@ -1418,17 +1488,24 @@ impl Shell {
         let (s, b) = (self.studio.read(cx), self.track.get());
         let lanes = lanes(s, f32::from(b.size.height));
         let parts = |lane| track::parts(s, &lanes, lane);
-        let (lane, from, to, (down, tall)) = match typing.what {
+        let own = |lane: usize| track::colour(s.project().and_then(|p| p.tracks.get(lane)));
+        let top = |lane: usize, down: f32| track::lane_top(s, b, lane) + down;
+        let (colour, from, to, (down, tall)) = match typing.what {
+            What::Section => {
+                let (a, z) = s.project()?.section(s.section?)?;
+                (theme::accent(), a, z, (0.0, track::SECTIONS))
+            }
             What::Marker => {
                 let m = s.marker()?;
                 let lane = s.project()?.track(&m.track)?;
                 let row = track::flag_row(&lanes, parts(lane), s.mark?);
-                (lane, m.start, m.end, row)
+                (own(lane), m.start, m.end, (top(lane, row.0), row.1))
             }
             What::Clip => {
                 let c = s.clip()?;
                 let (from, _) = parts(c.lane).clips;
-                (c.lane, c.start(), c.end(), (from, track::NAME))
+                let row = (top(c.lane, from), track::NAME);
+                (own(c.lane), c.start(), c.end(), row)
             }
             _ => return None,
         };
@@ -1436,12 +1513,11 @@ impl Shell {
         let all = f32::from(b.size.width) - views::GUTTER;
         let x = track::x_of(s.view, b, from).clamp(0.0, (all - NAMED).max(0.0));
         let wide = (track::x_of(s.view, b, to).min(all) - x).max(NAMED);
-        let colour = track::colour(s.project()?.tracks.get(lane));
         Some(
             h_flex()
                 .absolute()
                 .left(px(x))
-                .top(px(track::lane_top(s, b, lane) + down))
+                .top(px(down))
                 .w(px(wide))
                 .h(px(tall.max(track::NAME)))
                 .occlude()
@@ -1753,6 +1829,7 @@ impl Shell {
     /// The tracks' names, beside their lanes.
     fn names(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let s = self.studio.read(cx);
+        let over = track::ruler(s);
         let tracks = s.project().map_or(Vec::new(), |p| p.tracks.clone());
         let space = f32::from(self.track.get().size.height);
         s.space.set(space);
@@ -1821,7 +1898,7 @@ impl Shell {
             }))
             .child(
                 h_flex()
-                    .h(px(RULER))
+                    .h(px(over))
                     .flex_none()
                     .px_2()
                     .gap_1()

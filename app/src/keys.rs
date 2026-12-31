@@ -143,6 +143,9 @@ pub const ALL: &[Shortcut] = {
             &["escape"],
         ),
         key(Markers, "add_marker", "Add a marker", &["insert"]),
+        key(Markers, "add_section", "Add a section", &[]),
+        key(Markers, "previous_section", "The section before", &[]),
+        key(Markers, "next_section", "The next section", &[]),
         key(
             Markers,
             "previous_marker",
@@ -294,6 +297,16 @@ pub fn does(id: &str, suite: &Suite, cx: &App) -> Does {
             on: !s.prefs.stop_returns,
         }),
         "add_marker" => Some(AddMarker { name: None }),
+        "add_section" => Some(AddSection {
+            name: None,
+            at: None,
+        }),
+        "previous_section" => Some(Section {
+            which: "previous".into(),
+        }),
+        "next_section" => Some(Section {
+            which: "next".into(),
+        }),
         "previous_marker" => Some(line("previous")),
         "next_marker" => Some(line("next")),
         "inspector" => Some(Inspector { on: !s.inspects() }),

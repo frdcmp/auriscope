@@ -398,6 +398,11 @@ to make one, its ends to change it, its middle to move it; a click on it turns i
 is there already. Played from before it, the playhead goes into it and stays there. It can be changed
 while it plays, is saved with the project, and is `ctl loop on|off` and `ctl loop FROM TO`.
 
+**The parts of a song** are named over the times: right-click there, **Add a section here**, and type
+Verse, Chorus... Each goes on until the next one. A click goes to it, and the loop button then loops
+it; pull where it starts to move it, press it twice to change its name. With `ctl`: `add_section Verse 0`,
+`section Chorus`, `section next`.
+
 On stop the playhead goes back to where it started. To record or listen one piece after the
 other, press the arrow beside the loop (`ctl stop_returns off`): then it stays where it
 stopped, after a recording too.
@@ -405,7 +410,7 @@ stopped, after a recording too.
 A marker is moved by its body, with what is under it, and made longer or shorter by its
 edges; press it twice to change its name. A marker as long as its recording stays so when
 the recording is cut. On the chosen clip the white edges are the start and the end, the
-yellow dots its fades. What is cut away can always be pulled back. **Remove pauses** shortens
+yellow dots its fades. The first sound that is brought to a track sets its volume to -8 dB. What is cut away can always be pulled back. **Remove pauses** shortens
 every pause; **Trim silence** cuts what is before and after the voice. Drag sounds from a
 folder over a track to see where they will go, and drop them; or use **Import**. **Recent** has
 the projects that were open last. The microphone and the

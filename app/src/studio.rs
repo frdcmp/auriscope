@@ -305,6 +305,8 @@ pub struct Studio {
     pub room: Option<Room>,
     /// The chosen marker, the chosen clip, and which piece of it.
     pub mark: Option<usize>,
+    /// The part of the song that was chosen.
+    pub section: Option<usize>,
     pub cur: Option<usize>,
     pub piece: usize,
     pub track: usize,
@@ -583,6 +585,7 @@ impl Studio {
             references: Vec::new(),
             room: None,
             mark: None,
+            section: None,
             cur: None,
             piece: 0,
             track: 0,
@@ -1288,6 +1291,7 @@ impl Studio {
         let project = &session.project;
         self.cur = self.cur.filter(|c| *c < project.clips.len());
         self.mark = self.mark.filter(|m| *m < project.markers.len());
+        self.section = self.section.filter(|s| *s < project.sections.len());
         self.track = self.track.min(project.tracks.len().saturating_sub(1));
         self.clips.clear();
         for (of, c) in project.clips.iter().enumerate() {
@@ -1424,6 +1428,24 @@ impl Studio {
         }
     }
 
+    /// To a part of the song: what plays goes on from there.
+    pub fn go_section(&mut self, i: usize) {
+        let Some((a, b)) = self.project().and_then(|p| p.section(i)) else {
+            return;
+        };
+        self.seek(a);
+        (self.selection, self.section, self.picked) = (None, Some(i), true);
+        self.show(a, b);
+    }
+
+    fn change_section<T>(
+        &mut self,
+        how: impl FnOnce(&mut Project, usize) -> T,
+    ) -> Result<T, String> {
+        let of = self.section.ok_or(text::NO_SECTION)?;
+        self.change("", |s| Ok(how(&mut s.project, of)))
+    }
+
     /// Chooses a marker, and its recording, without moving anything.
     /// Whose lines alone the script's window has.
     pub fn whose_lines(&self) -> Option<&str> {
@@ -1460,7 +1482,7 @@ impl Studio {
         self.stop();
         self.selection = None;
         self.choose(clip, 0);
-        self.picked = true;
+        (self.picked, self.section) = (true, None);
         if let Some((a, b)) = self.clip().map(|c| (c.start(), c.end())) {
             self.head = a;
             self.show((a - 0.2).max(0.0), b + 0.2);
@@ -2568,7 +2590,8 @@ impl Studio {
     fn loop_to(&self) -> Option<(f64, f64)> {
         let was = self.loop_now().map(|l| (l.from, l.to));
         let clip = || self.clip().map(|c| (c.start().max(0.0), c.end()));
-        let chosen = self.selection.or_else(clip);
+        let part = || self.project()?.section(self.section?);
+        let chosen = self.selection.or_else(part).or_else(clip);
         let chosen = chosen.filter(|_| self.picked || was.is_none());
         chosen.or(was).or_else(|| {
             let p = self.project()?;
@@ -3632,6 +3655,37 @@ impl Studio {
                 };
                 self.go(marker);
             }
+            self::Command::Section { which } => {
+                let p = self.project().ok_or(text::NOTHING_OPEN)?;
+                // The one the playhead is in.
+                let here = p.sections.partition_point(|s| s.start <= self.head + 1e-3);
+                let of = match which.as_str() {
+                    "next" => Some(here),
+                    "previous" => here.checked_sub(2).or((here > 0).then_some(0)),
+                    name => p
+                        .section_called(name)
+                        .or_else(|| name.parse::<usize>().ok()?.checked_sub(1)),
+                };
+                if let Some(of) = of.filter(|i| *i < p.sections.len()) {
+                    self.go_section(of);
+                } else if !matches!(which.as_str(), "next" | "previous") {
+                    return Err(format!("no section is called “{which}”"));
+                }
+            }
+            AddSection { name, at } => {
+                let here = self.selection.map_or(self.on_line(self.head), |s| s.0);
+                let at = at.unwrap_or(here);
+                let new = self.change("", |s| s.project.add_section(name.as_deref(), at))?;
+                self.section = Some(new);
+            }
+            RenameSection { name } => self
+                .change_section(|p, i| p.rename_section(i, &name))?
+                .map_err(said)?,
+            MoveSection { to } => self.change_section(|p, i| p.move_section(i, to))?,
+            RemoveSection => {
+                self.change_section(|p, i| drop(p.sections.remove(i)))?;
+                self.section = None;
+            }
             AddMarker { name } => self.add_marker(name)?,
             RenameMarker { name } => {
                 let mark = self.mark.ok_or(text::NO_MARKER)?;
@@ -3899,7 +3953,7 @@ impl Studio {
     pub fn select(&mut self, a: f64, b: f64) {
         let (a, b) = (a.min(b).max(0.0), a.max(b).min(self.total));
         self.selection = (b - a > SHORTEST).then_some((a, b));
-        self.picked = true;
+        (self.picked, self.section) = (true, None);
     }
 
     /// An instrument is playing: what is changed is heard when it is done. Or its window
@@ -3955,6 +4009,11 @@ impl Studio {
             view: (self.view.start / RATE, self.view.end / RATE),
             looping: self.looping(),
             loop_range: self.loop_now().map(|l| (l.from, l.to)),
+            section: self.section.map(|i| p.sections[i].name.clone()),
+            sections: (0..p.sections.len())
+                .filter_map(|i| Some((p.sections[i].name.clone(), p.section(i)?)))
+                .map(|(name, (a, b))| (name, a, b))
+                .collect(),
             ripple: p.ripple,
             tempo: p.tempo,
             metronome: self.metronome,

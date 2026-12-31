@@ -14,7 +14,9 @@ use gpui_kit::{
 use crate::control::Command;
 use crate::stage::{What, near_stop};
 use crate::suite::Suite;
-use crate::track::{self, RULER, flag_at, hold, lane_at, on_master, reference_at, time_at};
+use crate::track::{
+    self, flag_at, hold, lane_at, on_master, reference_at, ruler, section_at, time_at,
+};
 use crate::window::Shell;
 use crate::{keys, press, text, theme};
 
@@ -364,8 +366,9 @@ impl Shell {
         let b = self.track.get();
         let s = self.studio.read(cx);
         let t = time_at(s.view, b, e.position.x).max(0.0);
-        if e.position.y < b.origin.y + px(RULER) {
-            return;
+        if e.position.y < b.origin.y + px(ruler(s)) {
+            let of = section_at(s, b, e.position).map(|s| s.0);
+            return self.ruler_menu(of, s.on_line(t), e.position, window, cx);
         }
         if on_master(s, b, e.position.y) {
             return self.master_menu(e, window, cx);
@@ -402,6 +405,52 @@ impl Shell {
             Some((of, _)) => self.clip_menu(of, t, e.position, window, cx),
             None => self.empty_menu(lane, near, e.position, window, cx),
         }
+    }
+
+    /// On the times: the parts of the song.
+    fn ruler_menu(
+        &mut self,
+        of: Option<usize>,
+        t: f64,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let there = of.and_then(|i| {
+            let p = self.studio.read(cx).project()?;
+            Some((p.sections[i].name.clone(), p.section(i)?))
+        });
+        if there.is_some() {
+            self.studio.update(cx, |s, cx| {
+                s.section = of;
+                cx.notify();
+            });
+        }
+        let rows = self.rows(cx);
+        self.open_menu(at, window, cx, move |menu, _, _| {
+            let add = rows.ask(text::SECTION_HERE, true, move |this, window, cx| {
+                let (name, at) = (None, Some(t));
+                this.run(Command::AddSection { name, at }, cx);
+                let s = this.studio.read(cx);
+                let new = s.section.zip(s.project()).map(|(i, p)| &p.sections[i]);
+                // Not when there is one already.
+                let new = new.filter(|n| (n.start - t).abs() < 1e-3);
+                if let Some(name) = new.map(|n| n.name.clone()) {
+                    this.start_typing(What::Section, name, window, cx);
+                }
+            });
+            let Some((name, (from, to))) = there else {
+                return menu.item(add);
+            };
+            let run = |label: &'static str, command| rows.run(label, "", true, command);
+            menu.item(run(text::SECTION_LOOP, Command::LoopRange { from, to }))
+                .item(rows.ask(text::RENAME, true, move |this, window, cx| {
+                    this.start_typing(What::Section, name.clone(), window, cx);
+                }))
+                .item(add)
+                .separator()
+                .item(run(text::DELETE_SECTION, Command::RemoveSection))
+        });
     }
 
     fn clip_menu(

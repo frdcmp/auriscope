@@ -67,6 +67,9 @@ pub const VOLUME: (f32, f32) = (-60.0, 12.0);
 /// Of a track on the screen.
 pub const HEIGHT: (f32, f32) = (34.0, 1000.0);
 
+/// How loud a track is whose first sound was brought in, in dB.
+pub const IMPORTED: f32 = -8.0;
+
 const COLOURS: [&str; 8] = [
     "#62d08c", "#c792ea", "#6eaafa", "#f5be5a", "#7fd1d8", "#f08a8a", "#a8c46a", "#e79ac7",
 ];
@@ -139,6 +142,9 @@ pub struct Project {
     pub clips: Vec<Clip>,
     #[serde(default, rename = "marker", skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
+    /// The parts of a song, the first one first.
+    #[serde(default, rename = "section", skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<Section>,
 }
 
 /// From where to where, in seconds. Off, it is only kept.
@@ -326,6 +332,14 @@ pub struct Clip {
     pub effects: Vec<Effect>,
     #[serde(default, rename = "recording", skip_serializing_if = "Vec::is_empty")]
     pub takes: Vec<Take>,
+}
+
+/// A part of a song, of all tracks: a verse, a chorus. It goes on until the next one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Section {
+    pub name: String,
+    pub start: f64,
 }
 
 /// A stretch of the timeline that becomes a file.
@@ -526,6 +540,7 @@ impl Project {
             tracks: Vec::new(),
             clips: Vec::new(),
             markers: Vec::new(),
+            sections: Vec::new(),
         }
     }
 
@@ -550,6 +565,11 @@ impl Project {
         let right = |l: &Loop| l.from >= 0.0 && l.to > l.from && l.to.is_finite();
         if !self.around.as_ref().is_none_or(right) {
             bail!("a loop goes from a time to a later one");
+        }
+        let right = |s: &Section| s.start >= 0.0 && s.start.is_finite() && !s.name.is_empty();
+        if !self.sections.iter().all(right) || !self.sections.is_sorted_by(|a, b| a.start < b.start)
+        {
+            bail!("a section has a name and a start, and comes after the one before it");
         }
         let takes = self.clips.iter().flat_map(|c| &c.takes).map(|t| &t.file);
         let refers = self.markers.iter().filter_map(|m| m.reference.as_ref());
@@ -867,6 +887,9 @@ impl Project {
         if let Some(l) = &mut self.around {
             (l.from, l.to) = (l.from * by, l.to * by);
         }
+        for s in &mut self.sections {
+            s.start *= by;
+        }
         for c in self.clips.iter_mut().filter(|c| c.is_midi()) {
             c.start *= by;
             for t in c.takes.iter_mut().filter(|t| is_midi(&t.file)) {
@@ -919,6 +942,83 @@ impl Project {
         match self.clip(name) {
             None => name.to_owned(),
             Some(_) => self.free_name(name),
+        }
+    }
+
+    // ---- sections ----------------------------------------------------------
+
+    /// Where one is. The last one goes on to the end, in whole bars.
+    pub fn section(&self, i: usize) -> Option<(f64, f64)> {
+        let from = self.sections.get(i)?.start;
+        let to = self.sections.get(i + 1).map_or_else(
+            || {
+                let end = self.tempo.whole_bars(self.end());
+                let some = from + self.tempo.bar() * 4.0;
+                if end > from + 1e-3 { end } else { some }
+            },
+            |next| next.start,
+        );
+        Some((from, to))
+    }
+
+    pub fn section_called(&self, name: &str) -> Option<usize> {
+        self.sections.iter().position(|s| same(&s.name, name))
+    }
+
+    /// Verse 1 and Verse 2 have the same one.
+    pub fn section_colour(&self, i: usize) -> &'static str {
+        let kind = |s: &Section| {
+            let own = s
+                .name
+                .trim_end_matches(|c: char| c.is_numeric() || c.is_whitespace());
+            own.to_lowercase()
+        };
+        let mut kinds: Vec<String> = Vec::new();
+        for s in self.sections.iter().take(i + 1) {
+            let k = kind(s);
+            if !kinds.contains(&k) {
+                kinds.push(k);
+            }
+        }
+        let own = self.sections.get(i).map(kind);
+        let at = kinds.iter().position(|k| Some(k) == own.as_ref());
+        COLOURS[(at.unwrap_or(0) + 2) % COLOURS.len()]
+    }
+
+    /// From there on; what was there before goes on until it.
+    pub fn add_section(&mut self, name: Option<&str>, start: f64) -> Result<usize> {
+        let start = start.max(0.0);
+        if self.sections.iter().any(|s| (s.start - start).abs() < 1e-3) {
+            bail!("a section starts there already");
+        }
+        let name = match name.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(name) => name.to_owned(),
+            None => (1..)
+                .map(|n| format!("Section {n}"))
+                .find(|n| self.section_called(n).is_none())
+                .unwrap_or_default(),
+        };
+        let at = self.sections.partition_point(|s| s.start < start);
+        self.sections.insert(at, Section { name, start });
+        Ok(at)
+    }
+
+    pub fn rename_section(&mut self, i: usize, to: &str) -> Result<()> {
+        let to = to.trim();
+        if to.is_empty() {
+            bail!("a section needs a name");
+        }
+        self.sections[i].name = to.to_owned();
+        Ok(())
+    }
+
+    /// Its start, between those of the ones beside it.
+    pub fn move_section(&mut self, i: usize, to: f64) {
+        let before = i.checked_sub(1).map(|b| self.sections[b].start);
+        let after = self.sections.get(i + 1).map(|a| a.start);
+        let free = before.is_none_or(|b| to > b + 1e-3) && after.is_none_or(|a| to < a - 1e-3);
+        if free && to >= 0.0 {
+            self.sections[i].start = to;
         }
     }
 
@@ -2162,6 +2262,7 @@ impl Session {
                     }
                 }
             };
+            self.quieter(&on);
             let new = self.write_notes(None, &on, start, score)?;
             if i == 0 {
                 self.project.clips[new].name = self.project.clip_name(&stem);
@@ -2175,6 +2276,19 @@ impl Session {
         match self.project.track(track) {
             Some(t) if self.project.tracks[t].group => bail!("{}", nothing_on_group(track)),
             _ => Ok(()),
+        }
+    }
+
+    /// What is brought in leaves room for the rest: the first thing on a track sets
+    /// its volume, unless somebody has.
+    fn quieter(&mut self, track: &str) {
+        let p = &mut self.project;
+        let bare = !p.clips.iter().any(|c| same(&c.track, track));
+        if let Some(t) = p.track(track).filter(|_| bare) {
+            let volume = &mut p.tracks[t].volume_db;
+            if *volume == 0.0 {
+                *volume = IMPORTED;
+            }
         }
     }
 
@@ -2197,6 +2311,7 @@ impl Session {
         if let Some(t) = p.track(track).filter(|_| bare) {
             p.tracks[t].stereo = audio.channels.len() > 1;
         }
+        self.quieter(track);
         self.project.clips.push(Clip {
             take: Some(1),
             takes: vec![Take {
@@ -2398,6 +2513,56 @@ mod tests {
         p.remove_track(1).unwrap();
         assert!(p.remove_track(0).is_err());
         p.check().unwrap();
+    }
+
+    #[test]
+    fn what_is_brought_in_is_not_loud() {
+        let dir = dir("quieter");
+        let file = create(&dir, "Q", Start::Empty, None).unwrap();
+        let mut s = Session::open(&file).unwrap();
+        let score = Score::default();
+        let c = s.write_notes(None, FIRST_TRACK, 0.0, &score).unwrap();
+        let mid = s.folder().join(&s.project.clips[c].takes[0].file);
+        // Something is there already, and its volume is as it was.
+        s.quieter(FIRST_TRACK);
+        assert_eq!(s.project.tracks[0].volume_db, 0.0);
+        s.project.add_track("New").unwrap();
+        s.project.add_track("Set").unwrap();
+        s.project.tracks[2].volume_db = -3.0;
+        for t in ["New", "Set"] {
+            s.quieter(t);
+        }
+        assert_eq!(s.project.tracks[1].volume_db, IMPORTED);
+        assert_eq!(s.project.tracks[2].volume_db, -3.0);
+        assert!(mid.is_file());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sections_go_on_until_the_next_one() {
+        let mut p = Project::new();
+        p.tempo.bpm = 120.0;
+        p.add_section(Some("Verse 1"), 0.0).unwrap();
+        p.add_section(Some("Verse 2"), 16.0).unwrap();
+        // Between two, it goes between them.
+        assert_eq!(p.add_section(Some("Chorus"), 8.0).unwrap(), 1);
+        assert!(p.add_section(None, 8.0).is_err());
+        assert_eq!(p.section(0), Some((0.0, 8.0)));
+        assert_eq!(p.section(1), Some((8.0, 16.0)));
+        // Nothing is there: four bars.
+        assert_eq!(p.section(2), Some((16.0, 24.0)));
+        assert_eq!(p.section_colour(0), p.section_colour(2));
+        assert_ne!(p.section_colour(0), p.section_colour(1));
+        // Not over the ones beside it.
+        p.move_section(1, 20.0);
+        assert_eq!(p.section(1), Some((8.0, 16.0)));
+        p.move_section(1, 10.0);
+        assert_eq!(p.section(0), Some((0.0, 10.0)));
+        // The same bars in another tempo.
+        p.set_bpm(60.0).unwrap();
+        assert_eq!(p.section(1), Some((20.0, 32.0)));
+        let read = Project::parse(&toml::to_string(&p).unwrap()).unwrap();
+        assert_eq!(read, p);
     }
 
     #[test]

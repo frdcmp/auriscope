@@ -470,6 +470,10 @@ pub const ADD_MARKER_HINT: &str =
     "Marks the selection, or the clip, with the name of a file: it is what gets exported";
 pub const NOTHING_TO_TAKE: &str = "no lines are waiting to be imported";
 pub const NO_MARKER: &str = "no marker is chosen";
+pub const NO_SECTION: &str = "no section is chosen";
+pub const SECTION_HERE: &str = "Add a section here";
+pub const SECTION_LOOP: &str = "Loop the section";
+pub const DELETE_SECTION: &str = "Delete the section";
 pub const IN_SELECTION: &str = "In the selection";
 
 pub const SETTINGS: &str = "Settings";
