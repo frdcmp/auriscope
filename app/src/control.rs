@@ -102,8 +102,13 @@ pub enum Command {
         to: f64,
     },
     Unselect,
+    /// On: around what was chosen, else where it was.
     Loop {
         on: bool,
+    },
+    LoopRange {
+        from: f64,
+        to: f64,
     },
     View {
         from: f64,
@@ -745,6 +750,8 @@ pub struct StudioState {
     pub selection: Option<(f64, f64)>,
     pub view: (f64, f64),
     pub looping: bool,
+    /// Where the loop is, on or off.
+    pub loop_range: Option<(f64, f64)>,
     pub ripple: bool,
     pub tempo: Tempo,
     pub metronome: bool,
@@ -897,6 +904,8 @@ Notes     instrument NAME|FILE.vst3|none [TRACK [PRESET]]
                     KEY: a name, C3 is 60, a number, or kick snare rim clap hat open
                     pedal tom1 tom2 tom3 crash ride bell; import FILE.mid too)
           instruments_folder PATH|default
+Loop      loop on|off          around the clip or the selection that was chosen, else
+                               where it was; loop FROM TO: there, and on
 Tempo     bpm N                signature 4/4 | 6/8 ...
           grid off|bar|1/2|1/4|1/8|1/8T|1/16|1/16T|1/32    (with snap on, what is moved,
                     cut, selected and pasted goes on its lines)
@@ -1017,6 +1026,10 @@ pub fn parse(words: &[String]) -> Result<Command> {
             to: num(2)?,
         },
         "unselect" => Command::Unselect,
+        "loop" if num(1).is_ok() => Command::LoopRange {
+            from: num(1)?,
+            to: num(2)?,
+        },
         "loop" => Command::Loop { on: on(1)? },
         "view" => Command::View {
             from: num(1)?,
@@ -1649,6 +1662,8 @@ mod tests {
     fn words_become_commands() {
         assert_eq!(cmd("seek 1.5").unwrap(), Command::Seek { at: 1.5 });
         assert_eq!(cmd("loop on").unwrap(), Command::Loop { on: true });
+        let range = Command::LoopRange { from: 0.0, to: 2.4 };
+        assert_eq!(cmd("loop 0 2.4").unwrap(), range);
         assert_eq!(
             cmd("select 0.2 1").unwrap(),
             Command::Select { from: 0.2, to: 1.0 }

@@ -2,7 +2,7 @@
 //! with their names and their sound, and what is being recorded.
 
 use auriscope::analysis::pyramid::Bin;
-use auriscope::project::{GAP, MASTER, Project, Rack};
+use auriscope::project::{GAP, Loop, MASTER, Project, Rack};
 use auriscope::tempo::{Ruler, Tempo};
 use gpui_kit::{
     App, Bounds, ContentMask, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled,
@@ -18,7 +18,9 @@ use crate::{keys, text, theme};
 
 /// The name of a reference, over its sound.
 const TITLE: f32 = 16.0;
-pub const RULER: f32 = 28.0;
+pub const RULER: f32 = 36.0;
+/// The upper part of it, where the loop is.
+pub const LOOP: f32 = 11.0;
 /// The strip of a track's markers, over its clips.
 const FLAGS: f32 = 20.0;
 /// What its lines are to sound like, under them: a part of the track, between
@@ -384,6 +386,27 @@ pub enum Edge {
     Body(f64),
 }
 
+/// Whether it is on the strip of the loop, and what of the loop is there.
+pub fn loop_at(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<Option<Edge>> {
+    let (x, y, w, _) = flat(b);
+    let (px_x, px_y) = (f32::from(at.x), f32::from(at.y));
+    if !(y..y + LOOP).contains(&px_y) || !(x..=x + w).contains(&px_x) {
+        return None;
+    }
+    let of = |l: Loop| {
+        let place = |t: f64| frame_x(s.view, x, w - GUTTER, t * RATE);
+        let (from, to) = (place(l.from), place(l.to));
+        let near = NEAR.min((to - from) / 4.0);
+        match px_x {
+            at if (at - from).abs() <= near => Some(Edge::From),
+            at if (at - to).abs() <= near => Some(Edge::To),
+            at if at > from && at < to => Some(Edge::Body(time_at(s.view, b, px(at)) - l.from)),
+            _ => None,
+        }
+    };
+    Some(s.loop_now().and_then(of))
+}
+
 /// The marker under the pointer, on the strip of its track. `again`: at the second
 /// press the first has chosen it, and it may have gone to another row.
 pub fn flag_at(
@@ -538,6 +561,8 @@ struct Scene {
     live: Vec<Live>,
     landing: Vec<Landed>,
     selection: Option<(f32, f32)>,
+    /// And whether it is on.
+    around: Option<(f32, f32, bool)>,
     head: f32,
 }
 
@@ -863,6 +888,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
         live,
         landing,
         selection: s.selection.map(|(a, b)| (place(a), place(b))),
+        around: s.loop_now().map(|l| (place(l.from), place(l.to), l.on)),
         head: place(s.head),
     })
 }
@@ -919,7 +945,8 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
             let w = w - GUTTER;
             window.paint_quad(fill(rect(x, y, w + GUTTER, RULER), theme::panel()));
             let of = |y: f32, h: f32| rect(x, y, w + GUTTER, h);
-            scene.times(of(y, RULER), true, window, cx);
+            window.paint_quad(fill(of(y, LOOP), theme::back()));
+            scene.times(of(y + LOOP, RULER - LOOP), true, window, cx);
             let above = RULER;
             let area = of(y + above, (h - above).max(0.0));
             window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
@@ -1004,6 +1031,9 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
                     });
                 }
             });
+            if let Some(l) = scene.around {
+                around(l, (x, w), (y, h), window);
+            }
             if let Some((a, b)) = scene.selection {
                 let (top, tall) = (y + above, h - above);
                 window.paint_quad(fill(bar(a, b, (x, w), top, tall), theme::selection()));
@@ -1035,6 +1065,33 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
 }
 
 /// The marker over what is recorded for it: its name, and what is said.
+/// The loop: its bar over the times, and where it is on all of the tracks.
+fn around(
+    (from, to, on): (f32, f32, bool),
+    (x, w): (f32, f32),
+    (y, h): (f32, f32),
+    window: &mut Window,
+) {
+    let ink = if on { theme::accent() } else { theme::dim() };
+    let part = |y: f32, h: f32| bar(from, to, (x, w), y, h);
+    let much = if on { 0.9 } else { 0.35 };
+    window.paint_quad(fill(part(y + 2.0, LOOP - 4.0), ink.opacity(much)));
+    if on {
+        window.paint_quad(fill(part(y + LOOP, RULER - LOOP), ink.opacity(0.16)));
+        window.paint_quad(fill(part(y + RULER, h - RULER), ink.opacity(0.05)));
+    }
+    let long = if on { h } else { RULER };
+    for (at, wide) in [(from, 0.0), (to, -3.0)] {
+        if (x..=x + w).contains(&at) {
+            let line = rect((at + wide / 3.0).round(), y, 1.0, long);
+            window.paint_quad(fill(line, ink.opacity(0.7)));
+            // What it is pulled by.
+            let grip = rect((at + wide).round(), y, 3.0, LOOP);
+            window.paint_quad(fill(grip, ink));
+        }
+    }
+}
+
 fn flag(f: &Flag, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window, cx: &mut App) {
     let all = bar(f.from + 0.5, f.to - 0.5, lane, y + 1.5, h - 2.0);
     let back = f.colour.opacity(if f.current { 1.0 } else { 0.28 });

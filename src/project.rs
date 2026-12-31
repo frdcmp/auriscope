@@ -121,6 +121,9 @@ pub struct Project {
     pub ripple: bool,
     #[serde(default, skip_serializing_if = "usual")]
     pub tempo: Tempo,
+    /// The part that is played again and again.
+    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub around: Option<Loop>,
     /// What it was exported with last.
     #[serde(default, skip_serializing_if = "usual")]
     pub export: Export,
@@ -136,6 +139,15 @@ pub struct Project {
     pub clips: Vec<Clip>,
     #[serde(default, rename = "marker", skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
+}
+
+/// From where to where, in seconds. Off, it is only kept.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Loop {
+    pub from: f64,
+    pub to: f64,
+    pub on: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -507,6 +519,7 @@ impl Project {
             kept: None,
             ripple: false,
             tempo: Tempo::default(),
+            around: None,
             export: Export::default(),
             master_at: None,
             master: master(),
@@ -534,6 +547,10 @@ impl Project {
     pub fn check(&self) -> Result<()> {
         check_rate(self.sample_rate)?;
         self.tempo.check()?;
+        let right = |l: &Loop| l.from >= 0.0 && l.to > l.from && l.to.is_finite();
+        if !self.around.as_ref().is_none_or(right) {
+            bail!("a loop goes from a time to a later one");
+        }
         let takes = self.clips.iter().flat_map(|c| &c.takes).map(|t| &t.file);
         let refers = self.markers.iter().filter_map(|m| m.reference.as_ref());
         let files = takes.chain(refers.map(|r| &r.file)).chain(&self.scripts);
@@ -846,6 +863,10 @@ impl Project {
         new.check()?;
         let by = self.tempo.bpm / bpm;
         self.tempo = new;
+        // It goes around the same bars.
+        if let Some(l) = &mut self.around {
+            (l.from, l.to) = (l.from * by, l.to * by);
+        }
         for c in self.clips.iter_mut().filter(|c| c.is_midi()) {
             c.start *= by;
             for t in c.takes.iter_mut().filter(|t| is_midi(&t.file)) {

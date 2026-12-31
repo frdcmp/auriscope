@@ -3,7 +3,7 @@
 
 use auriscope::analysis::amp_to_db;
 use auriscope::audio::input;
-use auriscope::project::{MASTER, Marker, Project, Rack, Track, VOLUME, bare, pair};
+use auriscope::project::{Loop, MASTER, Marker, Project, Rack, Track, VOLUME, bare, pair};
 use auriscope::tempo::{Grid, Ruler, Signature};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -29,7 +29,8 @@ use crate::side::{adds, asks, chain_menu, chain_name, choice, heading};
 use crate::studio::{Clip, Grip, Phase, RATE, Studio, pulled};
 use crate::suite::Suite;
 use crate::track::{
-    self, Edge, Hold, RULER, flag_at, hold, lane_at, lanes, on_master, reference_at, secs, time_at,
+    self, Edge, Hold, RULER, flag_at, hold, lane_at, lanes, loop_at, on_master, reference_at, secs,
+    time_at,
 };
 use crate::window::{CLICK, Held, Shell};
 use crate::{keys, press, text, theme, views};
@@ -320,6 +321,14 @@ const NAMES: f32 = 168.0;
 pub enum Pull {
     /// The playhead, by the times.
     Head,
+    /// The loop, or a new one from here.
+    Loop {
+        was: Option<Loop>,
+        edge: Option<Edge>,
+        from: f64,
+        at: Point<Pixels>,
+        moved: bool,
+    },
     /// The lower edge of a track, by its number: how tall it was, and where the
     /// pointer took it. `all`: the others are made as tall.
     Height {
@@ -601,6 +610,18 @@ impl Shell {
             self.run(Command::PlayClip { which }, cx);
             return;
         }
+        if e.button == MouseButton::Left
+            && let Some(edge) = loop_at(s, b, e.position)
+        {
+            self.pull = Some(Pull::Loop {
+                was: s.loop_now(),
+                edge,
+                from: t,
+                at: e.position,
+                moved: false,
+            });
+            return;
+        }
         // On the times: the playhead.
         let master = on_master(s, b, e.position.y);
         let Some(lane) = lane_at(s, b, e.position.y) else {
@@ -609,7 +630,7 @@ impl Shell {
                 if master {
                     s.rack = Rack::Master;
                 }
-                s.selection = None;
+                (s.selection, s.picked) = (None, false);
                 s.seek(line);
                 cx.notify();
             });
@@ -621,6 +642,7 @@ impl Shell {
         self.studio.update(cx, |s, cx| {
             s.track = lane;
             s.off_master();
+            s.picked = held.is_some();
             if let Some((c, h)) = &held {
                 let piece = match h {
                     Hold::Piece(p, _) => *p,
@@ -809,6 +831,34 @@ impl Shell {
                     });
                 }
             }
+            Some(Pull::Loop {
+                was,
+                edge,
+                from,
+                at,
+                moved,
+            }) => {
+                *moved |= far(at);
+                if !*moved {
+                    return;
+                }
+                let stops = stops(s, None);
+                let free = |t: f64| settled(t, &[0.0], &stops, near);
+                let place = |t: f64| lined(s, t).unwrap_or_else(|| free(t)).max(0.0);
+                let (a, z, on) = match (*was, *edge) {
+                    (Some(l), Some(Edge::From)) => (place(t), l.to, l.on),
+                    (Some(l), Some(Edge::To)) => (l.from, place(t), l.on),
+                    (Some(l), Some(Edge::Body(into))) => {
+                        let to = place(t - into);
+                        (to, to + l.to - l.from, l.on)
+                    }
+                    _ => (place(*from), place(t), true),
+                };
+                self.studio.update(cx, |s, cx| {
+                    s.set_loop(a, z, on);
+                    cx.notify();
+                });
+            }
             Some(Pull::Head) => {
                 let t = time_at(self.studio.read(cx).view, b, e.position.x);
                 self.studio.update(cx, |s, cx| {
@@ -844,6 +894,24 @@ impl Shell {
         let b = self.track.get();
         // A click: the playhead goes there.
         let pull = self.pull.take();
+        // On its bar: on or off. Beside it, as on the times.
+        if let Some(Pull::Loop {
+            was,
+            edge,
+            from,
+            moved: false,
+            ..
+        }) = pull
+        {
+            self.studio.update(cx, |s, cx| {
+                match was.filter(|_| edge.is_some()) {
+                    Some(l) => s.set_loop(l.from, l.to, !l.on),
+                    None => s.seek(s.on_line(from)),
+                }
+                cx.notify();
+            });
+            return;
+        }
         // The one that was pressed, and not another at the same time.
         let marker = match &pull {
             Some(Pull::Marker { of, .. }) => Some(*of),
@@ -1005,6 +1073,12 @@ impl Shell {
                     _ => CursorStyle::ResizeLeftRight,
                 };
             }
+            Some(Pull::Loop { edge, .. }) => {
+                return match edge {
+                    Some(Edge::Body(_)) => CursorStyle::ClosedHand,
+                    _ => CursorStyle::ResizeLeftRight,
+                };
+            }
             Some(Pull::Clip { moved: true, .. }) => return CursorStyle::ClosedHand,
             Some(Pull::Select { .. }) => return CursorStyle::IBeam,
             Some(Pull::Piece { piece, grip, .. }) => Some(Hold::Piece(*piece, *grip)),
@@ -1014,6 +1088,13 @@ impl Shell {
                 .and_then(|at| hold(s, self.track.get(), at))
                 .map(|h| h.1),
         };
+        let around = self.hover.and_then(|at| loop_at(s, self.track.get(), at));
+        match around {
+            Some(Some(Edge::Body(_))) => return CursorStyle::OpenHand,
+            Some(Some(_)) => return CursorStyle::ResizeLeftRight,
+            Some(None) => return CursorStyle::Crosshair,
+            None => {}
+        }
         let flag = self
             .hover
             .and_then(|at| flag_at(s, self.track.get(), at, false));
@@ -2575,8 +2656,8 @@ impl Shell {
                     "loop-tracks",
                     IconName::Repeat,
                     keys::tip(text::LOOP, "loop"),
-                    s.looping,
-                    Command::Loop { on: !s.looping },
+                    s.looping(),
+                    Command::Loop { on: s.loop_next() },
                 ))
                 .child(self.key(
                     "stop-returns",
@@ -2861,6 +2942,7 @@ fn stops(s: &Studio, but: Option<usize>) -> Vec<f64> {
     let others = s.clips.iter().filter(|c| Some(c.of) != but);
     let mut all: Vec<f64> = others.flat_map(|c| [c.start(), c.end()]).collect();
     all.extend([0.0, s.head]);
+    all.extend(s.loop_now().into_iter().flat_map(|l| [l.from, l.to]));
     all.extend(s.selection.into_iter().flat_map(|(a, b)| [a, b]));
     all
 }

@@ -25,8 +25,8 @@ use auriscope::instrument;
 use auriscope::midi::{Score, is_midi};
 use auriscope::mix::{Desk, Heard, Program, Ready, Recipe, Voice, Way, Wire, audible};
 use auriscope::project::{
-    self, Changed, Clip as Sheet, EXTENSION, GAP, HEIGHT, Incoming, MASTER, Marker, Project, Rack,
-    Session, Snapshot, Start, Track, VOLUME, nothing_on_group, pair,
+    self, Changed, Clip as Sheet, EXTENSION, GAP, HEIGHT, Incoming, Loop, MASTER, Marker, Project,
+    Rack, Session, Snapshot, Start, Track, VOLUME, nothing_on_group, pair,
 };
 use auriscope::take::{Measure, voice_channel};
 use auriscope::tempo::{self, Tempo};
@@ -183,9 +183,10 @@ pub struct Room {
 
 #[derive(Clone, Copy)]
 struct Playing {
-    /// Where the playhead goes back to, and where to stop.
+    /// Where the playhead goes back to.
     back: f64,
-    until: Option<f64>,
+    /// Only this part: the selection, or a clip by itself.
+    part: Option<(f64, f64)>,
     /// Since when it goes through the time before the start, where nothing sounds.
     before: Option<Instant>,
 }
@@ -324,7 +325,8 @@ pub struct Studio {
     pub head: f64,
     pub selection: Option<(f64, f64)>,
     pub tool: Tool,
-    pub looping: bool,
+    /// A clip or a selection was chosen since the loop was set: it goes there next.
+    pub picked: bool,
     pub snap: bool,
     /// The metronome is on.
     pub metronome: bool,
@@ -598,7 +600,7 @@ impl Studio {
             head: 0.0,
             selection: None,
             tool: Tool::Move,
-            looping: false,
+            picked: false,
             snap: true,
             metronome: false,
             lead: 0.0,
@@ -1234,6 +1236,7 @@ impl Studio {
         let was = std::mem::replace(&mut s.project, then);
         // How it is seen and exported is not a change of the sound.
         s.project.export = was.export.clone();
+        s.project.around = was.around;
         s.project.master.height = was.master.height;
         for t in &mut s.project.tracks {
             if let Some(i) = was.track(&t.name) {
@@ -1457,6 +1460,7 @@ impl Studio {
         self.stop();
         self.selection = None;
         self.choose(clip, 0);
+        self.picked = true;
         if let Some((a, b)) = self.clip().map(|c| (c.start(), c.end())) {
             self.head = a;
             self.show((a - 0.2).max(0.0), b + 0.2);
@@ -1515,13 +1519,16 @@ impl Studio {
         let t = t.clamp((self.view.start / RATE).min(0.0), self.total);
         self.head = t;
         self.choose_here();
+        let (around, frames) = (self.around(None), self.frames());
         if let (Some(p), Some(e)) = (&mut self.playing, &self.engine) {
             *p = Playing {
                 back: t,
-                until: None,
+                part: None,
                 before: (t < 0.0).then(Instant::now),
             };
-            e.shared.set_loop(None);
+            // After the loop it goes on to the end.
+            let ahead = around.filter(|l| t < l.1);
+            e.shared.set_loop(ahead.map(frames));
             e.seek((t * self.session.as_ref().map_or(RATE, rate)) as u64);
             match t < 0.0 {
                 true => e.pause(),
@@ -1916,11 +1923,9 @@ impl Studio {
     }
 
     fn set_tempo(&mut self, how: impl FnOnce(&mut Project) -> Result<()>) -> Result<(), String> {
-        if self.looping && self.is_playing() {
-            // The loop is as long as the old one.
-            self.stop();
-        }
-        self.change("tempo", |s| how(&mut s.project))
+        self.change("tempo", |s| how(&mut s.project))?;
+        self.tell_loop();
+        Ok(())
     }
 
     fn new_rate(&mut self, hz: u32) -> Result<(), String> {
@@ -2485,7 +2490,7 @@ impl Studio {
     fn play(
         &mut self,
         from: f64,
-        until: Option<f64>,
+        part: Option<(f64, f64)>,
         dry: bool,
         alone: Option<usize>,
         cx: &mut Context<Self>,
@@ -2499,7 +2504,7 @@ impl Studio {
         self.refresh(cx);
         self.wanted = Some(Playing {
             back: from,
-            until,
+            part,
             before: None,
         });
         self.start_wanted();
@@ -2519,13 +2524,9 @@ impl Studio {
         }
         let rate = self.session.as_ref().map_or(RATE, rate);
         let frame = |t: f64| (t * rate).max(0.0) as u64;
-        let end = self.project().map_or(0.0, Project::end);
-        let end = self.bars().map_or(end, |tempo| tempo.whole_bars(end));
-        let around = (p.back, p.until.unwrap_or(end));
-        let looped = self.loops() && around.1 > around.0;
+        let around = self.around(p.part).map(self.frames());
         if let Some(e) = &self.engine {
-            let range = looped.then(|| (frame(around.0), frame(around.1)));
-            e.shared.set_loop(range);
+            e.shared.set_loop(around);
             e.seek(frame(p.back));
             if p.back < 0.0 {
                 p.before = Some(Instant::now());
@@ -2538,9 +2539,84 @@ impl Studio {
         self.playing = Some(p);
     }
 
+    // ---- the loop ----------------------------------------------------------------------
+
+    pub fn looping(&self) -> bool {
+        self.loop_now().is_some_and(|l| l.on)
+    }
+
+    pub fn loop_now(&self) -> Option<Loop> {
+        self.project()?.around
+    }
+
+    /// What is played again and again: the loop, or a clip when it is played by itself.
     /// A reference of the script recorder is heard once.
-    fn loops(&self) -> bool {
-        self.looping && self.run.is_none()
+    fn around(&self, part: Option<(f64, f64)>) -> Option<(f64, f64)> {
+        let on = self.loop_now().filter(|l| l.on && self.run.is_none())?;
+        let own = part.filter(|_| self.alone.is_some());
+        Some(own.unwrap_or((on.from, on.to)))
+    }
+
+    /// A part of the time, as the engine counts it.
+    fn frames(&self) -> impl Fn((f64, f64)) -> (u64, u64) + use<> {
+        let rate = self.session.as_ref().map_or(RATE, rate);
+        move |(a, b)| ((a * rate) as u64, (b * rate) as u64)
+    }
+
+    /// Where the loop goes when it is asked for: the selection or the clip that was
+    /// chosen, else it stays. The first time, around everything.
+    fn loop_to(&self) -> Option<(f64, f64)> {
+        let was = self.loop_now().map(|l| (l.from, l.to));
+        let clip = || self.clip().map(|c| (c.start().max(0.0), c.end()));
+        let chosen = self.selection.or_else(clip);
+        let chosen = chosen.filter(|_| self.picked || was.is_none());
+        chosen.or(was).or_else(|| {
+            let p = self.project()?;
+            let end = match p.end() {
+                end if end <= 0.0 => p.tempo.bar() * 4.0,
+                end => self.bars().map_or(end, |tempo| tempo.whole_bars(end)),
+            };
+            Some((0.0, end))
+        })
+    }
+
+    /// What its button does: on, off, or to something else that was chosen.
+    pub fn loop_next(&self) -> bool {
+        let now = self.loop_now().filter(|l| l.on);
+        let same = |l: Loop| {
+            let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+            self.loop_to()
+                .is_none_or(|to| near(to.0, l.from) && near(to.1, l.to))
+        };
+        !now.is_some_and(same)
+    }
+
+    fn switch_loop(&mut self, on: bool) {
+        let to = match on {
+            true => self.loop_to(),
+            false => self.loop_now().map(|l| (l.from, l.to)),
+        };
+        if let Some((from, to)) = to {
+            self.set_loop(from, to, on);
+        }
+    }
+
+    /// What is playing goes on, and around it from now on. Undo leaves it as it is.
+    pub fn set_loop(&mut self, a: f64, b: f64, on: bool) {
+        let (from, to) = (a.min(b).max(0.0), a.max(b));
+        let Some(s) = &mut self.session else { return };
+        if to - from <= SHORTEST {
+            return;
+        }
+        s.project.around = Some(Loop { from, to, on });
+        (self.dirty, self.picked) = (Some(Instant::now()), false);
+        self.tell_loop();
+    }
+
+    fn tell_loop(&self) {
+        if let (Some(p), Some(e)) = (&self.playing, &self.engine) {
+            e.shared.set_loop(self.around(p.part).map(self.frames()));
+        }
     }
 
     // ---- the script recorder ----------------------------------------------------------
@@ -2657,18 +2733,22 @@ impl Studio {
         }
     }
 
-    /// The selection, or everything from the playhead on.
+    /// The loop, the selection, or everything from the playhead on.
     fn play_on(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        let end = match self.metronome && !self.looping {
+        let end = match self.metronome {
             true => f64::INFINITY,
             false => self.project().map_or(0.0, Project::end),
         };
-        let (from, until) = match self.selection {
-            Some((a, b)) => (a, Some(b)),
-            None if self.head < end - 0.01 => (self.head, None),
-            None => (0.0, None),
+        let around = self.loop_now().filter(|l| l.on && self.run.is_none());
+        let (from, part) = match (around, self.selection) {
+            // From before it one gets into it.
+            (Some(l), _) if self.head < l.to - 0.01 => (self.head, None),
+            (Some(l), _) => (l.from, None),
+            (None, Some((a, b))) => (a, Some((a, b))),
+            (None, None) if self.head < end - 0.01 => (self.head, None),
+            (None, None) => (0.0, None),
         };
-        self.play(from, until, false, None, cx)
+        self.play(from, part, false, None, cx)
     }
 
     /// A clip by itself, whatever is muted; from the playhead when it is the
@@ -2700,7 +2780,8 @@ impl Studio {
         let clip = clip.ok_or(text::NO_RECORDING)?;
         let (a, b) = (clip.start(), clip.end());
         let on = named.is_none() && self.head >= a && self.head < b - 0.01;
-        self.play(if on { self.head } else { a }, Some(b), dry, of, cx)
+        let from = if on { self.head } else { a };
+        self.play(from, Some((a, b)), dry, of, cx)
     }
 
     /// The playhead follows what is heard, and goes back when it is over.
@@ -2734,8 +2815,8 @@ impl Studio {
             e.play();
         }
         let t = e.playhead() as f64 / rate(s);
-        let looping = self.looping && self.run.is_none();
-        let over = p.until.is_some_and(|b| t >= b) && !looping;
+        let looping = s.project.around.is_some_and(|l| l.on) && self.run.is_none();
+        let over = p.part.is_some_and(|(_, b)| t >= b) && !looping;
         if !e.is_playing() || over {
             self.stop();
         } else {
@@ -3722,11 +3803,12 @@ impl Studio {
             Nudge { by } => self.seek(self.head + by),
             Select { from, to } => self.select(from, to),
             Unselect => self.selection = None,
-            Loop { on } => {
-                self.looping = on;
-                if self.playing.is_some() {
-                    self.stop();
+            self::Command::Loop { on } => self.switch_loop(on),
+            LoopRange { from, to } => {
+                if to - from.max(0.0) <= SHORTEST {
+                    return Err("the end is before the start".into());
                 }
+                self.set_loop(from, to, true);
             }
             self::Command::View { from, to } => {
                 if to <= from {
@@ -3817,6 +3899,7 @@ impl Studio {
     pub fn select(&mut self, a: f64, b: f64) {
         let (a, b) = (a.min(b).max(0.0), a.max(b).min(self.total));
         self.selection = (b - a > SHORTEST).then_some((a, b));
+        self.picked = true;
     }
 
     /// An instrument is playing: what is changed is heard when it is done. Or its window
@@ -3870,7 +3953,8 @@ impl Studio {
             end: p.end(),
             selection: self.selection,
             view: (self.view.start / RATE, self.view.end / RATE),
-            looping: self.looping,
+            looping: self.looping(),
+            loop_range: self.loop_now().map(|l| (l.from, l.to)),
             ripple: p.ripple,
             tempo: p.tempo,
             metronome: self.metronome,
@@ -4076,6 +4160,49 @@ mod tests {
         assert!((at - 7.2).abs() < 1e-6, "{at}");
         s.snap = false;
         assert!((s.on_line(1.0) - 1.0).abs() < 1e-6);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_loop_goes_around_what_was_chosen() {
+        let (dir, mut s) = studio("around", "");
+        s.take_in(vec![voice(2.0)], HZ, None).unwrap();
+        s.head = 5.0;
+        s.take_in(vec![voice(1.0)], HZ, None).unwrap();
+        let is = |s: &Studio, from: f64, to: f64, on: bool| {
+            let l = s.loop_now().unwrap();
+            let near = (l.from - from).abs() < 1e-6 && (l.to - to).abs() < 1e-6;
+            assert!(near && l.on == on, "{l:?} is not {from} {to} {on}");
+        };
+        let span = |s: &Studio, i: usize| (s.clips[i].start(), s.clips[i].end());
+        let press = |s: &mut Studio| s.switch_loop(s.loop_next());
+        let (one, two) = (span(&s, 0), span(&s, 1));
+        s.choose(0, 0);
+        press(&mut s);
+        is(&s, one.0, one.1, true);
+        // The playhead chooses clips too: that is not asking for them.
+        s.choose(1, 0);
+        press(&mut s);
+        is(&s, one.0, one.1, false);
+        press(&mut s);
+        is(&s, one.0, one.1, true);
+        // Another that is chosen by hand: it goes there, and stays on.
+        s.picked = true;
+        press(&mut s);
+        is(&s, two.0, two.1, true);
+        s.select(0.5, 1.5);
+        press(&mut s);
+        is(&s, 0.5, 1.5, true);
+        press(&mut s);
+        is(&s, 0.5, 1.5, false);
+        // Undo is about the sound, and it keeps its bars.
+        s.on_track("pan", None, |t| t.pan = 1.0).unwrap();
+        s.set_loop(4.0, 2.0, true);
+        s.step(true).unwrap();
+        is(&s, 2.0, 4.0, true);
+        let was = s.project().unwrap().tempo.bpm;
+        s.set_tempo(|p| p.set_bpm(was * 2.0)).unwrap();
+        is(&s, 1.0, 2.0, true);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -4291,7 +4418,7 @@ mod tests {
             s.prefs.stop_returns = returns;
             s.playing = Some(Playing {
                 back: 1.0,
-                until: None,
+                part: None,
                 before: None,
             });
             s.head = 3.0;

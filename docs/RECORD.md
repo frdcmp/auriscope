@@ -392,6 +392,12 @@ same, and `ctl state` has the `keys` of all of them.
 The playhead is moved by a click, or pulled by its handle on the times. It goes a little before
 0:00 too: played from there, the first sound comes after that silence (a recording starts at 0:00).
 
+**The loop** is the bar over the times, and its part of the tracks is tinted. Pull along that strip
+to make one, its ends to change it, its middle to move it; a click on it turns it on or off. The
+**loop** button (or **/**) puts it around the clip or the selection you chose, and turns it off when it
+is there already. Played from before it, the playhead goes into it and stays there. It can be changed
+while it plays, is saved with the project, and is `ctl loop on|off` and `ctl loop FROM TO`.
+
 On stop the playhead goes back to where it started. To record or listen one piece after the
 other, press the arrow beside the loop (`ctl stop_returns off`): then it stays where it
 stopped, after a recording too.

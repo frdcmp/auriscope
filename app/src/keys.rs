@@ -251,7 +251,7 @@ pub fn does(id: &str, suite: &Suite, cx: &App) -> Does {
         "play" => Some(Toggle),
         "stop" => Some(Pause),
         "loop" => Some(Loop {
-            on: !if studio { s.looping } else { p.looping },
+            on: if studio { s.loop_next() } else { !p.looping },
         }),
         "to_start" => Some(Seek { at: 0.0 }),
         "to_end" => Some(Seek {
