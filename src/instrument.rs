@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use vst3_host::host::ConnectionPolicy;
 use vst3_host::midi::{MidiChannel, MidiEvent};
 use vst3_host::transport::TransportState;
 use vst3_host::{AudioBuffers, Plugin, ProcessMode, Vst3Host};
@@ -185,13 +186,24 @@ pub fn preset(folder: &Path, plugin: &Path, name: &str) -> Result<(String, PathB
     found.with_context(|| format!("{} has no preset called “{name}”", stem(plugin)))
 }
 
+/// One for Windows, that Linux opens through yabridge.
+fn bridged(plugin: &Path) -> bool {
+    cfg!(target_os = "linux") && plugin.join("Contents/x86_64-win").is_dir()
+}
+
 /// A plugin that is there, to be played or, with its `screen`, to be looked at.
 pub fn load(plugin: &Path, rate: f64, bpm: f64, screen: bool) -> Result<(Vst3Host, Plugin)> {
+    // yabridge breaks when something of the host is between the two parts of a plugin.
+    let parts = match bridged(plugin) {
+        true => ConnectionPolicy::Direct,
+        false => ConnectionPolicy::Proxy,
+    };
     let mut host = Vst3Host::builder()
         .sample_rate(rate)
         .block_size(BLOCK)
         .tempo(bpm)
         .probe_editor_on_load(screen)
+        .connection_policy(parts)
         .build()?;
     let plugin = host.load_plugin(plugin)?;
     Ok((host, plugin))
@@ -423,6 +435,9 @@ mod tests {
         let names: Vec<_> = files.iter().map(|f| stem(f)).collect();
         assert_eq!(names, ["Drums", "Synth", "Other"]);
         assert!(files[1].starts_with(dir.join("plugins")));
+        assert!(!bridged(&files[0]));
+        std::fs::create_dir_all(files[0].join("Contents/x86_64-win")).unwrap();
+        assert_eq!(bridged(&files[0]), cfg!(target_os = "linux"));
         let synth = find(&dir, "syn").unwrap().plugin;
         assert!(find(&dir, "piano").is_err() && find(&dir, "/nowhere.vst3").is_err());
         let names: Vec<_> = presets(&dir, &synth).into_iter().map(|p| p.0).collect();
