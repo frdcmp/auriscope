@@ -378,7 +378,7 @@ impl Face {
         }
         // Some desktops give windows a size of their own when they open.
         if let Some(to) = self.size.filter(|_| !self.resizable)
-            && window.viewport_size() != to
+            && !alike(window.viewport_size(), to)
         {
             window.resize(to);
         }
@@ -978,6 +978,13 @@ impl Screen {
     }
 }
 
+/// Whether two sizes are the same but for the rounding of a desktop that enlarges. To
+/// insist on the rest would never end, and each new size takes away what is drawn.
+fn alike(a: Size<Pixels>, b: Size<Pixels>) -> bool {
+    let near = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() < 1.5;
+    near(a.width, b.width) && near(a.height, b.height)
+}
+
 /// GPUI's windows can be seen through, and a plugin's can't be inside one: between
 /// them is one of the usual kind.
 #[cfg(target_os = "linux")]
@@ -1161,6 +1168,15 @@ mod tests {
     use super::*;
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn a_rounded_size_is_not_asked_for_again() {
+        // 614 pixels at 133 %, of which Hyprland makes 613.
+        let wanted = size(px(581.25), px(460.25));
+        assert!(alike(size(px(581.25), px(459.75)), wanted));
+        assert!(!alike(size(px(581.25), px(436.0)), wanted));
+        assert!(!alike(size(px(600.0), px(460.25)), wanted));
+    }
+
     #[test]
     fn a_list_over_a_plugin_leaves_what_is_around_it() {
         let all = |x, y, width, height| EditorRect {
