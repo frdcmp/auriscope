@@ -265,7 +265,8 @@ fn grid(s: &Studio, suite: &Suite, files: &[Planned]) -> gpui_kit::Div {
     };
 
     // The channels.
-    let named = std::iter::once(MASTER).chain(project.tracks.iter().map(|t| &*t.name));
+    let own = project.tracks.iter().filter(|t| !t.folder);
+    let named = std::iter::once(MASTER).chain(own.map(|t| &*t.name));
     let channels: Rc<Vec<_>> = Rc::new(named.map(|n| (n.to_owned(), e.has(n))).collect());
     let colour = |name: &str| match project.track(name) {
         Some(t) => track::colour(project.tracks.get(t)),

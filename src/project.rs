@@ -202,6 +202,16 @@ pub struct Track {
     /// Other tracks go through it, and nothing is on it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub group: bool,
+    /// Other tracks are in it, to be seen and hidden, muted and heard alone together.
+    /// No sound goes through it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub folder: bool,
+    /// What is in it is not seen.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub closed: bool,
+    /// The folder it is in; empty: in none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub inside: String,
     /// The group it goes to; empty: the master.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub output: String,
@@ -264,11 +274,19 @@ impl Track {
         })
     }
 
+    /// Clips and markers can be on it.
+    pub fn holds(&self) -> bool {
+        !self.group && !self.folder
+    }
+
     fn new(name: &str, colour: &str) -> Self {
         Self {
             name: name.into(),
             colour: colour.into(),
             group: false,
+            folder: false,
+            closed: false,
+            inside: String::new(),
             output: String::new(),
             stereo: false,
             input: None,
@@ -634,15 +652,25 @@ impl Project {
     /// What can't be of a group, and where the tracks go.
     pub fn check_groups(&self) -> Result<()> {
         let groups = self.tracks.iter().filter(|t| t.group);
-        for t in groups.clone().chain([&self.master]) {
+        for t in groups.chain([&self.master]) {
             if let Some(e) = t.effects.iter().find(|e| e.whole()) {
                 bail!("{}", not_on_group(e.kind.label));
             }
         }
-        for t in groups {
+        for t in self.tracks.iter().filter(|t| !t.holds()) {
             let clip = self.clips.iter().any(|c| same(&c.track, &t.name));
-            if clip || self.markers.iter().any(|m| same(&m.track, &t.name)) {
-                bail!("{}", nothing_on_group(&t.name));
+            let sounds = t.volume_db != 0.0 || t.pan != 0.0 || t.instrument.is_some();
+            let sounds = t.folder && (sounds || !t.effects.is_empty() || t.group);
+            if clip || sounds || self.markers.iter().any(|m| same(&m.track, &t.name)) {
+                bail!("{}", nothing_on(t));
+            }
+        }
+        for (i, t) in self.tracks.iter().enumerate() {
+            if !t.inside.is_empty() && self.folder_of(i).is_none() {
+                bail!("“{}” is in “{}”, that is not a folder", t.name, t.inside);
+            }
+            if self.folders(i).len() >= self.tracks.len() {
+                bail!("“{}” would be in itself", t.name);
             }
         }
         for (i, t) in self.tracks.iter().enumerate() {
@@ -734,23 +762,137 @@ impl Project {
         all
     }
 
-    /// To another place of the list, from 0; its number then.
+    /// To another place of the list, from 0; its number then. A folder goes with all
+    /// that is in it, and what is put among the tracks of a folder is in it.
     pub fn move_track(&mut self, track: usize, to: usize) -> Result<usize> {
-        let mut all = self.listed();
-        if to >= all.len() {
-            bail!("there are {} tracks, with the master", all.len());
+        let many = self.tracks.len() + 1;
+        if to >= many {
+            bail!("there are {many} tracks, with the master");
         }
+        if track >= many {
+            bail!("there is no such track");
+        }
+        let (others, at) = self.without(track, to);
+        let inside = self.goes_into(track, &others, at);
+        self.put_at(track, others, at, inside)
+    }
+
+    /// The folder a track would be in, at that place of the list.
+    pub fn inside_there(&self, track: usize, to: usize) -> Option<usize> {
+        let (others, at) = self.without(track, to);
+        self.goes_into(track, &others, at)
+    }
+
+    /// The list without a track and what is in it, and where a place is then.
+    fn without(&self, track: usize, to: usize) -> (Vec<usize>, usize) {
+        let own = self.within(track);
+        let mut rest = self.listed();
+        rest.retain(|i| *i != track);
+        let stays = |i: &usize| !own.contains(i);
+        let at = rest.iter().take(to).filter(|i| stays(i)).count();
+        rest.retain(stays);
+        (rest, at)
+    }
+
+    fn goes_into(&self, track: usize, others: &[usize], at: usize) -> Option<usize> {
+        let before = *others.get(at.checked_sub(1)?)?;
+        // The master is in none.
+        let (t, _) = (self.tracks.get(before)?, self.tracks.get(track)?);
+        if t.folder && !t.closed {
+            return Some(before);
+        }
+        let own = self.folders(track);
+        let after = others.get(at).map_or(Vec::new(), |i| self.folders(*i));
+        // At the end of a folder, what was in it still is; another is after it.
+        let mut around = self.folders(before).into_iter();
+        around.find(|f| after.contains(f) || own.contains(f))
+    }
+
+    fn put_at(
+        &mut self,
+        track: usize,
+        mut others: Vec<usize>,
+        at: usize,
+        inside: Option<usize>,
+    ) -> Result<usize> {
+        let mut own = vec![track];
+        own.extend(self.within(track));
+        others.splice(at..at, own);
+        let inside = inside.map_or(String::new(), |f| self.tracks[f].name.clone());
+        if let Some(t) = self.tracks.get_mut(track) {
+            t.inside = inside;
+        }
+        let mut all = Vec::new();
+        self.gather(&others, None, &mut all);
         let master = self.tracks.len();
-        let from = all.iter().position(|i| *i == track);
-        let from = from.context("there is no such track")?;
-        let moved = all.remove(from);
-        all.insert(to, moved);
         let at = all.iter().position(|i| *i == master);
         // The last stays the last when others are added.
         self.master_at = at.filter(|at| *at < master);
         all.retain(|i| *i != master);
         self.tracks = all.iter().map(|i| self.tracks[*i].clone()).collect();
         Ok(all.iter().position(|i| *i == track).unwrap_or(master))
+    }
+
+    /// Each folder, and right under it what is in it.
+    fn gather(&self, listed: &[usize], inside: Option<usize>, all: &mut Vec<usize>) {
+        for &i in listed.iter().filter(|i| self.folder_of(**i) == inside) {
+            all.push(i);
+            if self.tracks.get(i).is_some_and(|t| t.folder) {
+                self.gather(listed, Some(i), all);
+            }
+        }
+    }
+
+    // ---- folders -----------------------------------------------------------
+
+    /// The folder a track is in.
+    pub fn folder_of(&self, track: usize) -> Option<usize> {
+        let of = &self.tracks.get(track)?.inside;
+        let of = self.track(of).filter(|_| !of.is_empty());
+        of.filter(|f| self.tracks[*f].folder)
+    }
+
+    /// The folders it is in, the nearest first.
+    pub fn folders(&self, track: usize) -> Vec<usize> {
+        let next = std::iter::successors(self.folder_of(track), |f| self.folder_of(*f));
+        next.take(self.tracks.len()).collect()
+    }
+
+    /// All that is in a folder, and in those in it.
+    pub fn within(&self, folder: usize) -> Vec<usize> {
+        let inside = |i: &usize| self.folders(*i).contains(&folder);
+        (0..self.tracks.len()).filter(inside).collect()
+    }
+
+    /// It is in a folder that is closed.
+    pub fn hidden(&self, track: usize) -> bool {
+        self.folders(track).iter().any(|f| self.tracks[*f].closed)
+    }
+
+    pub fn add_folder(&mut self, name: &str) -> Result<usize> {
+        let new = self.add_track(name)?;
+        self.tracks[new].folder = true;
+        Ok(new)
+    }
+
+    /// Into a folder, after what is there, or out of all of them. Its number then.
+    pub fn put_in(&mut self, track: usize, folder: Option<usize>) -> Result<usize> {
+        if let Some(f) = folder {
+            if !self.tracks[f].folder {
+                bail!("“{}” is not a folder", self.tracks[f].name);
+            }
+            if f == track || self.within(track).contains(&f) {
+                bail!("“{}” would be in itself", self.tracks[track].name);
+            }
+        }
+        // Out: under the outermost one.
+        let Some(near) = folder.or_else(|| self.folders(track).pop()) else {
+            return Ok(track);
+        };
+        let (others, _) = self.without(track, 0);
+        let there = |i: &usize| *i == near || self.folders(*i).contains(&near);
+        let last = others.iter().rposition(there);
+        self.put_at(track, others.clone(), last.map_or(0, |l| l + 1), folder)
     }
 
     /// An effect that is heard and can't work: whose it is, and why. `home`: the
@@ -799,7 +941,8 @@ impl Project {
                 *t = to.to_owned();
             }
         });
-        let into = self.tracks.iter_mut().map(|t| &mut t.output);
+        let into = self.tracks.iter_mut();
+        let into = into.flat_map(|t| [&mut t.output, &mut t.inside]);
         for o in into.filter(|o| same(o, &from)) {
             *o = to.to_owned();
         }
@@ -817,7 +960,7 @@ impl Project {
     }
 
     /// Takes a track out, with its clips and markers. What went to a group goes
-    /// where the group did.
+    /// where the group did, and what was in a folder stays where that was.
     pub fn remove_track(&mut self, track: usize) -> Result<()> {
         if self.only_track(track) {
             bail!("it is the only track");
@@ -830,6 +973,9 @@ impl Project {
             if same(&t.output, &gone.name) {
                 t.output = gone.output.clone();
             }
+            if same(&t.inside, &gone.name) {
+                t.inside = gone.inside.clone();
+            }
         }
         let gone = gone.name;
         self.clips.retain(|c| !same(&c.track, &gone));
@@ -840,7 +986,7 @@ impl Project {
     /// There is no other for clips.
     pub fn only_track(&self, track: usize) -> bool {
         let mut others = self.tracks.iter().enumerate();
-        !self.tracks[track].group && !others.any(|(i, t)| i != track && !t.group)
+        self.tracks[track].holds() && !others.any(|(i, t)| i != track && t.holds())
     }
 
     /// The effects of a track, of a clip, by its place, or of the master.
@@ -1586,8 +1732,13 @@ pub fn not_on_group(effect: &str) -> String {
     )
 }
 
-pub fn nothing_on_group(name: &str) -> String {
-    format!("“{name}” is a group: clips and markers go on audio tracks")
+/// Of a group or a folder.
+pub fn nothing_on(t: &Track) -> String {
+    let name = &t.name;
+    match t.folder {
+        true => format!("“{name}” is a folder: it only keeps tracks together"),
+        false => format!("“{name}” is a group: clips and markers go on audio tracks"),
+    }
 }
 
 impl Project {
@@ -1942,8 +2093,8 @@ impl Session {
             let folder = w.line.file.split_once('/').map_or(FIRST_TRACK, |f| f.0);
             let home = Some(w.line.track.as_str()).filter(|t| !t.is_empty());
             let on = self.project.track(home.unwrap_or(folder));
-            if let Some(t) = on.map(|t| &self.project.tracks[t]).filter(|t| t.group) {
-                bail!("{}", nothing_on_group(&t.name));
+            if let Some(t) = on.map(|t| &self.project.tracks[t]).filter(|t| !t.holds()) {
+                bail!("{}", nothing_on(t));
             }
         }
         Ok(Incoming {
@@ -2273,9 +2424,10 @@ impl Session {
     }
 
     fn no_group(&self, track: &str) -> Result<()> {
-        match self.project.track(track) {
-            Some(t) if self.project.tracks[t].group => bail!("{}", nothing_on_group(track)),
-            _ => Ok(()),
+        let of = self.project.track(track).map(|t| &self.project.tracks[t]);
+        match of.filter(|t| !t.holds()) {
+            Some(t) => bail!("{}", nothing_on(t)),
+            None => Ok(()),
         }
     }
 
@@ -2292,8 +2444,26 @@ impl Session {
         }
     }
 
-    /// Puts a sound file on a track, or a file of notes. The clip's number.
+    /// The track for a file that is brought to a folder: a new one in it.
+    fn track_in(&mut self, folder: usize, path: &Path) -> Result<String> {
+        let stem = plain(&path.file_stem().unwrap_or_default().to_string_lossy());
+        let p = &mut self.project;
+        let name = match p.track(&stem) {
+            Some(_) => p.free_track_name(&stem),
+            None => stem,
+        };
+        let new = p.add_track(&name)?;
+        p.put_in(new, Some(folder))?;
+        Ok(name)
+    }
+
+    /// Puts a sound file on a track, or a file of notes; in a folder it has its own.
+    /// The clip's number.
     pub fn import(&mut self, path: &Path, track: &str, start: f64) -> Result<usize> {
+        let folder = self.project.track(track);
+        let folder = folder.filter(|t| self.project.tracks[*t].folder);
+        let own = folder.map(|f| self.track_in(f, path)).transpose()?;
+        let track = own.as_deref().unwrap_or(track);
         self.no_group(track)?;
         if is_midi(path) {
             return self.import_notes(path, track, start);
@@ -2536,6 +2706,66 @@ mod tests {
         assert_eq!(s.project.tracks[2].volume_db, -3.0);
         assert!(mid.is_file());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_folder_keeps_its_tracks_together() {
+        let mut p = Project::new();
+        for name in ["a", "b", "c"] {
+            p.add_track(name).unwrap();
+        }
+        let f = p.add_folder("f").unwrap();
+        let seen = |p: &Project| -> String {
+            let one = |t: &Track| match &*t.inside {
+                "" => t.name.clone(),
+                of => format!("{of}/{}", t.name),
+            };
+            p.tracks.iter().map(one).collect::<Vec<_>>().join(" ")
+        };
+        let at = |p: &Project, name: &str| p.track(name).unwrap();
+        p.put_in(0, Some(f)).unwrap();
+        assert_eq!(seen(&p), "b c f f/a");
+        // After what is in it.
+        let (b, f) = (at(&p, "b"), at(&p, "f"));
+        p.put_in(b, Some(f)).unwrap();
+        assert_eq!(seen(&p), "c f f/a f/b");
+        // Between two of them it is in it; after the last it is not.
+        p.move_track(0, 2).unwrap();
+        assert_eq!(seen(&p), "f f/a f/c f/b");
+        let c = at(&p, "c");
+        p.move_track(c, 0).unwrap();
+        assert_eq!(seen(&p), "c f f/a f/b");
+        assert_eq!(p.inside_there(0, 3), None);
+        // What is in it can be its last, and right under its name is its first.
+        let a = at(&p, "a");
+        p.move_track(a, 3).unwrap();
+        assert_eq!(seen(&p), "c f f/b f/a");
+        assert_eq!(p.inside_there(0, 1), Some(1));
+        // It goes with all that is in it.
+        p.move_track(1, 0).unwrap();
+        assert_eq!(seen(&p), "f f/b f/a c");
+        // One in the other, but not in itself.
+        let g = p.add_folder("g").unwrap();
+        p.put_in(at(&p, "f"), Some(g)).unwrap();
+        assert_eq!(seen(&p), "c g g/f f/b f/a");
+        assert!(p.put_in(at(&p, "g"), p.track("f")).is_err());
+        p.check().unwrap();
+        let g = at(&p, "g");
+        p.tracks[g].closed = true;
+        assert!(p.hidden(at(&p, "a")) && !p.hidden(g));
+        // Nothing sounds on it.
+        p.tracks[g].volume_db = -3.0;
+        assert!(p.check_groups().is_err());
+        p.tracks[g].volume_db = 0.0;
+        p.rename_track(at(&p, "f"), "h").unwrap();
+        assert_eq!(seen(&p), "c g g/h h/b h/a");
+        // Without it, they are where it was.
+        p.remove_track(at(&p, "h")).unwrap();
+        assert_eq!(seen(&p), "c g g/b g/a");
+        p.put_in(at(&p, "b"), None).unwrap();
+        assert_eq!(seen(&p), "c g g/a b");
+        let read = Project::parse(&toml::to_string(&p).unwrap()).unwrap();
+        assert_eq!(read, p);
     }
 
     #[test]

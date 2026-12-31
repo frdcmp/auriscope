@@ -306,7 +306,6 @@ pub const PROJECT_CHANGED: &str =
 pub const NO_CLIP: &str = "No clip is chosen";
 pub const PLACES_FROM_ONE: &str = "places are counted from 1";
 pub const NOT_MASTER: &str = "the master can't do this: name a track";
-pub const NOT_GROUP: &str = "a group records nothing: name a track";
 pub const NOT_NOW: &str = "Stop first";
 pub const ARM_FIRST: &str = "Arm a track first";
 pub const NO_UNDO: &str = "nothing to undo";
@@ -543,6 +542,7 @@ pub const ADD_SCRIPT: &str = "Lines from a script…";
 pub const SCRIPT: &str = "Script";
 pub const ADD_KIND: &str = "Add a track, or the lines of a script";
 pub const ADD_GROUP: &str = "Group track";
+pub const ADD_FOLDER: &str = "Folder";
 pub const ADD_TRACK: &str = "Add track";
 pub const RENAME: &str = "Rename";
 pub const MAKE_MONO: &str = "Make it mono";
@@ -600,6 +600,12 @@ pub fn no_such_input(track: &str, all: &[usize], has: usize) -> String {
     )
 }
 pub const NEW_GROUP: &str = "New group";
+pub const NEW_FOLDER: &str = "New folder";
+pub const NO_FOLDER: &str = "In no folder";
+pub const FOLDER_EMPTY: &str = "None yet. Drag tracks or sounds into it.";
+pub const OPEN_FOLDER: &str = "Show the tracks in it";
+pub const CLOSE_FOLDER: &str = "Hide the tracks in it";
+pub const REMOVE_FOLDER_IS: &str = "The tracks in it stay. Undo brings it back.";
 pub const NO_INPUT: &str = "Nothing yet. Choose this group as the output of a track.";
 pub const REMOVE_GROUP_IS: &str =
     "Its tracks stay, and go to the group's own output instead. Undo brings it back.";

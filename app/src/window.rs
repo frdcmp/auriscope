@@ -819,7 +819,7 @@ impl Shell {
         self.import(paths, Some(lane), t, cx);
     }
 
-    /// One after the other, on a track.
+    /// One after the other, on a track; in a folder each on its own, together.
     pub fn import(
         &mut self,
         paths: Vec<PathBuf>,
@@ -833,6 +833,13 @@ impl Shell {
             Some(project.tracks.get(lane.unwrap_or(s.track))?.name.clone())
         };
         let track = name(cx);
+        let folder = {
+            let s = self.studio.read(cx);
+            let of = s
+                .project()
+                .and_then(|p| p.tracks.get(lane.unwrap_or(s.track)));
+            of.is_some_and(|t| t.folder)
+        };
         for path in paths {
             let (track, from) = (track.clone(), Some(at));
             self.run(
@@ -844,7 +851,7 @@ impl Shell {
                 cx,
             );
             let end = self.studio.read(cx).clip().map(|c| c.end());
-            at = end.map_or(at, |e| e + GAP);
+            at = end.filter(|_| !folder).map_or(at, |e| e + GAP);
         }
     }
 

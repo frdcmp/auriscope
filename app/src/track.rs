@@ -2,7 +2,7 @@
 //! with their names and their sound, and what is being recorded.
 
 use auriscope::analysis::pyramid::Bin;
-use auriscope::project::{GAP, Loop, MASTER, Project, Rack};
+use auriscope::project::{GAP, Loop, MASTER, Project, Rack, Track};
 use auriscope::tempo::{Ruler, Tempo};
 use gpui_kit::{
     App, Bounds, ContentMask, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled,
@@ -184,6 +184,8 @@ pub struct Lanes {
 
 /// How tall a group is at first: there is nothing on it.
 pub const GROUP: f32 = 62.0;
+/// And a folder.
+pub const FOLDER: f32 = 36.0;
 
 impl Lanes {
     /// In this much room. Those nobody gave a height to share it, as if all of
@@ -200,18 +202,27 @@ impl Lanes {
         let (tracks, rows) = (&p.tracks, Rows::new(p, chosen));
         let further = |i: usize| rows.many[i].saturating_sub(1) as f32 * FLAGS;
         let room = room.max(1.0);
-        let groups = tracks.iter().filter(|t| t.group).count();
-        let own = (0..tracks.len()).filter(|i| tracks[*i].height.is_none());
+        // What is in a folder that is closed is not there.
+        let seen: Vec<_> = (0..tracks.len()).filter(|i| !p.hidden(*i)).collect();
+        let many = |is: fn(&Track) -> bool| seen.iter().filter(|i| is(&tracks[**i])).count();
+        let (groups, folders) = (many(|t| t.group), many(|t| t.folder));
+        let own = seen.iter().copied();
+        let own = own.filter(|i| tracks[*i].height.is_none());
         let master = p.master.height.unwrap_or(GROUP);
-        let left = room - master - groups as f32 * GROUP - own.map(further).sum::<f32>();
-        let audio = (tracks.len() - groups).max(1) as f32;
+        let low = groups as f32 * GROUP + folders as f32 * FOLDER;
+        let left = room - master - low - own.map(further).sum::<f32>();
+        let audio = (seen.len() - groups - folders).max(1) as f32;
         let usual = (left / audio).clamp(LANE.0, LANE.1);
         let tall = |i: usize| {
             let Some(t) = tracks.get(i) else {
                 return master;
             };
+            if !seen.contains(&i) {
+                return 0.0;
+            }
             let usual = match () {
                 () if t.group => GROUP,
+                () if t.folder => FOLDER,
                 () if more(i) => usual.max(REFERRED),
                 () => usual,
             };
@@ -341,7 +352,18 @@ pub fn lanes(s: &Studio, space: f32) -> Lanes {
 /// As they are in the project.
 pub fn resting(s: &Studio, space: f32) -> Lanes {
     match s.project() {
-        Some(p) => Lanes::new(p, s.mark, |i| refers(s, i), space - ruler(s)),
+        Some(p) => {
+            // A folder that is held has all of it with it.
+            let held = s.carrying.map(|c| c.lane);
+            let held = held.filter(|l| p.tracks.get(*l).is_some_and(|t| t.folder));
+            let closed = held.map(|l| {
+                let mut p = p.clone();
+                p.tracks[l].closed = true;
+                p
+            });
+            let p = closed.as_ref().unwrap_or(p);
+            Lanes::new(p, s.mark, |i| refers(s, i), space - ruler(s))
+        }
         None => Lanes {
             all: vec![(0.0, 0.0)],
             listed: vec![0],
@@ -580,6 +602,15 @@ struct Landed {
     colour: Hsla,
 }
 
+/// A folder: where there is something on the tracks in it, each in its own row.
+struct Kept {
+    lane: usize,
+    colour: Hsla,
+    rows: usize,
+    /// The row, from, to.
+    clips: Vec<(usize, f32, f32, Hsla)>,
+}
+
 /// A part of the song, as it is drawn.
 struct Part {
     from: f32,
@@ -605,6 +636,7 @@ struct Scene {
     /// And whether it is on.
     around: Option<(f32, f32, bool)>,
     sections: Vec<Part>,
+    folders: Vec<Kept>,
     head: f32,
 }
 
@@ -688,12 +720,12 @@ pub fn hold(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<(usize, 
 }
 
 /// As the project says it, or the program's own.
-pub fn colour(track: Option<&auriscope::project::Track>) -> Hsla {
+pub fn colour(track: Option<&Track>) -> Hsla {
     let own = track.and_then(|t| rgb(&t.colour));
     own.map_or(theme::accent(), theme::of)
 }
 
-pub fn rgb_of(track: &auriscope::project::Track) -> crate::control::Rgb {
+pub fn rgb_of(track: &Track) -> crate::control::Rgb {
     rgb(&track.colour).unwrap_or(crate::prefs::WAVE)
 }
 
@@ -915,6 +947,25 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
         .collect();
     // The chosen one is on top.
     flags.sort_by_key(|f| f.current);
+    let folders = (0..project.tracks.len())
+        .filter(|i| project.tracks[*i].folder && lanes.high(*i) > 0.0)
+        .map(|lane| {
+            let mut own = project.within(lane);
+            own.retain(|i| project.tracks[*i].holds());
+            let clips = s.clips.iter().filter_map(|c| {
+                let row = own.iter().position(|i| *i == c.lane)?;
+                let (from, to) = (place(c.start()), place(c.end()));
+                let ink = colour(project.tracks.get(c.lane));
+                seen(from, to).then_some((row, from, to, ink))
+            });
+            Kept {
+                lane,
+                colour: colour(project.tracks.get(lane)),
+                rows: own.len().max(1),
+                clips: clips.collect(),
+            }
+        })
+        .collect();
     Some(Scene {
         flags,
         view,
@@ -931,6 +982,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
         landing,
         selection: s.selection.map(|(a, b)| (place(a), place(b))),
         around: s.loop_now().map(|l| (place(l.from), place(l.to), l.on)),
+        folders,
         sections: (0..project.sections.len())
             .filter_map(|i| {
                 let (a, b) = project.section(i)?;
@@ -1020,7 +1072,7 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
                 let lifted = scene.lanes.lifted.map(|l| l.0);
                 // First those that lie, then the one that is over them.
                 let paint = |over: bool, window: &mut Window, cx: &mut App| {
-                    let on = |lane: usize| (Some(lane) == lifted) == over;
+                    let on = |l: usize| (Some(l) == lifted) == over && high(l) > 0.0;
                     let all = of(top(scene.track), high(scene.track));
                     if on(scene.track) {
                         window.paint_quad(fill(all, theme::ink().opacity(0.025)));
@@ -1036,6 +1088,9 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
                         let (from, tall) = parts.refers;
                         let all = of(top(lane) + from, tall);
                         window.paint_quad(fill(all, theme::card().opacity(0.6)));
+                    }
+                    for f in scene.folders.iter().filter(|f| on(f.lane)) {
+                        kept(f, (x, w), (top(f.lane), high(f.lane)), window);
                     }
                     for f in &scene.flags {
                         let Some(lane) = f.lane.filter(|l| on(*l)) else {
@@ -1123,6 +1178,18 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
         },
     )
     .size_full()
+}
+
+/// What is in a folder, small.
+fn kept(f: &Kept, lane: (f32, f32), (y, h): (f32, f32), window: &mut Window) {
+    let all = rect(lane.0, y, lane.1 + GUTTER, h - 1.0);
+    window.paint_quad(fill(all, f.colour.opacity(0.07)));
+    let row = (h - 10.0) / f.rows as f32;
+    for (i, from, to, ink) in &f.clips {
+        let at = y + 5.0 + *i as f32 * row;
+        let one = bar(from + 0.5, to - 0.5, lane, at, (row - 1.0).max(1.0));
+        window.paint_quad(fill(one, ink.opacity(0.7)).corner_radii(px(1.5)));
+    }
 }
 
 /// A part of the song: its name over everything, and a line where it starts.

@@ -398,6 +398,13 @@ to make one, its ends to change it, its middle to move it; a click on it turns i
 is there already. Played from before it, the playhead goes into it and stays there. It can be changed
 while it plays, is saved with the project, and is `ctl loop on|off` and `ctl loop FROM TO`.
 
+**Folders** keep tracks together. **+**, **Folder** makes one; drag tracks into it, or right-click a
+track, **Folder**. The arrow by its name hides what is in it, and its own row still shows where there is
+sound. **M** and **S** are for all of them, it moves with all of them, and it can be in another folder.
+Sounds that are dropped on a folder have a new track each, from the same time: a kick, a snare and a hat are
+three tracks. No sound goes through a folder: for one volume or one effect over many tracks, use a
+group. With `ctl`: `add_folder Drums`, `to_folder Drums Kick`, `fold on Drums`, `import kick.wav Drums`.
+
 **The parts of a song** are named over the times: right-click there, **Add a section here**, and type
 Verse, Chorus... Each goes on until the next one. A click goes to it, and the loop button then loops
 it; pull where it starts to move it, press it twice to change its name. With `ctl`: `add_section Verse 0`,

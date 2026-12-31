@@ -178,19 +178,27 @@ pub fn faders(volume_db: f32, pan: f32) -> (f32, f32) {
 
 /// The tracks that are heard when it plays, and the groups they go through:
 /// those that are not muted, or alone. A group that is alone is heard with all
-/// that goes to it. The master is the group of all of them.
+/// that goes to it. The master is the group of all of them. A folder is muted, or
+/// alone, for all that is in it.
 pub fn audible(project: &Project) -> Vec<usize> {
     let all = 0..project.tracks.len();
     let of = |i: usize| &project.tracks[i];
-    let on = |i: &usize| !of(*i).mute && project.above(*i).iter().all(|g| !of(*g).mute);
+    let own = |i: usize, is: fn(&Track) -> bool| {
+        is(of(i)) || project.folders(i).iter().any(|f| is(of(*f)))
+    };
+    let (muted, alone) = (|i| own(i, |t| t.mute), |i| own(i, |t| t.solo));
+    let all = all.filter(|i| !of(*i).folder);
+    let on = |i: &usize| !muted(*i) && project.above(*i).iter().all(|g| !muted(*g));
     let master = &project.master;
     if !master.solo && !project.tracks.iter().any(|t| t.solo) {
         return all.filter(|i| !master.mute && on(i)).collect();
     }
     let own = |i: &usize| {
         let mut above = project.above(*i).into_iter();
-        let group = !of(*i).mute && above.any(|g| of(g).solo);
-        of(*i).solo || group || master.solo && on(i)
+        let group = !muted(*i) && above.any(alone);
+        // One that is muted in a folder that is alone is still muted.
+        let own = of(*i).solo || alone(*i) && !muted(*i);
+        own || group || master.solo && on(i)
     };
     let own: Vec<usize> = all.clone().filter(own).collect();
     let through: Vec<usize> = own.iter().flat_map(|i| project.above(*i)).collect();
@@ -205,7 +213,9 @@ pub fn group_alone(project: &Project, group: usize) -> Vec<usize> {
     for (i, t) in p.tracks.iter_mut().enumerate() {
         t.solo &= below.contains(&i);
     }
-    p.tracks[group].mute = false;
+    for i in p.folders(group).into_iter().chain([group]) {
+        p.tracks[i].mute = false;
+    }
     p.tracks[group].output.clear();
     (p.master.mute, p.master.solo) = (false, false);
     let on = audible(&p).into_iter();
@@ -1059,6 +1069,36 @@ mod tests {
         let since = std::time::Instant::now();
         program.render(0.0, 10.0);
         println!("10 s of sound in {:?}", since.elapsed());
+    }
+
+    #[test]
+    fn a_folder_is_muted_and_alone_for_what_is_in_it() {
+        let mut p = Project::default();
+        for name in ["kick", "snare", "bass"] {
+            p.add_track(name).unwrap();
+        }
+        let f = p.add_folder("drums").unwrap();
+        p.put_in(0, Some(f)).unwrap();
+        p.put_in(p.track("snare").unwrap(), p.track("drums"))
+            .unwrap();
+        let named = |p: &Project| -> Vec<String> {
+            let all = audible(p).into_iter();
+            all.map(|i| p.tracks[i].name.clone()).collect()
+        };
+        assert_eq!(named(&p), ["bass", "kick", "snare"]);
+        let f = p.track("drums").unwrap();
+        p.tracks[f].mute = true;
+        assert_eq!(named(&p), ["bass"]);
+        (p.tracks[f].mute, p.tracks[f].solo) = (false, true);
+        assert_eq!(named(&p), ["kick", "snare"]);
+        let snare = p.track("snare").unwrap();
+        p.tracks[snare].mute = true;
+        assert_eq!(named(&p), ["kick"]);
+        // A group in it is heard with what goes to it from outside.
+        let g = p.add_group("bus").unwrap();
+        p.put_in(g, p.track("drums")).unwrap();
+        p.route(p.track("bass").unwrap(), "bus").unwrap();
+        assert_eq!(named(&p), ["bass", "kick", "bus"]);
     }
 
     #[test]

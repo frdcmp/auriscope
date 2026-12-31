@@ -183,6 +183,7 @@ pub const ALL: &[Shortcut] = {
         key(Edit, "snap", "Snap", &["j"]),
         key(Edit, "ripple", "Ripple", &[]),
         key(Tracks, "add_track", "Add a track", &["t"]),
+        key(Tracks, "add_folder", "Add a folder", &[]),
         key(Tracks, "mute_track", "Mute the track", &["m"]),
         key(Tracks, "solo_track", "Solo the track", &["s"]),
         key(Tracks, "track_effects", "The track's effects on, off", &[]),
@@ -333,6 +334,10 @@ pub fn does(id: &str, suite: &Suite, cx: &App) -> Does {
         "add_track" => Some(AddTrack {
             name: None,
             stereo: false,
+        }),
+        "add_folder" => Some(AddFolder {
+            name: None,
+            of: None,
         }),
         "mute_track" => channel.map(|t| MuteTrack {
             on: !t.mute,

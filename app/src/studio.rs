@@ -26,7 +26,7 @@ use auriscope::midi::{Score, is_midi};
 use auriscope::mix::{Desk, Heard, Program, Ready, Recipe, Voice, Way, Wire, audible};
 use auriscope::project::{
     self, Changed, Clip as Sheet, EXTENSION, GAP, HEIGHT, Incoming, Loop, MASTER, Marker, Project,
-    Rack, Session, Snapshot, Start, Track, VOLUME, nothing_on_group, pair,
+    Rack, Session, Snapshot, Start, Track, VOLUME, nothing_on, pair,
 };
 use auriscope::take::{Measure, voice_channel};
 use auriscope::tempo::{self, Tempo};
@@ -1245,6 +1245,7 @@ impl Studio {
             if let Some(i) = was.track(&t.name) {
                 t.height = was.tracks[i].height;
                 t.references_folded = was.tracks[i].references_folded;
+                t.closed = t.folder && was.tracks[i].closed;
             }
         }
         to.push(was);
@@ -1906,8 +1907,8 @@ impl Studio {
             self.open_mic();
             return Ok(());
         }
-        if t.group {
-            return Err(text::NOT_GROUP.into());
+        if !t.holds() {
+            return Err(nothing_on(&t));
         }
         // The old one lets go of the microphone first.
         self.monitor = None;
@@ -2058,7 +2059,7 @@ impl Studio {
     /// The tracks that are armed.
     pub fn armed(&self) -> Vec<usize> {
         let tracks = self.project().map_or(&[][..], |p| &p.tracks);
-        let armed = |(_, t): &(usize, &Track)| t.armed && !t.group;
+        let armed = |(_, t): &(usize, &Track)| t.armed && t.holds();
         let all = tracks.iter().enumerate().filter(armed);
         all.map(|(i, _)| i).collect()
     }
@@ -2073,8 +2074,9 @@ impl Studio {
 
     fn arm(&mut self, on: bool, track: Option<&str>) -> Result<(), String> {
         let lane = self.lane(track)?;
-        if self.project().is_some_and(|p| p.tracks[lane].group) {
-            return Err(text::NOT_GROUP.into());
+        let of = self.project().map(|p| &p.tracks[lane]);
+        if let Some(t) = of.filter(|t| !t.holds()) {
+            return Err(nothing_on(t));
         }
         self.on_track("arm", track, |t| t.armed = on)
     }
@@ -2098,8 +2100,8 @@ impl Studio {
             let all = s.project().map_or(&[][..], |p| &p.tracks);
             lanes.iter().filter_map(|l| all.get(*l).cloned()).collect()
         };
-        if let Some(t) = tracks(self).iter().find(|t| t.group) {
-            return Err(nothing_on_group(&t.name));
+        if let Some(t) = tracks(self).iter().find(|t| !t.holds()) {
+            return Err(nothing_on(t));
         }
         if self.mic.is_err() {
             self.open_mic();
@@ -2397,7 +2399,7 @@ impl Studio {
                     c.mute = i != alone;
                 }
                 for t in &mut project.tracks {
-                    let other = !t.group && Some(&t.name) != track.as_ref();
+                    let other = t.holds() && Some(&t.name) != track.as_ref();
                     (t.solo, t.mute) = (false, other);
                 }
                 let m = &mut project.master;
@@ -3078,7 +3080,9 @@ impl Studio {
         let Some(s) = &mut self.session else { return };
         let all = s.project.tracks.iter_mut().chain([&mut s.project.master]);
         for (i, t) in all.enumerate() {
-            if let Some(to) = how(i, was.high(i)) {
+            // One in a folder that is closed is not tall at all.
+            let seen = was.high(i) > 0.0;
+            if let Some(to) = how(i, was.high(i)).filter(|_| seen) {
                 t.height = to.map(|h| h.round().clamp(HEIGHT.0, HEIGHT.1));
             }
         }
@@ -3313,11 +3317,16 @@ impl Studio {
                 }
             },
             AddTrack { name, stereo } => {
+                let now = self.track;
                 self.track = self.change("", |s| {
                     let name = name.unwrap_or_else(|| s.project.free_track_name(text::TRACK));
                     let new = s.project.add_track(&name)?;
                     s.project.tracks[new].stereo = stereo;
-                    Ok(new)
+                    // Where the chosen one is.
+                    let p = &mut s.project;
+                    let folder = p.tracks.get(now).is_some_and(|t| t.folder);
+                    let folder = if folder { Some(now) } else { p.folder_of(now) };
+                    p.put_in(new, folder)
                 })?;
                 self.rack = self::Rack::Track;
             }
@@ -3341,6 +3350,49 @@ impl Studio {
                     self.choose_here();
                 }
             }
+            AddFolder { name, of } => {
+                let of = of.map(|t| self.lane(Some(&t))).transpose()?;
+                self.slide_on(None);
+                self.track = self.change("", |s| {
+                    let p = &mut s.project;
+                    let name = name.unwrap_or_else(|| p.free_track_name(text::FOLDER));
+                    let new = p.add_folder(&name)?;
+                    if let Some(of) = of {
+                        // Where that one was.
+                        let own = p.tracks[of].name.clone();
+                        let place = p.listed().iter().position(|i| *i == of);
+                        let around = p.folder_of(of).map(|f| p.tracks[f].name.clone());
+                        let new = p.move_track(new, place.unwrap_or(0))?;
+                        p.tracks[new].inside = around.unwrap_or_default();
+                        if let Some(of) = p.track(&own) {
+                            p.put_in(of, Some(new))?;
+                        }
+                    }
+                    p.track(&name).context(text::NOTHING_OPEN)
+                })?;
+                self.rack = self::Rack::Track;
+                self.arrange();
+            }
+            ToFolder { folder, track } => {
+                let of = self.lane(track.as_deref())?;
+                let to = folder.map(|f| self.lane(Some(&f))).transpose()?;
+                let own = self.track_now().map(|t| t.name.clone());
+                self.slide_on(None);
+                self.change("", |s| s.project.put_in(of, to))?;
+                let now = own.and_then(|name| self.project()?.track(&name));
+                self.track = now.unwrap_or(self.track);
+                self.arrange();
+            }
+            Fold { on, track } => {
+                let of = self.lane(track.as_deref())?;
+                self.slide_on(None);
+                // As with the height: Undo leaves it as it is.
+                if let Some(s) = &mut self.session {
+                    s.project.tracks[of].closed = on && s.project.tracks[of].folder;
+                }
+                self.dirty = Some(Instant::now());
+                self.scroll = self.scroll.clamp(0.0, lanes(self, self.space.get()).over());
+            }
             Output { to, track } => {
                 let of = self.lane(track.as_deref())?;
                 self.change("", |s| s.project.route(of, &to))?;
@@ -3361,8 +3413,8 @@ impl Studio {
                 self.voices.retain(|_, v| v.is_some());
                 self.change("", |s| {
                     let p = &mut s.project;
-                    if p.tracks[of].group {
-                        bail!("{}", nothing_on_group(&p.tracks[of].name));
+                    if !p.tracks[of].holds() {
+                        bail!("{}", nothing_on(&p.tracks[of]));
                     }
                     let own = |c: &Sheet| c.track == p.tracks[of].name && !c.is_midi();
                     // Instruments have two channels, unless there are recordings here.
@@ -3443,8 +3495,8 @@ impl Studio {
                 self.not_master(track.as_deref())?;
                 let t = &self.project().ok_or(text::NOTHING_OPEN)?.tracks;
                 let t = &t[self.lane(track.as_deref())?];
-                if t.group {
-                    return Err(nothing_on_group(&t.name));
+                if !t.holds() {
+                    return Err(nothing_on(t));
                 }
                 if number == Some(0) {
                     return Err(text::INPUTS_FROM_ONE.into());
@@ -4310,7 +4362,8 @@ mod tests {
         s.change("", |s| s.project.add_group("Both")).unwrap();
         // The one a project begins with is armed; a group never is.
         assert_eq!(s.armed(), [0]);
-        assert_eq!(s.arm(true, Some("Both")).unwrap_err(), text::NOT_GROUP);
+        let e = s.arm(true, Some("Both")).unwrap_err();
+        assert!(e.contains("is a group"), "{e}");
         s.arm(false, None).unwrap();
         assert!(s.room_for(false).is_none(), "none is armed: nowhere");
         assert_eq!(s.record(false).unwrap_err(), text::ARM_FIRST);

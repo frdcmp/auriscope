@@ -84,9 +84,10 @@ fn remove_track(
     cx: &Context<Shell>,
 ) -> impl IntoElement + use<> {
     let (suite, name) = (suite.clone(), t.name.clone());
-    let says = match t.group {
-        true => text::REMOVE_GROUP_IS.to_owned(),
-        false => text::goes_with_it(inside),
+    let says = match (t.group, t.folder) {
+        (true, _) => text::REMOVE_GROUP_IS.to_owned(),
+        (_, true) => text::REMOVE_FOLDER_IS.to_owned(),
+        _ => text::goes_with_it(inside),
     };
     // Of this track: of another it is not open any more.
     let (shell, asked) = (cx.entity().downgrade(), Some(t.name.clone()));
@@ -170,6 +171,15 @@ fn route(
     let Some(t) = p.tracks.get(track) else {
         return v_flex();
     };
+    if t.folder {
+        let own = p.within(track).into_iter().filter(|i| !p.tracks[*i].folder);
+        let own: Vec<_> = own.map(|i| p.tracks[i].name.clone()).collect();
+        let says = match own.is_empty() {
+            true => div().text_color(theme::dim()).child(text::FOLDER_EMPTY),
+            false => div().child(own.join(", ")),
+        };
+        return v_flex().text_size(px(12.5)).child(says);
+    }
     let now = p.output(track);
     let now = now.map_or(MASTER, |g| &p.tracks[g].name).to_owned();
     let (outputs, to) = (menus::Outputs::of(p, track), suite.clone());
@@ -307,7 +317,7 @@ fn bar(lanes: &track::Lanes, high: f32) -> (f32, f32) {
 fn audio_at(s: &Studio, b: gpui_kit::Bounds<Pixels>, y: Pixels) -> Option<usize> {
     let lane = lane_at(s, b, y)?;
     s.project()
-        .is_some_and(|p| !p.tracks[lane].group)
+        .is_some_and(|p| p.tracks[lane].holds())
         .then_some(lane)
 }
 
@@ -316,6 +326,8 @@ const PULL: f32 = 8.0;
 /// The column of the effects, and that of the tracks' names.
 const RACK: f32 = 244.0;
 const NAMES: f32 = 168.0;
+/// How far to the right what is in a folder is.
+const DEEP: f32 = 8.0;
 
 /// What is being pulled about on the timeline.
 pub enum Pull {
@@ -1548,7 +1560,8 @@ impl Shell {
             None => (true, Vec::new()),
         };
         let project = s.project();
-        let there = s.racked().is_some();
+        let folder = rack == Rack::Track && s.track_now().is_some_and(|t| t.folder);
+        let there = s.racked().is_some() && !folder;
         let open: Vec<_> = (1..=effects.len()).map(|n| s.floats(n)).collect();
         let channel: Option<Track> = match rack {
             Rack::Track => s.track_now().cloned(),
@@ -1593,7 +1606,9 @@ impl Shell {
         let free = (effects.len() + 1..=SLOTS.max(effects.len() + 1))
             .map(|n| slot(n, n == effects.len() + 1, flows, cx));
         let free: Vec<_> = free.collect();
-        let strip = channel.map(|t| self.channel(&t, colour, cx));
+        let strip = channel
+            .filter(|_| !folder)
+            .map(|t| self.channel(&t, colour, cx));
         let chains = chain_menu(suite, "rack-chains", any, flows, cx);
         let part = || {
             v_flex()
@@ -1843,6 +1858,7 @@ impl Shell {
         order.sort_by_key(|i| Some(*i) == lifted);
         let each: Vec<_> = order
             .into_iter()
+            .filter(|i| lanes.high(*i) > 0.0)
             .filter_map(|i| {
                 let high = lanes.high(i);
                 let name = match tracks.get(i) {
@@ -2067,6 +2083,22 @@ impl Shell {
         };
         let s = self.studio.read(cx);
         let only = s.project().is_none_or(|p| p.only_track(i));
+        // The folders it is in, or would be where it is held, the outermost first.
+        let around = s.project().map_or(Vec::new(), |p| {
+            let held = s.carrying.filter(|c| c.lane == i);
+            let mut all = match held {
+                Some(c) => {
+                    let into = p.inside_there(i, c.to);
+                    into.map_or(Vec::new(), |f| [vec![f], p.folders(f)].concat())
+                }
+                None => p.folders(i),
+            };
+            all.reverse();
+            all.iter()
+                .map(|f| track::colour(p.tracks.get(*f)))
+                .collect()
+        });
+        let deep = around.len() as f32 * DEEP;
         let into = s.project().and_then(|p| p.tracks.get(p.output(i)?));
         let into = into.map(|g| (g.name.clone(), track::colour(Some(g))));
         let outputs = s.project().and_then(|p| menus::Outputs::of(p, i));
@@ -2086,18 +2118,19 @@ impl Shell {
             .border_color(theme::line())
             .relative()
             .when(now, |d| d.bg(theme::raised()))
-            .pl_3()
+            .pl(px(12. + deep))
             .pr_2()
             .py_1p5()
             .gap_1p5()
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(px(3.))
-                    .bg(track::colour(Some(t))),
+            .children(
+                around
+                    .into_iter()
+                    .chain([track::colour(Some(t))])
+                    .enumerate()
+                    .map(|(n, colour)| {
+                        let line = div().absolute().top_0().bottom_0();
+                        line.left(px(n as f32 * DEEP)).w(px(3.)).bg(colour)
+                    }),
             )
             .child(
                 h_flex()
@@ -2105,6 +2138,26 @@ impl Shell {
                     .gap_1()
                     .text_size(px(13.5))
                     .font_weight(FontWeight::MEDIUM)
+                    .when(t.folder, |h| {
+                        let (on, tip, icon) = match t.closed {
+                            true => (false, text::OPEN_FOLDER, IconName::ChevronRight),
+                            false => (true, text::CLOSE_FOLDER, IconName::ChevronDown),
+                        };
+                        let (suite, track) = (self.suite.clone(), track.clone());
+                        h.child(
+                            press::button(("fold", i))
+                                .ghost()
+                                .xsmall()
+                                .ml(px(-6.))
+                                .icon(icon)
+                                .tooltip(tip)
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    let track = track.clone();
+                                    suite.press(Command::Fold { on, track }, cx);
+                                }),
+                        )
+                    })
                     .child(name)
                     .when(t.group, |h| {
                         h.child(
@@ -2124,11 +2177,15 @@ impl Shell {
                             cx,
                         ))
                     })
-                    .child(channels(&self.suite, i, t)),
+                    .when(!t.folder, |h| h.child(channels(&self.suite, i, t)))
+                    .when(t.folder, |h| {
+                        let [mute, solo, _] = self.switches(i, t);
+                        h.child(mute).child(solo)
+                    }),
             )
             // A low one has only its name. Then what it records and what is heard
             // of it; with more room, its effects and where it goes.
-            .when(high >= LOW, |v| {
+            .when(high >= LOW && !t.folder, |v| {
                 let [mute, solo, effects] = self.switches(i, t);
                 // A group records nothing: its three are in one row, as the master's.
                 let (beside, under) = match t.group {

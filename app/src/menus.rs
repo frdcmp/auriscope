@@ -103,8 +103,13 @@ impl Rows {
             name: None,
             of: None,
         };
+        let folder = Command::AddFolder {
+            name: None,
+            of: None,
+        };
         menu.item(self.run(text::ADD_AUDIO, "add_track", true, track))
             .item(self.run(text::ADD_GROUP, "", true, group))
+            .item(self.run(text::ADD_FOLDER, "add_folder", true, folder))
             .separator()
             .item(self.ask(text::ADD_SCRIPT, true, |this, _, cx| {
                 this.ask_sounds(None, cx)
@@ -156,6 +161,42 @@ impl Outputs {
         };
         menu.separator()
             .item(press(press::item(text::NEW_GROUP, true), new))
+    }
+}
+
+/// The folders a track can be in, the one it is in ticked, and a new one.
+struct Folders {
+    track: String,
+    to: Vec<(Option<String>, bool)>,
+}
+
+impl Folders {
+    fn of(p: &Project, track: usize) -> Self {
+        let (now, within) = (p.folder_of(track), p.within(track));
+        let mut to = vec![(None, now.is_none())];
+        for (i, f) in p.tracks.iter().enumerate() {
+            if f.folder && i != track && !within.contains(&i) {
+                to.push((Some(f.name.clone()), Some(i) == now));
+            }
+        }
+        let track = p.tracks[track].name.clone();
+        Self { track, to }
+    }
+
+    fn menu(&self, rows: &Rows, menu: PopupMenu) -> PopupMenu {
+        let track = Some(self.track.clone());
+        let menu = self.to.iter().fold(menu, |menu, (folder, is)| {
+            let label = folder.clone().unwrap_or_else(|| text::NO_FOLDER.into());
+            let (folder, track) = (folder.clone(), track.clone());
+            let item = rows.run(label, "", true, Command::ToFolder { folder, track });
+            menu.item(item.checked(*is))
+        });
+        let new = Command::AddFolder {
+            name: None,
+            of: track,
+        };
+        menu.separator()
+            .item(rows.run(text::NEW_FOLDER, "", true, new))
     }
 }
 
@@ -239,6 +280,7 @@ impl Shell {
         let only = p.only_track(i);
         let (at, many) = places(p, i);
         let outputs = Outputs::of(p, i);
+        let folders = Folders::of(p, i);
         let rows = self.rows(cx);
         self.open_menu(e.position, window, cx, move |menu, window, cx| {
             let name = t.name.clone();
@@ -247,11 +289,20 @@ impl Shell {
             }));
             let hand = || Some(press::over(true));
             let suite = rows.suite.clone();
-            let menu = menu.submenu_with_icon(hand(), text::OUTPUT, window, cx, move |m, _, _| {
-                match &outputs {
-                    Some(o) => o.menu(&suite, m),
-                    None => m,
+            let menu = match t.folder {
+                true => menu,
+                false => {
+                    menu.submenu_with_icon(hand(), text::OUTPUT, window, cx, move |m, _, _| {
+                        match &outputs {
+                            Some(o) => o.menu(&suite, m),
+                            None => m,
+                        }
+                    })
                 }
+            };
+            let own = rows.clone();
+            let menu = menu.submenu_with_icon(hand(), text::FOLDER, window, cx, move |m, _, _| {
+                folders.menu(&own, m)
             });
             let channels = match t.stereo {
                 true => text::MAKE_MONO,
@@ -267,22 +318,25 @@ impl Shell {
             };
             let adds = rows.clone();
             let place = |to| Command::MoveTrack { to };
-            menu.item(rows.run(channels, "", true, stereo))
-                .when(has, |m| {
-                    let item = rows.run(text::REFERENCES, "", true, shown);
-                    m.item(item.checked(!t.references_folded))
-                })
-                .separator()
-                .submenu_with_icon(hand(), text::ADD_TRACK, window, cx, move |m, _, _| {
-                    adds.add(m)
-                })
-                .item(rows.run(text::MOVE_UP, "", at > 1, place(at - 1)))
-                .item(rows.run(text::MOVE_DOWN, "", at < many, place(at + 1)))
-                .separator()
-                .item(rows.ask(text::REMOVE_ASKS, !only, move |this, _, cx| {
-                    this.removing = Some(t.name.clone());
-                    cx.notify();
-                }))
+            let menu = match t.folder {
+                true => menu,
+                false => menu.item(rows.run(channels, "", true, stereo)),
+            };
+            menu.when(has, |m| {
+                let item = rows.run(text::REFERENCES, "", true, shown);
+                m.item(item.checked(!t.references_folded))
+            })
+            .separator()
+            .submenu_with_icon(hand(), text::ADD_TRACK, window, cx, move |m, _, _| {
+                adds.add(m)
+            })
+            .item(rows.run(text::MOVE_UP, "", at > 1, place(at - 1)))
+            .item(rows.run(text::MOVE_DOWN, "", at < many, place(at + 1)))
+            .separator()
+            .item(rows.ask(text::REMOVE_ASKS, !only, move |this, _, cx| {
+                this.removing = Some(t.name.clone());
+                cx.notify();
+            }))
         });
     }
 
@@ -376,7 +430,7 @@ impl Shell {
         let Some(lane) = lane_at(s, b, e.position.y) else {
             return self.add_menu(e, window, cx);
         };
-        if s.project().is_some_and(|p| p.tracks[lane].group) {
+        if s.project().is_some_and(|p| !p.tracks[lane].holds()) {
             return self.track_menu(lane, e, window, cx);
         }
         let marker = flag_at(s, b, e.position, false).map(|m| m.0);
@@ -513,7 +567,7 @@ impl Shell {
         let has = p.clip_of(of).is_some();
         let reference = p.reference(of);
         let own = p.track(&m.track);
-        let tracks = p.tracks.iter().enumerate().filter(|(_, t)| !t.group);
+        let tracks = p.tracks.iter().enumerate().filter(|(_, t)| t.holds());
         let tracks: Vec<_> = tracks
             .map(|(i, t)| (t.name.clone(), Some(i) == own))
             .collect();

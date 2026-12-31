@@ -151,8 +151,13 @@ impl Export {
             };
             match key {
                 "tracks" if value == "all" => {
-                    let on = project.tracks.iter().filter(|t| !t.mute && !t.group);
-                    self.tracks = on.map(|t| t.name.clone()).collect();
+                    let all = project.tracks.iter().enumerate();
+                    let muted = |i: usize| {
+                        let mut around = project.folders(i).into_iter().chain([i]);
+                        around.any(|i| project.tracks[i].mute)
+                    };
+                    let on = all.filter(|(i, t)| t.holds() && !muted(*i));
+                    self.tracks = on.map(|(_, t)| t.name.clone()).collect();
                 }
                 "tracks" => {
                     self.tracks = names(value);
@@ -244,7 +249,8 @@ impl Export {
             });
         }
         let each = project.tracks.iter().enumerate();
-        let chosen: Vec<_> = each.filter(|(_, t)| self.has(&t.name)).collect();
+        let chosen = each.filter(|(_, t)| !t.folder && self.has(&t.name));
+        let chosen: Vec<_> = chosen.collect();
         if self.together && chosen.len() > 1 {
             // As they are heard: with their groups, and what goes to those chosen.
             let of = |i: usize| match project.tracks[i].group {

@@ -280,6 +280,21 @@ pub enum Command {
         name: Option<String>,
         of: Option<String>,
     },
+    /// To keep tracks together. `of`: with this one in it.
+    AddFolder {
+        name: Option<String>,
+        of: Option<String>,
+    },
+    /// Into a folder; none: out of it.
+    ToFolder {
+        folder: Option<String>,
+        track: Option<String>,
+    },
+    /// Whether what is in a folder is seen.
+    Fold {
+        on: bool,
+        track: Option<String>,
+    },
     /// Where a track goes: a group, or the master.
     Output {
         to: String,
@@ -894,6 +909,8 @@ Tracks    track NAME|N         add_track [NAME] [mono|stereo]
           (track_channels mono master: what comes out is one channel;
           the master is muted, alone and moved as a group is)
           add_group [NAME]     output GROUP|master [TRACK]
+          add_folder [NAME]    to_folder NAME|none [TRACK]   fold on|off [FOLDER]
+                    (what is imported to a folder has a new track in it)
           track_effects on|off [TRACK]               track_colour RRGGBB [TRACK]
           arm on|off [TRACK]          (what is recorded goes on the armed tracks)
           monitor on|off [TRACK]      (what it records from, heard through its effects)
@@ -1201,6 +1218,18 @@ pub fn parse(words: &[String]) -> Result<Command> {
         "add_group" => Command::AddGroup {
             name: more(1),
             of: None,
+        },
+        "add_folder" => Command::AddFolder {
+            name: more(1),
+            of: None,
+        },
+        "to_folder" => Command::ToFolder {
+            folder: Some(word(1)?.to_owned()).filter(|f| f != "none"),
+            track: more(2),
+        },
+        "fold" => Command::Fold {
+            on: on(1)?,
+            track: more(2),
         },
         "output" => Command::Output {
             to: word(1)?.into(),
@@ -1698,6 +1727,11 @@ mod tests {
         assert_eq!(cmd("loop on").unwrap(), Command::Loop { on: true });
         let range = Command::LoopRange { from: 0.0, to: 2.4 };
         assert_eq!(cmd("loop 0 2.4").unwrap(), range);
+        let into = Command::ToFolder {
+            folder: Some("Drums".into()),
+            track: Some("Kick".into()),
+        };
+        assert_eq!(cmd("to_folder Drums Kick").unwrap(), into);
         let verse = Command::AddSection {
             name: Some("Verse".into()),
             at: Some(15.0),
