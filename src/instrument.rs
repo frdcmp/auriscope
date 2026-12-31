@@ -5,6 +5,7 @@
 //! what it played is read from a file. One that breaks takes nothing with it.
 
 use std::fmt;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,6 +25,11 @@ use crate::midi::Score;
 pub use vst3_host;
 
 const ASKED: &str = "--play-instrument";
+/// How long one may read its sounds before it is taken as it is, and between two looks.
+const READING: Duration = Duration::from_secs(10);
+const REST: Duration = Duration::from_millis(700);
+/// Nobody hears less: -80 dB.
+const SILENT: f32 = 1e-4;
 /// What stands before the reason, when one of these fails.
 pub(crate) const WHY: &str = "auriscope says:";
 const BLOCK: usize = 512;
@@ -336,9 +342,67 @@ fn perform(r: &Request) -> Result<()> {
         events.push((off, 0, end));
     }
     events.sort_by_key(|e| (e.0, e.1));
+    let long = (score.long * beat).ceil() as usize + 1;
+    let at = |beats: f64| (beats * beat).round() as usize;
+    let spans = score.notes.iter();
+    let spans = spans.map(|n| at(n.at).min(long)..at(n.at + n.long).min(long));
+    let spans: Vec<_> = spans.collect();
+    let since = Instant::now();
+    let mut heard = None;
+    let out = loop {
+        let out = take(&mut plugin, &events, (long, beat, rate, r.bpm))?;
+        let now = sounding(&out, &spans);
+        // Many read their sounds after they are open, and are silent until then. No one
+        // says when it is done. A note may also have no sound at all.
+        let same = heard.replace(now) == Some(now) && now > 0;
+        if now == spans.len() || same || since.elapsed() > READING {
+            break out;
+        }
+        rest(&mut plugin, rate)?;
+    };
+    let fade = (FADE * rate) as usize;
+    let mut bytes = Vec::with_capacity(long * 8);
+    for ch in &out {
+        for (i, s) in ch.iter().enumerate() {
+            let s = s * ((long - i) as f32 / fade as f32).min(1.0);
+            bytes.extend_from_slice(&if s.is_finite() { s } else { 0.0 }.to_le_bytes());
+        }
+    }
+    std::fs::write(&r.to, bytes)?;
+    Ok(())
+}
+
+/// How many of the notes are heard, by where each is.
+fn sounding(out: &[Vec<f32>; 2], spans: &[Range<usize>]) -> usize {
+    let heard = |ch: &Vec<f32>, span: &Range<usize>| {
+        let part = ch.get(span.clone()).unwrap_or_default();
+        part.iter().any(|s| s.abs() > SILENT)
+    };
+    let one = |span: &&Range<usize>| out.iter().any(|ch| heard(ch, span));
+    spans.iter().filter(one).count()
+}
+
+/// Nothing is played for a while, as long as it takes.
+fn rest(plugin: &mut Plugin, rate: f64) -> Result<()> {
+    let since = Instant::now();
+    let mut buffers = AudioBuffers::new(0, 2, BLOCK, rate);
+    while since.elapsed() < REST {
+        buffers.clear();
+        plugin.process_audio(&mut buffers)?;
+        std::thread::sleep(Duration::from_secs_f64(BLOCK as f64 / rate));
+    }
+    // Nothing of the last time is heard in the next.
+    Ok(plugin.reset_processing()?)
+}
+
+/// All of the notes, played once from the start.
+fn take(
+    plugin: &mut Plugin,
+    events: &[(usize, u8, MidiEvent)],
+    (long, beat, rate, bpm): (usize, f64, f64, f64),
+) -> Result<[Vec<f32>; 2]> {
     // Some answer later than they are asked: that much is left out at the start.
     let late = plugin.latency_samples() as usize;
-    let long = (score.long * beat).ceil() as usize + 1;
     let mut out = [(); 2].map(|()| Vec::with_capacity(long + late + BLOCK));
     let mut buffers = AudioBuffers::new(0, 2, BLOCK, rate);
     let mut next = 0;
@@ -348,7 +412,7 @@ fn perform(r: &Request) -> Result<()> {
                 .with_playing(true)
                 .with_project_time_samples(at as i64)
                 .with_project_time_music(Some(at as f64 / beat))
-                .with_tempo(Some(r.bpm)),
+                .with_tempo(Some(bpm)),
         )?;
         while let Some((when, _, event)) = events.get(next).filter(|e| e.0 < at + BLOCK) {
             plugin.send_midi_event_at(*event, (when - at) as i32)?;
@@ -360,16 +424,11 @@ fn perform(r: &Request) -> Result<()> {
             o.extend_from_slice(b);
         }
     }
-    let fade = (FADE * rate) as usize;
-    let mut bytes = Vec::with_capacity(long * 8);
-    for ch in &out {
-        for (i, s) in ch.iter().skip(late).take(long).enumerate() {
-            let s = s * ((long - i) as f32 / fade as f32).min(1.0);
-            bytes.extend_from_slice(&if s.is_finite() { s } else { 0.0 }.to_le_bytes());
-        }
+    for o in &mut out {
+        o.drain(..late);
+        o.truncate(long);
     }
-    std::fs::write(&r.to, bytes)?;
-    Ok(())
+    Ok(out)
 }
 
 /// A plugin that is heard as it is played, for its window.
@@ -410,6 +469,17 @@ impl Source for Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_that_are_silent_are_noticed() {
+        let mut out = [vec![0.0; 100], vec![0.0; 100]];
+        let spans = [0..40, 40..80, 80..200];
+        assert_eq!(sounding(&out, &spans), 0);
+        out[1][50] = -0.2;
+        out[0][10] = 0.00001;
+        assert_eq!(sounding(&out, &spans), 1);
+        assert_eq!(sounding(&out, &[0..100, 50..51]), 2);
+    }
 
     #[test]
     fn a_folder_has_plugins_and_their_presets() {
