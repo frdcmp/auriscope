@@ -89,6 +89,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.7.1" date="2027-01-01">
+      <description>
+        <p>A Performance panel shows the load of each track, dropouts and how late a live input is heard. A setting solos the selected track. Markers and the clips under them are selected and deleted each by itself. The Script Recorder can start with no script. Auriscope has a new logo, a rabbit with headphones.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-31">
       <description>
         <p>Music: clips of notes, from .mid files, played by VST3 instruments. Each plugin has its window, with its presets, and runs in a process of its own: one that breaks doesn't close Auriscope.</p>

@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "auriscope"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "calamine",
@@ -742,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "auriscope-app"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "async-channel",
