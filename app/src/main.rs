@@ -13,6 +13,7 @@ mod keys;
 mod menus;
 mod mixdown;
 mod model;
+mod performance;
 mod plugin;
 mod prefs;
 mod press;

@@ -398,6 +398,13 @@ to make one, its ends to change it, its middle to move it; a click on it turns i
 is there already. Played from before it, the playhead goes into it and stays there. It can be changed
 while it plays, is saved with the project, and is `ctl loop on|off` and `ctl loop FROM TO`.
 
+**Performance**, the dial in the bottom bar, says how much of its time the sound takes: of the mix, of the
+input that is heard at once, and of each track, the heaviest first. At 100% the sound breaks; each time it does
+is under **Dropouts**, with the track that took the most: press one to go there. A muted track takes nothing.
+While the loudspeaker of a track is on, its name has the **live latency**: how long after it is played a guitar
+is heard. The panel has its parts: the input, Auriscope and the output. They are what the system says; the
+input's and the output's depend on the sound card. With `ctl`: `load_panel on`, and `load` in the state.
+
 **Folders** keep tracks together. **+**, **Folder** makes one; drag tracks into it, or right-click a
 track, **Folder**. The arrow by its name hides what is in it, and its own row still shows where there is
 sound. **M** and **S** are for all of them, it moves with all of them, and it can be in another folder.

@@ -7,6 +7,7 @@ pub mod decoder;
 pub mod encode;
 pub mod engine;
 pub mod input;
+pub mod load;
 pub mod monitor;
 pub mod riff;
 

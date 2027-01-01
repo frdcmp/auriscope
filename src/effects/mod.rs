@@ -832,6 +832,24 @@ mod tests {
         (std::f64::consts::TAU * hz * i as f64 / rate).sin() as f32
     }
 
+    /// A track with effects is in time with the others, and who plays through them
+    /// waits for nothing.
+    #[test]
+    fn what_goes_in_comes_out_at_once() {
+        for kind in TABLE {
+            let Some(mut live) = Live::new(&Effect::new(kind), f64::from(RATE), 2) else {
+                continue;
+            };
+            // Loud enough for a gate, and for what fades in.
+            let mut x = vec![vec![0.9f32; 256]; 2];
+            live.run(&mut x, 256);
+            let first = x[0].iter().position(|s| s.abs() > 1e-4);
+            // A vibrato is a delay that moves: 2 ms.
+            let most = if kind.key == "vibrato" { 128 } else { 16 };
+            assert!(first.is_some_and(|i| i < most), "{}: {first:?}", kind.key);
+        }
+    }
+
     /// Whatever the size of the blocks, and with the knobs touched but not
     /// moved, it is the same sound.
     #[test]

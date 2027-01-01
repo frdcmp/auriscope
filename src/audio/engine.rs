@@ -105,7 +105,11 @@ pub struct Shared {
     pub loop_end: AtomicU64,
     /// Feeder reached end of file; callback stops when the ring drains.
     pub ended: AtomicBool,
+    /// How many times there was no sound ready in the middle of it.
     pub underruns: AtomicU32,
+    /// The generation that was heard last: one that is not heard yet, after a
+    /// jump, only begins.
+    heard: AtomicU32,
     /// Peak of what actually went to the device since the UI last read it,
     /// left and right, as f32 bits. Written by the callback, cleared by the
     /// reader; a read that lands between the callback's load and store loses
@@ -132,6 +136,7 @@ impl Shared {
             loop_end: AtomicU64::new(0),
             ended: AtomicBool::new(false),
             underruns: AtomicU32::new(0),
+            heard: AtomicU32::new(0),
             out_peak: [AtomicU32::new(0), AtomicU32::new(0)],
             quit: AtomicBool::new(false),
             total_frames: AtomicU64::new(total_frames),
@@ -622,9 +627,12 @@ impl Renderer {
             if shared.ended.load(Ordering::Acquire) {
                 shared.playing.store(false, Ordering::Release);
                 shared.playhead.store(shared.total(), Ordering::Release);
-            } else {
+            } else if shared.heard.swap(0, Ordering::Relaxed) == generation {
+                // Once, however long it lasts.
                 shared.underruns.fetch_add(1, Ordering::Relaxed);
             }
+        } else {
+            shared.heard.store(generation, Ordering::Relaxed);
         }
 
         // Output meter: the peak of each device channel over this block,
@@ -992,6 +1000,38 @@ mod tests {
                 *s = if at + i as u64 == 4410 { 1.0 } else { 0.0 };
             }
         }
+    }
+
+    #[test]
+    fn a_dropout_is_a_sound_that_stopped_in_the_middle() {
+        let shared = Shared::new(48_000);
+        shared.playing.store(true, Ordering::Relaxed);
+        let (mut prod, mut cons) = RingBuffer::<Chunk>::new(4);
+        let (mut tap, _) = RingBuffer::<f32>::new(4096);
+        let (mut pending, mut offset) = (None, 0);
+        let mut play = |shared: &Shared, cons: &mut Consumer<Chunk>| {
+            let mut out = vec![0.0; CHUNK_FRAMES * 2];
+            let (p, o) = (&mut pending, &mut offset);
+            Renderer::render(cons, p, o, shared, 2, 48_000, 48_000, &mut tap, &mut out);
+            shared.underruns.load(Ordering::Relaxed)
+        };
+        let chunk = |generation| Chunk {
+            generation,
+            src_pos: 0,
+            frames: CHUNK_FRAMES as u16,
+            data: [0.1; CHUNK_FRAMES * MAX_OUT_CHANNELS],
+        };
+        // It only begins; then it goes on, and breaks once.
+        assert_eq!(play(&shared, &mut cons), 0);
+        prod.push(chunk(1)).ok();
+        assert_eq!(play(&shared, &mut cons), 0);
+        assert_eq!(play(&shared, &mut cons), 1);
+        assert_eq!(play(&shared, &mut cons), 1);
+        // A jump is none.
+        prod.push(chunk(1)).ok();
+        play(&shared, &mut cons);
+        shared.generation.store(2, Ordering::Relaxed);
+        assert_eq!(play(&shared, &mut cons), 1);
     }
 
     #[test]

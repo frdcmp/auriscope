@@ -9,10 +9,12 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use anyhow::Result;
 
 use crate::analysis::db_to_amp;
+use crate::audio::load::Load;
 use crate::audio::{Source, at_rate};
 use crate::edit::Edit;
 use crate::effects::{self, Effect, Live};
@@ -388,6 +390,8 @@ impl Program {
 pub struct Desk {
     program: Arc<Mutex<Arc<Program>>>,
     loud: Arc<Mutex<VecDeque<Loud>>>,
+    /// How long the mix takes: each track with its effects, and the master, the last.
+    pub load: Load,
 }
 
 /// The highest of a block, left and right: of each track after its volume, and of
@@ -411,6 +415,7 @@ impl Desk {
         Self {
             program: Arc::new(Mutex::new(Arc::new(program))),
             loud: Arc::default(),
+            load: Load::default(),
         }
     }
 
@@ -496,6 +501,13 @@ impl Strip {
     fn clear(&mut self) {
         self.live.iter_mut().for_each(Live::clear);
         self.silent = usize::MAX;
+    }
+
+    /// The same, once, for as long as it is not heard.
+    fn rest(&mut self) {
+        if self.silent != usize::MAX {
+            self.clear();
+        }
     }
 
     /// The same effects with other values go on; others begin again.
@@ -711,7 +723,9 @@ impl Source for Mixer {
     }
 
     fn read(&mut self, at: u64, out: &mut [Vec<f32>], n: usize) {
+        let start = Instant::now();
         self.follow();
+        let mut took = vec![0.0; self.lanes.len() + 1];
         if self.at != Some(at) {
             let all = self.lanes.iter_mut().chain([&mut self.master]);
             all.for_each(Strip::clear);
@@ -732,6 +746,7 @@ impl Source for Mixer {
         }
         for &i in &self.program.order {
             let lane = &self.program.lanes[i];
+            let own = Instant::now();
             // With what the lanes that go to it have put there.
             let mut buf = std::mem::take(&mut self.bufs[i]);
             for clip in &lane.clips {
@@ -747,7 +762,15 @@ impl Source for Mixer {
                     dst.iter_mut().zip(src).for_each(|(d, s)| *d += s);
                 }
             }
-            self.lanes[i].run(&mut buf, n, lane.gain, lane.mono);
+            let strip = &mut self.lanes[i];
+            match lane.gain == (0.0, 0.0) && strip.gain == (0.0, 0.0) {
+                // Nobody hears it: its effects rest.
+                true => {
+                    strip.rest();
+                    buf.iter_mut().for_each(|b| b.fill(0.0));
+                }
+                false => strip.run(&mut buf, n, lane.gain, lane.mono),
+            }
             loud.peaks[i] = peaks(&buf, n);
             let into = match lane.to {
                 Some(g) => &mut self.bufs[g],
@@ -757,10 +780,13 @@ impl Source for Mixer {
                 o.iter_mut().zip(b).for_each(|(o, b)| *o += b);
             }
             self.bufs[i] = buf;
+            took[i] = own.elapsed().as_secs_f64();
         }
+        let own = Instant::now();
         self.master
             .run(out, n, self.program.master, self.program.mono);
         loud.peaks[self.lanes.len()] = peaks(out, n);
+        took[self.lanes.len()] = own.elapsed().as_secs_f64();
         self.desk.note(loud);
         if let Some((click, first)) = &self.program.click {
             for i in 0..n {
@@ -768,6 +794,9 @@ impl Source for Mixer {
                 out.iter_mut().for_each(|o| o[i] += s);
             }
         }
+        let secs = n as f64 / f64::from(self.program.rate);
+        let all = start.elapsed().as_secs_f64();
+        self.desk.load.note(secs, all, &took);
     }
 }
 

@@ -218,6 +218,7 @@ pub const ALL: &[Shortcut] = {
         key(File, "save", "Save now", &["secondary-s"]),
         key(File, "save_version", "Save a version", &["secondary-alt-s"]),
         key(File, "history", "History", &[]),
+        key(Transport, "performance", "Performance", &[]),
         key(File, "close", "Close the project", &["secondary-w"]),
         key(File, "import", "Import sounds", &[]),
         key(File, "export", "Export", &["secondary-e"]),
@@ -368,6 +369,7 @@ pub fn does(id: &str, suite: &Suite, cx: &App) -> Does {
         "save_version" => Some(SaveVersion {
             note: String::new(),
         }),
+        "performance" => Some(LoadPanel { on: !s.load_open }),
         "history" => Some(HistoryPanel {
             on: !s.history_open,
         }),

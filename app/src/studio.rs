@@ -17,6 +17,7 @@ use anyhow::{Context as _, Result, bail};
 use auriscope::analysis::db_to_amp;
 use auriscope::analysis::pyramid::WaveformPyramid;
 use auriscope::audio::input::Input;
+use auriscope::audio::load::Load;
 use auriscope::audio::monitor::Monitor;
 use auriscope::audio::{DecodedAudio, Engine, FileInfo, decode_file};
 use auriscope::edit::{Edit, MAX_GAIN, MIN_GAIN, SHORTEST, STRIP_STEP};
@@ -33,7 +34,9 @@ use auriscope::tempo::{self, Tempo};
 use auriscope::{effects, sheet};
 use gpui_kit::{AppContext as _, Bounds, Context, Pixels};
 
-use crate::control::{Command, ExportState, Said, Shown, StudioState, Tool, Whose, hex};
+use crate::control::{
+    Command, Dropout, ExportState, LoadReport, Said, Shown, StudioState, Tool, Whose, hex,
+};
 use crate::flow::{self, Flow, Run, Step};
 use crate::front::Fronts;
 use crate::model::View;
@@ -63,6 +66,12 @@ const CLOSEST: f64 = 32.0;
 const BACKUP: Duration = Duration::from_secs(600);
 const WATCH: Duration = Duration::from_millis(800);
 const SAID: Duration = Duration::from_secs(5);
+/// How often the numbers of what is heard at once are drawn.
+const COUNT: Duration = Duration::from_millis(250);
+/// So soon after the last, it is the same dropout.
+const HICCUP: Duration = Duration::from_millis(500);
+/// So many dropouts are kept.
+const DROPOUTS: usize = 100;
 /// Pauses longer than this are shortened to it.
 const PAUSE: f64 = 0.12;
 /// A knob that goes on turning within this is one change.
@@ -347,6 +356,14 @@ pub struct Studio {
     /// Lines that were read and wait for a yes.
     pub incoming: Option<Incoming>,
     pub history_open: bool,
+    pub load_open: bool,
+    /// Where the sound broke, the last one last.
+    pub dropouts: Vec<Dropout>,
+    /// How many of them each way of the sound told so far.
+    told: [u32; 2],
+    broke: [Option<Instant>; 2],
+    /// When the numbers of what is heard at once were drawn.
+    counted: Instant,
     /// The copies of the project, the last one first.
     pub kept: Rc<Vec<Snapshot>>,
     /// When the last backup was looked to.
@@ -615,6 +632,11 @@ impl Studio {
             export_open: false,
             incoming: None,
             history_open: false,
+            load_open: false,
+            dropouts: Vec::new(),
+            told: [0; 2],
+            broke: [None; 2],
+            counted: Instant::now(),
             kept: Default::default(),
             backed: Instant::now(),
             written: None,
@@ -1024,6 +1046,7 @@ impl Studio {
             self.go(first);
         }
         self.history_open = false;
+        self.dropouts.clear();
         self.back_up(text::AS_OPENED);
         self.refresh(cx);
         if self.mic.is_err() {
@@ -1925,7 +1948,93 @@ impl Studio {
         let out = out.map_err(said)?;
         out.set_gain(self.gain());
         self.monitor = Some((t.name, wire, out));
+        self.told[1] = 0;
         Ok(())
+    }
+
+    /// How late what is played is heard, in milliseconds: the input, Auriscope, the
+    /// output. Only while a track's input is heard at once.
+    pub fn latency(&self) -> Option<[f64; 3]> {
+        let ((.., out), mic) = (self.monitor.as_ref()?, self.mic.as_ref().ok()?);
+        let l = out.latency(mic);
+        Some([l.input, l.own, l.output].map(|s| s * 1000.0))
+    }
+
+    /// Of the mix as it plays, and of what is heard at once.
+    pub fn loads(&self) -> [Option<&Load>; 2] {
+        let live = self.monitor.as_ref().map(|m| &m.2.load);
+        [self.desk.as_ref().map(|d| &d.load), live]
+    }
+
+    /// What each track takes of the time now, the heaviest first; the master too.
+    pub fn heaviest(&self) -> Vec<(String, f64)> {
+        let now = self.loads()[0].and_then(Load::now);
+        let (Some(p), Some(now)) = (self.project(), now) else {
+            return Vec::new();
+        };
+        let names = p.tracks.iter().map(|t| (t.name.clone(), !t.folder));
+        let names: Vec<_> = names.chain([(MASTER.to_owned(), true)]).collect();
+        // A track was just added, or is gone: in a moment they agree.
+        if names.len() != now.parts.len() {
+            return Vec::new();
+        }
+        let all = names.into_iter().zip(now.parts);
+        let all = all.filter(|((_, sounds), _)| *sounds);
+        let mut all: Vec<_> = all.map(|((name, _), load)| (name, load)).collect();
+        all.sort_by(|a, b| b.1.total_cmp(&a.1));
+        all
+    }
+
+    /// Writes down where the sound broke. `true`: it did.
+    fn watch_sound(&mut self) -> bool {
+        let engine = self.engine.as_ref();
+        let now = [
+            engine.map(|e| e.shared.underruns.load(Ordering::Relaxed)),
+            self.monitor.as_ref().map(|m| m.2.drops()),
+        ];
+        let mut broke = false;
+        for (live, now) in [false, true].into_iter().zip(now) {
+            let told = &mut self.told[usize::from(live)];
+            let Some(now) = now.filter(|n| n > told) else {
+                continue;
+            };
+            *told = now;
+            // One hiccup is heard at more than one place.
+            let last = &mut self.broke[usize::from(live)];
+            if last.is_some_and(|t| t.elapsed() < HICCUP) {
+                continue;
+            }
+            *last = Some(Instant::now());
+            broke = true;
+            let track = match live {
+                true => self.monitored().map(str::to_owned),
+                false => self.heaviest().into_iter().next().map(|t| t.0),
+            };
+            if self.dropouts.len() == DROPOUTS {
+                self.dropouts.remove(0);
+            }
+            let at = self.head;
+            self.dropouts.push(Dropout { at, live, track });
+        }
+        broke
+    }
+
+    fn load_report(&self) -> LoadReport {
+        let percent = |v: f64| (v * 1000.0).round() / 10.0;
+        let [playing, live] = self.loads().map(|l| {
+            let now = l.and_then(Load::now)?;
+            Some([now.mean, now.most].map(percent))
+        });
+        let tracks = self.heaviest().into_iter();
+        LoadReport {
+            playing,
+            live,
+            latency_ms: self
+                .latency()
+                .map(|l| l.map(|ms| (ms * 10.0).round() / 10.0)),
+            tracks: tracks.map(|(name, v)| (name, percent(v))).collect(),
+            dropouts: self.dropouts.clone(),
+        }
     }
 
     /// The project changed: what is heard at once goes through it as it is now.
@@ -2504,6 +2613,7 @@ impl Studio {
             self.engine = Some(Engine::live(self.prefs.speakers.as_deref(), move || {
                 desk.source()
             })?);
+            self.told[0] = 0;
         }
         if let Some(e) = &self.engine {
             e.shared.set_gain(self.gain());
@@ -2933,6 +3043,7 @@ impl Studio {
             _ => {}
         }
         self.follow();
+        let broke = self.watch_sound();
         self.run_on(cx);
         if self.stir {
             self.refresh(cx);
@@ -2944,7 +3055,12 @@ impl Studio {
             self.said = None;
         }
         let exporting = self.exporting.as_ref().is_some_and(|e| e.made.is_none());
-        old || exporting || self.moving() || (level - self.level).abs() > 0.002
+        // The numbers go on while something is heard at once.
+        let shown = self.monitor.is_some() && self.counted.elapsed() > COUNT;
+        if shown {
+            self.counted = Instant::now();
+        }
+        old || broke || shown || exporting || self.moving() || (level - self.level).abs() > 0.002
     }
 
     /// A moment after the last change, it is on disk.
@@ -3627,6 +3743,7 @@ impl Studio {
             PlayClip { which } => self.play_clip(which.as_deref(), false, cx)?,
             PlayDry => self.play_clip(None, true, cx)?,
             Escape if self.incoming.is_some() => self.incoming = None,
+            Escape if self.load_open => self.load_open = false,
             Escape if self.history_open => self.history_open = false,
             Escape if self.export_open => self.export_open = false,
             Escape => {
@@ -3894,6 +4011,8 @@ impl Studio {
             }
             RemoveClip => self.remove()?,
             ExportPanel { on } => self.export_open = on,
+            LoadPanel { on } => self.load_open = on && self.session.is_some(),
+            ClearDropouts => self.dropouts.clear(),
             HistoryPanel { on } => self.history_open = on && self.session.is_some(),
             SaveVersion { note } => self.save_version(&note)?,
             GoBack { name } => self.go_back(&name)?,
@@ -4041,6 +4160,7 @@ impl Studio {
             script_options: self.prefs.script,
             script_of: self.whose_lines().map(str::to_owned),
             monitor: self.monitored().map(str::to_owned),
+            load: self.load_report(),
             effect_windows: self
                 .floating()
                 .map(|f| Shown {

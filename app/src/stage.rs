@@ -2104,6 +2104,7 @@ impl Shell {
         let outputs = s.project().and_then(|p| menus::Outputs::of(p, i));
         let has = s.references.iter().any(|r| r.1.lane == i);
         let monitored = s.monitored() == Some(t.name.as_str());
+        let late = s.latency().filter(|_| monitored);
         let track = Some(t.name.clone());
         let inside = s.project().map_or((0, 0), |p| {
             let clips = p.clips.iter().filter(|c| p.track(&c.track) == Some(i));
@@ -2168,6 +2169,18 @@ impl Shell {
                         )
                     })
                     .child(div().flex_1())
+                    .children(late.map(|parts| {
+                        let all = format!("{:.0} ms", parts.iter().sum::<f64>());
+                        let hint = text::latency_hint(parts);
+                        div()
+                            .id(("late", i))
+                            .flex_none()
+                            .font_family(theme::MONO)
+                            .text_size(px(11.))
+                            .text_color(theme::accent_soft())
+                            .child(all)
+                            .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                    }))
                     .when(now && !only, |h| {
                         h.child(remove_track(
                             &self.suite,
@@ -2675,6 +2688,35 @@ impl Shell {
         )
     }
 
+    /// How much of its time the sound takes: pressed, all about it.
+    fn performance(&self, s: &Studio) -> impl IntoElement + use<> {
+        let loads = s.loads().map(|l| l.and_then(|l| l.now()));
+        let most = loads.iter().flatten().map(|l| l.mean).reduce(f64::max);
+        let ink = match (s.dropouts.is_empty(), most.unwrap_or(0.0)) {
+            (false, _) => theme::red(),
+            (_, l) if l > 0.7 => theme::warn(),
+            _ => theme::soft(),
+        };
+        let says = most.map_or("–".into(), |l| format!("{:.0}%", l * 100.0));
+        let (suite, on) = (self.suite.clone(), !s.load_open);
+        press::button("performance-open")
+            .ghost()
+            .small()
+            .when(s.load_open, |b| b.bg(theme::raised()))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .text_color(ink)
+                    .child(Icon::new(IconName::Gauge).size(px(15.)))
+                    .when(!s.tight(), |h| {
+                        let says = div().w(px(30.)).text_size(px(11.5)).child(says);
+                        h.child(says.font_family(theme::MONO))
+                    }),
+            )
+            .tooltip(keys::tip(text::PERFORMANCE_HINT, "performance"))
+            .on_click(move |_, _, cx| suite.press(Command::LoadPanel { on }, cx))
+    }
+
     /// The bottom bar of the Studio.
     pub fn deck(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let s = self.studio.read(cx);
@@ -2857,6 +2899,7 @@ impl Shell {
                         })
                     }),
                 })
+                .child(self.performance(s))
                 .when(!tight || !hears, |h| h.child(meter(s.meter)))
                 .child(self.loudness(cx)),
         )

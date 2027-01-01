@@ -42,7 +42,7 @@ use crate::studio::{self, Landing, Studio};
 use crate::suite::Suite;
 use crate::update::{self, Release};
 use crate::views::{self, Lane};
-use crate::{history, incoming, menus, mixdown, press, text, theme, track};
+use crate::{history, incoming, menus, mixdown, performance, press, text, theme, track};
 
 pub const CONTEXT: &str = "Auriscope";
 /// How often the Studio looks around when nothing moves in it.
@@ -1639,6 +1639,7 @@ impl Render for Shell {
                 Part::Player => v.child(self.transport(cx)),
                 Part::Studio => v.children(self.deck(cx)),
             })
+            .when(studio, |v| v.children(performance::panel(self, cx)))
             .when(studio, |v| v.children(mixdown::panel(self, cx)))
             .when(studio, |v| v.children(history::panel(self, cx)))
             .when(studio, |v| {

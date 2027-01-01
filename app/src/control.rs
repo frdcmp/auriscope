@@ -645,6 +645,12 @@ pub enum Command {
     Rename {
         name: String,
     },
+    /// How much of its time the sound takes, and where it broke.
+    LoadPanel {
+        on: bool,
+    },
+    /// Forgets where it broke.
+    ClearDropouts,
     HistoryPanel {
         on: bool,
     },
@@ -745,6 +751,30 @@ pub struct Shown {
     pub kind: &'static str,
 }
 
+/// Loads are in percent of the time there is: at 100 the sound breaks.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct LoadReport {
+    pub playing: Option<[f64; 2]>,
+    /// Of what is heard at once. Both: over the last second, and the highest.
+    pub live: Option<[f64; 2]>,
+    /// From the input to the loudspeakers, in milliseconds: the input, Auriscope,
+    /// the output.
+    pub latency_ms: Option<[f64; 3]>,
+    pub tracks: Vec<(String, f64)>,
+    pub dropouts: Vec<Dropout>,
+}
+
+/// The sound broke.
+#[derive(Debug, Clone, Serialize)]
+pub struct Dropout {
+    /// Where the playhead was.
+    pub at: f64,
+    /// It was what is heard at once, and not the mix.
+    pub live: bool,
+    /// Whose effects took the most then.
+    pub track: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct StudioState {
     pub project: PathBuf,
@@ -767,6 +797,8 @@ pub struct StudioState {
     pub inspector: bool,
     /// The track whose input is heard at once.
     pub monitor: Option<String>,
+    /// How much of its time the sound takes, how late it is heard, and where it broke.
+    pub load: LoadReport,
     /// rest, reference, count or record, while the script is recorded.
     pub script_step: Option<&'static str>,
     pub script_options: Flow,
@@ -965,6 +997,9 @@ Window    tool move|select|split                     snap on|off
                     export_panel on|off
           settings audio|playback|new_projects|keys|version|project|off
                     history_panel on|off
+                    load_panel on|off    clear_dropouts
+                    (`load` in the state: percent of the time there is, and the
+                    milliseconds from the input to the loudspeakers)
 Settings  projects_folder PATH|default               new_rate HZ
           look_for_newer on|off
 Keys      key COMMAND KEY...|none|default            key all default
@@ -1556,6 +1591,8 @@ pub fn parse(words: &[String]) -> Result<Command> {
             name: word(1)?.into(),
         },
         "remove_clip" => Command::RemoveClip,
+        "load_panel" => Command::LoadPanel { on: on(1)? },
+        "clear_dropouts" => Command::ClearDropouts,
         "history_panel" => Command::HistoryPanel { on: on(1)? },
         "save_version" => Command::SaveVersion {
             note: words[1..].join(" "),

@@ -65,6 +65,27 @@ pub const RULER_TIME: &str = "Time";
 pub const RULER_BARS: &str = "Bars";
 pub const METRONOME: &str = "Metronome";
 pub const BPM: &str = "BPM";
+pub const PERFORMANCE: &str = "Performance";
+pub const PERFORMANCE_HINT: &str = "How much of its time the sound takes. At 100% it breaks";
+pub const LOAD_PLAYBACK: &str = "Playback";
+pub const LOAD_LIVE: &str = "Live input";
+pub const LATENCY: &str = "Live latency";
+pub const NOT_LIVE: &str = "Press the loudspeaker of a track to hear its input";
+pub const DROPOUTS: &str = "Dropouts";
+pub const NO_DROPOUTS: &str = "None";
+pub const CLEAR: &str = "Clear";
+pub const LOAD_TRACKS: &str = "Tracks";
+pub const LOAD_NOTHING: &str = "Nothing plays";
+pub fn latency_parts([input, own, output]: [f64; 3]) -> String {
+    format!("Input {input:.1} + Auriscope {own:.1} + output {output:.1} ms")
+}
+pub fn latency_hint(parts: [f64; 3]) -> String {
+    let all: f64 = parts.iter().sum();
+    format!(
+        "Heard {all:.1} ms after it is played. {}",
+        latency_parts(parts)
+    )
+}
 pub const SIGNATURE: &str = "Time signature";
 pub const COUNT_IN: &str = "Count-in";
 pub fn bars(n: u32) -> String {
