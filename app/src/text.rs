@@ -513,6 +513,7 @@ pub const MIC_LEVEL: &str = "Input level";
 pub const MIC_LEVEL_HINT: &str = "Records 3 seconds and plays them back";
 pub const TEST: &str = "Test";
 pub const ON_STOP: &str = "On stop, the playhead";
+pub const SOLO_SELECTED: &str = "Solo the selected track";
 pub const HEAR: &str = "Hear other tracks while recording";
 pub const PROJECTS_FOLDER: &str = "Folder";
 pub const INSTRUMENTS_FOLDER: &str = "Instruments folder";

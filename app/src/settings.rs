@@ -367,6 +367,9 @@ fn playback(suite: &Suite, cx: &mut Context<Shell>) -> AnyElement {
     let hear = switch(suite, "hear-others", prefs.hear_others, |on| {
         Command::HearOthers { on }
     });
+    let solo = switch(suite, "solo-selected", prefs.solo_selected, |on| {
+        Command::SoloSelected { on }
+    });
     let to = suite.clone();
     let now = prefs.count_in;
     let count = press::select("count-in", text::bars(now), WIDE, move |menu, _, _| {
@@ -390,6 +393,7 @@ fn playback(suite: &Suite, cx: &mut Context<Shell>) -> AnyElement {
     );
     let rows = vec![
         setting(text::ON_STOP, "", stop),
+        setting(text::SOLO_SELECTED, "", solo),
         setting(text::HEAR, "", hear),
         setting(text::COUNT_IN, "", count),
         setting(

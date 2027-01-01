@@ -361,6 +361,8 @@ pub struct Studio {
     pub dropouts: Vec<Dropout>,
     /// How many of them each way of the sound told so far.
     told: [u32; 2],
+    /// The track that is soloed because it is chosen; empty: the master is.
+    soloed: Option<String>,
     broke: [Option<Instant>; 2],
     /// When the numbers of what is heard at once were drawn.
     counted: Instant,
@@ -635,6 +637,7 @@ impl Studio {
             load_open: false,
             dropouts: Vec::new(),
             told: [0; 2],
+            soloed: None,
             broke: [None; 2],
             counted: Instant::now(),
             kept: Default::default(),
@@ -1047,6 +1050,7 @@ impl Studio {
         }
         self.history_open = false;
         self.dropouts.clear();
+        self.soloed = None;
         self.back_up(text::AS_OPENED);
         self.refresh(cx);
         if self.mic.is_err() {
@@ -1264,11 +1268,16 @@ impl Studio {
         s.project.export = was.export.clone();
         s.project.around = was.around;
         s.project.master.height = was.master.height;
+        // What is alone because it is chosen is not either.
+        let solo = self.prefs.solo_selected;
         for t in &mut s.project.tracks {
             if let Some(i) = was.track(&t.name) {
                 t.height = was.tracks[i].height;
                 t.references_folded = was.tracks[i].references_folded;
                 t.closed = t.folder && was.tracks[i].closed;
+                if solo {
+                    t.solo = was.tracks[i].solo;
+                }
             }
         }
         to.push(was);
@@ -1824,6 +1833,39 @@ impl Studio {
             });
             Ok(())
         })
+    }
+
+    /// With that setting, another track was chosen: it is soloed, and no other. On
+    /// the master, all are heard. To choose is no change to undo. Until the next is
+    /// chosen, solos can be pressed as always.
+    fn solo_follows(&mut self) {
+        if !self.prefs.solo_selected || !self.idle() {
+            return;
+        }
+        let Some(t) = self.track_now() else { return };
+        let now = match self.rack {
+            Rack::Master => String::new(),
+            _ => t.name.clone(),
+        };
+        if self.soloed.as_ref() != Some(&now) {
+            self.solo_only(Some(&now).filter(|n| !n.is_empty()), None);
+            self.soloed = Some(now);
+        }
+    }
+
+    /// Solos a track, and lets go of the others; of `of` alone, when that is given.
+    fn solo_only(&mut self, track: Option<&String>, of: Option<&str>) {
+        let Some(s) = &mut self.session else { return };
+        let mut new = false;
+        let all = s.project.tracks.iter_mut().chain([&mut s.project.master]);
+        for t in all.filter(|t| of.is_none_or(|of| of == t.name)) {
+            let solo = track == Some(&t.name);
+            new |= t.solo != solo;
+            t.solo = solo;
+        }
+        if new {
+            self.changed();
+        }
     }
 
     /// Only a track records.
@@ -3042,6 +3084,7 @@ impl Studio {
             }
             _ => {}
         }
+        self.solo_follows();
         self.follow();
         let broke = self.watch_sound();
         self.run_on(cx);
@@ -3298,6 +3341,7 @@ impl Studio {
 
     pub fn run(&mut self, command: Command, cx: &mut Context<Self>) -> Result<(), String> {
         let done = self.do_it(command, cx);
+        self.solo_follows();
         self.settle_windows();
         if self.stir {
             self.refresh(cx);
@@ -3319,6 +3363,7 @@ impl Studio {
                 | Mic { .. }
                 | MicChannel { .. }
                 | HearOthers { .. }
+                | SoloSelected { .. }
                 | CountIn { .. }
                 | Speakers { .. }
                 | SpeakersTest
@@ -3780,6 +3825,13 @@ impl Studio {
                 self.dirty = Some(Instant::now());
                 self.arrange();
             }
+            SoloSelected { on } => {
+                self.prefs.solo_selected = on;
+                self.prefs.save();
+                if let Some(was) = self.soloed.take().filter(|_| !on) {
+                    self.solo_only(None, Some(&was));
+                }
+            }
             HearOthers { on } => {
                 self.prefs.hear_others = on;
                 self.prefs.save();
@@ -4192,6 +4244,7 @@ impl Studio {
             count_in: self.prefs.count_in,
             snap: self.snap,
             hear_others: self.prefs.hear_others,
+            solo_selected: self.prefs.solo_selected,
             stop_returns: self.prefs.stop_returns,
             speakers: self.prefs.speakers.clone(),
             microphone: self.mic.as_ref().ok().map(|m| m.device_name.clone()),
@@ -4640,6 +4693,38 @@ mod tests {
         assert_eq!(tall(&s), [None, None]);
         s.set_heights(|i, _| (i == 1).then_some(Some(5.0)));
         assert_eq!(tall(&s), [None, Some(HEIGHT.0)]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_chosen_track_is_alone() {
+        let (dir, mut s) = studio("alone", "File,Text\nORC/a,One\nELF/b,Two\n");
+        let solos = |s: &Studio| {
+            let tracks = &s.project().unwrap().tracks;
+            tracks.iter().map(|t| t.solo).collect::<Vec<_>>()
+        };
+        s.choose_lane(0);
+        s.solo_follows();
+        assert_eq!(solos(&s), [false, false]);
+        s.prefs.solo_selected = true;
+        s.solo_follows();
+        assert_eq!(solos(&s), [true, false]);
+        s.on_track("pan", None, |t| t.pan = 1.0).unwrap();
+        s.choose_lane(1);
+        s.solo_follows();
+        assert_eq!(solos(&s), [false, true]);
+        // Undo is of the pan, and the chosen one is alone as before.
+        s.step(true).unwrap();
+        s.solo_follows();
+        assert_eq!(s.project().unwrap().tracks[0].pan, 0.0);
+        assert_eq!(solos(&s), [false, true]);
+        // Another can be added by hand, until the next is chosen.
+        s.on_track("solo", Some("ORC"), |t| t.solo = true).unwrap();
+        s.solo_follows();
+        assert_eq!(solos(&s), [true, true]);
+        s.rack = Rack::Master;
+        s.solo_follows();
+        assert_eq!(solos(&s), [false, false]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

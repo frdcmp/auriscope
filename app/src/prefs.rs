@@ -32,6 +32,8 @@ pub struct Prefs {
     pub count_in: u32,
     /// On stop the playhead goes back to where it started.
     pub stop_returns: bool,
+    /// The track that is chosen is heard alone.
+    pub solo_selected: bool,
     /// Of the projects that are made.
     pub rate: u32,
     /// When a newer version was last looked for, in seconds.
@@ -53,6 +55,7 @@ impl Default for Prefs {
             hear_others: true,
             count_in: 1,
             stop_returns: true,
+            solo_selected: false,
             rate: auriscope::project::usual_rate(),
             update_checked: 0,
             look_for_newer: true,

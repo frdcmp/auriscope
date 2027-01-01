@@ -417,6 +417,10 @@ Verse, Chorus... Each goes on until the next one. A click goes to it, and the lo
 it; pull where it starts to move it, press it twice to change its name. With `ctl`: `add_section Verse 0`,
 `section Chorus`, `section next`.
 
+With *Solo the selected track* (settings, *Playback and recording*) the track that is chosen is soloed, and the
+one before no more; choose the master to hear all. Another **S** can be pressed as always, until the next
+track is chosen (`ctl solo_selected on`).
+
 On stop the playhead goes back to where it started. To record or listen one piece after the
 other, press the arrow beside the loop (`ctl stop_returns off`): then it stays where it
 stopped, after a recording too.

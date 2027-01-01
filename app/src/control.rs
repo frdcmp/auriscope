@@ -474,6 +474,10 @@ pub enum Command {
     HearOthers {
         on: bool,
     },
+    /// The track that is chosen is soloed, and the one before no more.
+    SoloSelected {
+        on: bool,
+    },
     /// A marker's file, its number from 1, `next` or `previous`.
     Marker {
         which: String,
@@ -824,6 +828,7 @@ pub struct StudioState {
     pub count_in: u32,
     pub snap: bool,
     pub hear_others: bool,
+    pub solo_selected: bool,
     pub stop_returns: bool,
     pub microphone: Option<String>,
     /// Where it plays, when it is not the system's output.
@@ -984,6 +989,7 @@ Tempo     bpm N                signature 4/4 | 6/8 ...
           metronome on|off     count_in BARS         (before a recording; 0: none)
 Recording record [again]       stop                  wait
                     hear_others on|off   stop_returns on|off   (or stays where it stopped)
+                    solo_selected on|off       (the chosen track is soloed, and no other)
           mic NAME|default     mic_channel N|auto    mic_test
           speakers NAME|default                      speakers_test
 Listening play | pause         play_clip [NAME]      play_dry | escape
@@ -1395,6 +1401,7 @@ pub fn parse(words: &[String]) -> Result<Command> {
         "play_clip" => Command::PlayClip { which: more(1) },
         "play_dry" => Command::PlayDry,
         "escape" => Command::Escape,
+        "solo_selected" => Command::SoloSelected { on: on(1)? },
         "hear_others" => Command::HearOthers { on: on(1)? },
         "stop_returns" => Command::StopReturns { on: on(1)? },
         "settings" => Command::Settings {

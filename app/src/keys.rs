@@ -126,6 +126,12 @@ pub const ALL: &[Shortcut] = {
             "On stop: back to where it started, or stay",
             &[],
         ),
+        key(
+            Tracks,
+            "solo_selected",
+            "Solo the selected track, always",
+            &[],
+        ),
         key(Transport, "to_start", "To the start", &["home", ","]),
         key(Transport, "to_end", "To the end", &["end"]),
         key(
@@ -295,6 +301,9 @@ pub fn does(id: &str, suite: &Suite, cx: &App) -> Does {
             let of = s.project().zip(s.mark).and_then(|(p, m)| p.reference(m));
             of.map(|name| PlayClip { which: Some(name) })
         }
+        "solo_selected" => Some(SoloSelected {
+            on: !s.prefs.solo_selected,
+        }),
         "stop_returns" => Some(StopReturns {
             on: !s.prefs.stop_returns,
         }),
