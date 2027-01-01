@@ -107,6 +107,10 @@ WAV resolves to more than one MIME type. If a file still opens elsewhere, run `g
 | 📸 | **Pictures** | The camera saves the view as a PNG with time, frequency and decibel axes. |
 | 🤖 | **Made for programs too** | `auriscope ctl` drives the open window; `auriscope-cli` does the analysis with no window at all, for one file or thousands. [More below](#-command-line). |
 
+![A voice in the Player: the waveform over the spectrogram, its spectrum below, its loudness and checks at the right](docs/voice.png)
+
+<div align="center"><sub><i>A voice in the Player: four seconds of it, close up. The lines are its harmonics; at the right, how loud it is and what is wrong with it.</i></sub></div>
+
 <details>
 <summary><b>How the spectrogram stays sharp when you zoom</b></summary>
 
@@ -351,6 +355,8 @@ work in it while you look: everything in the window is a command too.
 
 **For music**
 
+![A song in the Studio: sections over the ruler, a loop around the chorus, the drums in a folder](docs/song.png)
+
 - **Tempo:** a metronome that counts in, a ruler in bars and beats, and a grid things snap to.
 - **Sections:** Verse, Chorus… named over the times; press one to go there, loop it, move it.
 - **Instruments:** VST3 plugins play MIDI clips, each in a process of its own, so that one that
@@ -358,6 +364,16 @@ work in it while you look: everything in the window is a command too.
   notes in yet.
 - **Live input:** the loudspeaker on a track lets you hear a guitar or a voice at once through
   its effects, with the delay in milliseconds by its name.
+- **Performance:** how much of its time the sound takes, by track, how late you hear yourself,
+  and where it broke, if it did.
+
+<div align="center">
+  <img src="docs/amp.png" width="338" alt="The Amp Simulator: the amp's photograph, its name and its knobs" />
+  &nbsp;&nbsp;
+  <img src="docs/performance.png" width="340" alt="The Performance panel: the load of each track, the live latency and the dropouts" />
+  <br />
+  <sub><i>The Amp Simulator on the guitar, and the Performance panel. Photograph of the amp: Junya Ogura, <a href="https://creativecommons.org/licenses/by-sa/2.0/">CC BY-SA 2.0</a>; all of them are in <a href="assets/gear/CREDITS.md">CREDITS.md</a>.</i></sub>
+</div>
 
 **For both**
 
@@ -378,6 +394,8 @@ work in it while you look: everything in the window is a command too.
 - **For programs:** `auriscope ctl` drives the open window and answers in JSON;
   `auriscope-cli project` makes, checks and exports projects with no window.
 
+![The Export panel: which tracks, which range, the format, the loudness, and the files it will make](docs/export.png)
+
 See [docs/RECORD.md](docs/RECORD.md).
 
 ## 🎛️ Effects
@@ -388,6 +406,12 @@ is never changed: switch the effects off to hear the original, or save a new WAV
 The equaliser is drawn as a curve: drag its points, turn the wheel over one to make it narrower,
 double-click to add one. Presets are TOML files, and `auriscope-cli fx` uses the same ones on whole folders. See
 [docs/EFFECTS.md](docs/EFFECTS.md).
+
+<div align="center">
+  <img src="docs/equaliser.png" width="698" alt="The Equaliser: a curve with four points, and the knobs of the chosen one" />
+  <br /><br />
+  <img src="docs/effects.png" width="498" alt="The list of effects, by kind, with a search" />
+</div>
 
 ## 🗺️ Roadmap
 
