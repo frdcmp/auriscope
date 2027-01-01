@@ -793,6 +793,8 @@ pub struct StudioState {
     /// The file on disk is as it is here.
     pub saved: bool,
     pub marker: Option<String>,
+    /// That marker itself is selected, and not the clip under it.
+    pub marker_selected: bool,
     pub clip: Option<String>,
     pub track: String,
     pub rack: Rack,

@@ -1520,16 +1520,9 @@ impl Project {
         Ok(())
     }
 
-    /// Takes a clip out; the files stay on disk. The marker with its
-    /// name, that it got when it was recorded where there was none, goes with it.
+    /// Takes a clip out; the files stay on disk, and its marker where it is.
     pub fn remove_clip(&mut self, clip: usize) {
-        let marker = self.marker_of(clip);
-        let name = self.clips.remove(clip).name;
-        let own = |m: &Marker| !m.is_line() && same(m.id(), &name);
-        let own = marker.filter(|m| own(&self.markers[*m]) && self.clip_of(*m).is_none());
-        if let Some(m) = own {
-            self.markers.remove(m);
-        }
+        self.clips.remove(clip);
     }
 
     /// Another one like it, so many seconds after it. Its number.
@@ -2974,7 +2967,7 @@ track = 'Orc'
         assert!((p.markers[1].start, p.markers[2].start) == (0.0, 0.0));
         assert!((p.markers[3].start - s.project.markers[3].start).abs() < 1e-9);
         let had = s.project.markers.clone();
-        // What was recorded where there was no marker goes with its own.
+        // A clip goes by itself: its marker stays.
         let clip = s.record("ELF", 20.0);
         assert_eq!(s.project.clips[clip].name, "ELF_0001");
         s.add_take(clip, &[voice()], RATE).unwrap();
@@ -2982,6 +2975,8 @@ track = 'Orc'
             .add_marker("ELF_0001", "ELF", (20.0, 22.0))
             .unwrap();
         s.project.remove_clip(clip);
+        assert_eq!(s.project.markers.len(), had.len() + 1);
+        s.project.markers.pop();
         assert_eq!(s.project.markers, had);
         say(&mut s, 1, &voice());
         assert!(s.project.clip_of(2).is_none());

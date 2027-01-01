@@ -338,6 +338,8 @@ pub struct Studio {
     pub tool: Tool,
     /// A clip or a selection was chosen since the loop was set: it goes there next.
     pub picked: bool,
+    /// Of a marker and the clip under it, the marker was chosen.
+    flagged: bool,
     pub snap: bool,
     /// The metronome is on.
     pub metronome: bool,
@@ -623,6 +625,7 @@ impl Studio {
             selection: None,
             tool: Tool::Move,
             picked: false,
+            flagged: false,
             snap: true,
             metronome: false,
             lead: 0.0,
@@ -700,6 +703,16 @@ impl Studio {
     /// And where it is seen, when it has a sound.
     pub fn clip(&self) -> Option<&Clip> {
         self.clips.iter().find(|c| Some(c.of) == self.cur)
+    }
+
+    /// The chosen marker itself, and not what is under it: that is what is deleted.
+    pub fn marker_chosen(&self) -> bool {
+        self.flagged && self.mark.is_some()
+    }
+
+    /// This clip itself is chosen, and not only the marker over it.
+    pub fn clip_chosen(&self, of: usize) -> bool {
+        self.cur == Some(of) && !self.marker_chosen()
     }
 
     pub fn marker(&self) -> Option<&Marker> {
@@ -1507,6 +1520,7 @@ impl Studio {
         let lane = project.track(&m.track).unwrap_or(0);
         let clip = project.clip_of(marker);
         (self.mark, self.cur, self.piece, self.track) = (Some(marker), clip, 0, lane);
+        self.flagged = true;
         self.arrange();
     }
 
@@ -1531,7 +1545,7 @@ impl Studio {
 
     /// Chooses a clip without moving anything.
     pub fn choose(&mut self, clip: usize, piece: usize) {
-        self.cur = Some(clip);
+        (self.cur, self.flagged) = (Some(clip), false);
         self.mark = self.project().and_then(|p| p.marker_of(clip));
         self.piece = piece;
         if let Some(lane) = self.clip().map(|c| c.lane) {
@@ -1543,6 +1557,7 @@ impl Studio {
     /// A track, and nothing that is on it or on another.
     pub fn choose_lane(&mut self, lane: usize) {
         (self.mark, self.cur, self.piece, self.track) = (None, None, 0, lane);
+        self.flagged = false;
         self.arrange();
     }
 
@@ -1617,10 +1632,10 @@ impl Studio {
         self.put_edit("", &clip, &edit)
     }
 
-    /// Takes out the selection, or the chosen piece, or the clip.
-    /// The clip, or what is chosen of it; a marker, when there is no clip.
+    /// Takes out the selection, or the chosen marker, or the clip or what is chosen
+    /// of it.
     fn cut(&mut self, close: bool) -> Result<(), String> {
-        if self.cur.is_none() && self.mark.is_some() {
+        if self.selection.is_none() && self.marker_chosen() {
             return self.remove_marker();
         }
         let (range, piece) = (self.selection, self.piece);
@@ -1643,6 +1658,9 @@ impl Studio {
     }
 
     fn copy(&mut self, cut: bool) -> Result<(), String> {
+        if cut && self.selection.is_none() && self.marker_chosen() {
+            return Err(text::NO_CLIP.into());
+        }
         let clip = self.clip().ok_or(text::NO_RECORDING)?;
         let range = match (self.selection, clip.edit.pieces.get(self.piece)) {
             (Some((a, b)), _) => Some((clip.within(a), clip.within(b))),
@@ -1698,7 +1716,11 @@ impl Studio {
 
     fn remove_marker(&mut self) -> Result<(), String> {
         let mark = self.mark.ok_or(text::NO_MARKER)?;
-        self.mark = None;
+        // The next Delete is not for what was under it.
+        if self.marker_chosen() {
+            self.cur = None;
+        }
+        (self.mark, self.flagged) = (None, false);
         self.change("", |s| {
             s.project.markers.remove(mark);
             Ok(())
@@ -4203,6 +4225,7 @@ impl Studio {
                 .mark
                 .filter(|m| *m < p.markers.len())
                 .map(|m| p.called(m)),
+            marker_selected: self.marker_chosen(),
             clip: self.sheet().map(|c| c.name.clone()),
             track: self.track_now().map_or(String::new(), |t| t.name.clone()),
             rack: self.rack.clone(),
@@ -4487,6 +4510,34 @@ mod tests {
         let was = s.project().unwrap().tempo.bpm;
         s.set_tempo(|p| p.set_bpm(was * 2.0)).unwrap();
         is(&s, 1.0, 2.0, true);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_marker_and_its_clip_are_deleted_each_by_itself() {
+        let (dir, mut s) = studio("apart", "");
+        s.take_in(vec![voice(4.0)], HZ, None).unwrap();
+        let has = |s: &Studio| (s.project().unwrap().markers.len(), s.clips.len());
+        // The marker goes, and the next Delete finds nothing.
+        s.choose_marker(0);
+        assert!(s.marker_chosen() && !s.clip_chosen(0));
+        assert_eq!(s.copy(true), Err(text::NO_CLIP.into()));
+        s.cut(false).unwrap();
+        assert_eq!(has(&s), (0, 1));
+        assert!(s.cut(false).is_err());
+        s.step(true).unwrap();
+        // The clip goes, and its marker stays.
+        s.choose(0, 0);
+        assert!(s.clip_chosen(0) && !s.marker_chosen());
+        s.cut(false).unwrap();
+        assert_eq!(has(&s), (1, 0));
+        assert!(s.cut(false).is_err());
+        // What is selected under it is what is meant.
+        s.step(true).unwrap();
+        s.choose_marker(0);
+        s.select(1.0, 2.0);
+        s.cut(false).unwrap();
+        assert_eq!((has(&s), s.clips[0].edit.pieces.len()), ((1, 1), 2));
         std::fs::remove_dir_all(&dir).ok();
     }
 

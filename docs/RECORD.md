@@ -372,7 +372,7 @@ Cubase; the drums are General MIDI's. There is no window to draw notes in yet.
 | **Home** or **,**, **End**, **L** | the start, the end, the start of the selection or clip |
 | **1 2 3** | the tools: move, select, split. **Alt+X** splits at the playhead |
 | **Ctrl+X**, **Ctrl+C**, **Ctrl+V** | cut and copy the selection, or the clip; paste at the playhead, on the chosen track |
-| **Del**, **Shift+Del** | delete it and leave silence; delete it and close the gap. A chosen marker with no clip under it is deleted by both |
+| **Del**, **Shift+Del** | delete it and leave silence; delete it and close the gap. On a selected marker: the marker, and the clip stays |
 | **Ctrl+D**, **Shift+M** | duplicate, mute the clip |
 | **M**, **S**, **T** | mute, solo the track; add one |
 | **Insert**, **J**, **C** | a marker around the selection, or the clip; snap; the metronome |
@@ -425,7 +425,8 @@ On stop the playhead goes back to where it started. To record or listen one piec
 other, press the arrow beside the loop (`ctl stop_returns off`): then it stays where it
 stopped, after a recording too.
 
-A marker is moved by its body, with what is under it, and made longer or shorter by its
+A marker and the clip under it are selected each by itself: press the marker, and **Del** deletes
+the marker alone; press the clip, and its marker stays. A marker is moved by its body, with what is under it, and made longer or shorter by its
 edges; press it twice to change its name. A marker as long as its recording stays so when
 the recording is cut. On the chosen clip the white edges are the start and the end, the
 yellow dots its fades. The first sound that is brought to a track sets its volume to -8 dB. What is cut away can always be pulled back. **Remove pauses** shortens

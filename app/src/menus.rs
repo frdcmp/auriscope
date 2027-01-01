@@ -607,10 +607,9 @@ impl Shell {
                 },
             )
             .separator()
-            // The key takes the clip first.
             .item(rows.run(
                 text::DELETE_MARKER,
-                if has { "" } else { "delete" },
+                "delete",
                 true,
                 Command::RemoveMarker,
             ))

@@ -542,6 +542,8 @@ struct Flag {
     colour: Hsla,
     status: Option<Hsla>,
     current: bool,
+    /// What is recorded next goes here.
+    next: bool,
     /// Nothing is recorded for it yet.
     empty: bool,
     /// What it is to sound like, and whether that is what plays.
@@ -683,7 +685,7 @@ pub fn hold(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<(usize, 
             return inside.then_some(Hold::Clip);
         }
         let pieces = &c.edit.pieces;
-        if Some(c.of) == s.cur
+        if s.clip_chosen(c.of)
             && let Some(p) = pieces.get(s.piece)
             && down < NAME + DOTS * 2.5
         {
@@ -716,7 +718,7 @@ pub fn hold(s: &Studio, b: Bounds<Pixels>, at: Point<Pixels>) -> Option<(usize, 
     let here = s.clips.iter().enumerate().filter(|(_, c)| c.lane == track);
     let hits = here.filter_map(|(i, c)| Some((i, on(c)?)));
     // The chosen one is on top.
-    hits.max_by_key(|(i, _)| (Some(s.clips[*i].of) == s.cur, *i))
+    hits.max_by_key(|(i, _)| (s.clip_chosen(s.clips[*i].of), *i))
 }
 
 /// As the project says it, or the program's own.
@@ -821,7 +823,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
             return None;
         }
         let (sheet, track) = (&project.clips[c.of], &project.tracks[c.lane]);
-        let current = Some(c.of) == s.cur;
+        let current = s.clip_chosen(c.of);
         let own = c.sound.audio.sample_rate();
         let (notes, keys) = notes(c, project.tempo.secs(1.0), view, (x, w));
         Some(Mark {
@@ -843,7 +845,7 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
     let recording = !matches!(s.phase, Phase::Idle | Phase::Testing(_));
     let redone = s.room.filter(|_| recording).and_then(|r| r.of);
     let there = s.clips.iter().filter(|c| Some(c.of) != redone);
-    let (top, under): (Vec<_>, Vec<_>) = there.partition(|c| Some(c.of) == s.cur);
+    let (top, under): (Vec<_>, Vec<_>) = there.partition(|c| s.clip_chosen(c.of));
     let marks = under.into_iter().chain(top).filter_map(mark).collect();
     // What is being said, on each track it goes on.
     let on = s.room.iter().map(|r| r.lane);
@@ -936,7 +938,8 @@ fn scene(s: &Studio, b: Bounds<Pixels>) -> Option<Scene> {
             lane: project.track(&m.track),
             colour: colour(project.track(&m.track).map(|t| &project.tracks[t])),
             status: m.is_line().then(|| recorded(!empty)),
-            current: Some(i) == s.mark,
+            current: Some(i) == s.mark && s.marker_chosen(),
+            next: Some(i) == s.mark,
         })
     };
     let mut flags: Vec<_> = project
@@ -1111,8 +1114,8 @@ pub fn track(studio: &Entity<Studio>, lane: Lane) -> impl IntoElement + use<> {
                         if named {
                             flag(f, (x, w), (top(lane) + from, tall), window, cx);
                         }
-                        // The chosen one is drawn as the place that is recorded next.
-                        if f.empty && !f.current {
+                        // That one is drawn as the place that is recorded next.
+                        if f.empty && !f.next {
                             waiting(f, !named, (x, w), inner(lane), window, cx);
                         }
                     }
