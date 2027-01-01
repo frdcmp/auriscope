@@ -17,6 +17,8 @@ use gpui_kit::{
     Window, canvas, div, list, point, px, relative,
 };
 
+use auriscope::project::bare;
+
 use crate::control::{Command, Said, ScriptOption};
 use crate::floating::shutter;
 use crate::flow::{COUNTS, Step};
@@ -117,6 +119,8 @@ pub fn inside(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
             .child(t)
     });
     let notes: Vec<_> = notes.collect();
+    // Until there is one, only how to get it.
+    let empty = !s.has_script() && shell.wording.is_none();
     let gear = press::button("recorder-settings")
         .ghost()
         .small()
@@ -144,36 +148,86 @@ pub fn inside(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                         .max_w(window.viewport_size().width - px(104.))
                         .overflow_x_scroll()
                         .gap_1()
-                        .children(whose(suite, s)),
+                        .map(|d| match empty {
+                            true => d
+                                .px_2p5()
+                                .text_size(px(12.5))
+                                .text_color(theme::soft())
+                                .child(text::RECORDER),
+                            false => d.children(whose(suite, s)),
+                        }),
                 )
                 .child(div().flex_1())
-                .child(clicked(gear))
+                .children((!empty).then(|| clicked(gear)))
                 .child(clicked(shutter(suite, Command::ScriptPanel { on: false }))),
         );
-    let none = lines.is_empty().then(|| {
-        div()
-            .p_6()
-            .text_color(theme::dim())
-            .child(text::NO_SCRIPT_LINES)
-    });
     let to = cx.entity();
     let rows = list(shell.lines.state.clone(), move |at, _, cx| {
         to.update(cx, |shell, cx| {
             row(shell, &lines, at, cx).unwrap_or_else(|| div().into_any_element())
         })
     });
-    let settings = shell.lines.settings.then(|| settings(shell, cx));
+    let rows = match empty {
+        true => no_script(cx).into_any_element(),
+        false => rows.flex_1().min_h_0().w_full().into_any_element(),
+    };
+    let settings = (shell.lines.settings && !empty).then(|| settings(shell, cx));
     Some(
         v_flex()
             .relative()
             .size_full()
             .child(bar)
             .children(notes)
-            .children(none)
-            .child(rows.flex_1().min_h_0().w_full())
+            .child(rows)
             .children(settings)
             .into_any_element(),
     )
+}
+
+/// Instead of the lines, where they come from.
+fn no_script(cx: &Context<Shell>) -> impl IntoElement + use<> {
+    let small = |id, label| press::button(id).ghost().small().label(label);
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .px_6()
+        .pb(px(BAR / 2.0))
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .child(
+            Icon::new(IconName::ScrollText)
+                .size(px(34.))
+                .text_color(theme::accent()),
+        )
+        .child(div().mt_1().text_size(px(18.)).child(text::NO_SCRIPT))
+        .child(
+            div()
+                .text_center()
+                .text_size(px(13.))
+                .text_color(theme::dim())
+                .child(text::NO_SCRIPT_HINT),
+        )
+        .child(
+            press::button("import-script")
+                .primary()
+                .mt_3()
+                .label(text::IMPORT_SCRIPT)
+                .icon(IconName::FolderOpen)
+                .on_click(cx.listener(|this, _, _, cx| this.ask_sounds(None, cx))),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    small("script-template", text::SAVE_TEMPLATE)
+                        .on_click(cx.listener(|this, _, _, cx| this.ask_template(cx))),
+                )
+                .child(
+                    small("write-line", text::WRITE_LINE)
+                        .on_click(cx.listener(|this, _, window, cx| this.write_line(window, cx))),
+                ),
+        )
 }
 
 /// Whose lines to see, with how many of them are recorded.
@@ -252,6 +306,14 @@ pub struct Wording {
 }
 
 impl Shell {
+    /// A line of no script: its place, and what is said is typed.
+    fn write_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.studio.update(cx, |s, _| s.new_line()) {
+            Ok(()) => self.write_text(window, cx),
+            Err(e) => self.suite.complain(&e, cx),
+        }
+    }
+
     fn write_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.studio.read(cx).marker().map(|m| m.text.clone());
         let Some((now, of)) = now.zip(self.line_now(cx)) else {
@@ -297,6 +359,9 @@ impl Shell {
     /// The button, and its key.
     pub fn record_script(&self, cx: &mut Context<Self>) {
         let s = self.studio.read(cx);
+        if !s.has_script() && !s.recording() {
+            return;
+        }
         let command = match (&s.run, s.recording()) {
             // What is said is over, and the next line comes.
             (_, true) => Command::Pause,
@@ -374,7 +439,10 @@ fn row(shell: &Shell, lines: &[usize], at: usize, cx: &Context<Shell>) -> Option
                 .min_w_0()
                 .truncate()
                 .text_size(px(16.))
-                .child(line.text.replace('\n', " ")),
+                .map(|d| match line.text.is_empty() {
+                    true => d.text_color(theme::dim()).child(name_of(line)),
+                    false => d.child(line.text.replace('\n', " ")),
+                }),
         )
         .child(
             div()
@@ -389,6 +457,11 @@ fn row(shell: &Shell, lines: &[usize], at: usize, cx: &Context<Shell>) -> Option
             suite.press(Command::Marker { which }, cx);
         });
     Some(row.into_any_element())
+}
+
+/// What stands for a line that has no text.
+fn name_of(line: &auriscope::project::Marker) -> String {
+    bare(&line.track, &line.file).to_owned()
 }
 
 /// The line there is to say.
@@ -457,9 +530,13 @@ fn now(
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(px(size))
             .line_height(relative(1.25))
+            .when(line.text.is_empty(), |d| d.text_color(theme::dim()))
             .child(written(
                 "line-text",
-                &line.text,
+                &match line.text.as_str() {
+                    "" => name_of(line),
+                    text => text.to_owned(),
+                },
                 text::NO_TEXT,
                 cx,
                 Shell::write_text,

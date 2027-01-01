@@ -1510,6 +1510,37 @@ impl Studio {
             .collect()
     }
 
+    /// Something is to be said: of a script, or written here. The markers of
+    /// what was only recorded are no lines.
+    pub fn has_script(&self) -> bool {
+        let said = |m: &Marker| m.is_line() || !m.text.is_empty();
+        self.project().is_some_and(|p| p.markers.iter().any(said))
+    }
+
+    /// A marker for a line that is written here, after all there is on the chosen
+    /// track. The one that was made and left empty is taken again.
+    pub fn new_line(&mut self) -> Result<(), String> {
+        let bare = self.marker().is_some_and(|m| m.text.is_empty());
+        if bare && self.recorded().is_none() {
+            return Ok(());
+        }
+        let project = self.project().ok_or(text::NOTHING_OPEN)?;
+        // A folder has nothing on it: then the first that can.
+        let holds = |i: &usize| project.tracks.get(*i).is_some_and(Track::holds);
+        let mut lanes = [self.track].into_iter().chain(0..project.tracks.len());
+        let lane = lanes.find(holds).ok_or(text::NO_TRACK)?;
+        let track = project.tracks[lane].name.clone();
+        let clips = self.clips.iter().filter(|c| c.lane == lane);
+        let marks = project.markers.iter().filter(|m| m.track == track);
+        let ends = clips.map(Clip::end).chain(marks.map(|m| m.end));
+        let at = ends.reduce(f64::max).map_or(0.0, |end| end + 1.0);
+        let name = project.free_name(text::LINE);
+        let there = (at, at + 3.0);
+        let new = self.change("", |s| s.project.add_marker(&name, &track, there))?;
+        self.go(new);
+        Ok(())
+    }
+
     pub fn choose_marker(&mut self, marker: usize) {
         let Some(project) = self.project() else {
             return;
@@ -4510,6 +4541,30 @@ mod tests {
         let was = s.project().unwrap().tempo.bpm;
         s.set_tempo(|p| p.set_bpm(was * 2.0)).unwrap();
         is(&s, 1.0, 2.0, true);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_line_is_written_without_a_script() {
+        let (dir, mut s) = studio("written", "");
+        s.take_in(vec![voice(4.0)], HZ, None).unwrap();
+        assert!(!s.has_script(), "what was recorded is no line");
+        let end = s.clips[0].end();
+        s.new_line().unwrap();
+        assert_eq!(s.project().unwrap().markers.len(), 2);
+        assert!(s.marker().unwrap().start > end && s.recorded().is_none());
+        // Left empty, the same is there the next time.
+        s.new_line().unwrap();
+        assert_eq!(s.project().unwrap().markers.len(), 2);
+        let mark = s.mark.unwrap();
+        s.change("", |s| {
+            s.project.markers[mark].text = "Halt!".into();
+            Ok(())
+        })
+        .unwrap();
+        assert!(s.has_script());
+        s.new_line().unwrap();
+        assert_eq!(s.project().unwrap().markers.len(), 3);
         std::fs::remove_dir_all(&dir).ok();
     }
 

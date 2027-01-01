@@ -295,6 +295,10 @@ before and after the voice is cut from the clip and stays in the file. Press the
 direction to write it. Press a name at the top to have only the lines of that track
 (`ctl script_of TRACK`, `ctl script_of all`).
 
+Without a script the window has what to start with: **Import a script…**, **Save a script template…**, or
+**Write a line**, which makes a marker after all there is on the chosen track and takes its text. A line that
+has no text shows the name of its file.
+
 The gear has its settings (`ctl script_option`): **Play the reference first**, **Countdown**, **Beep**, **Stop
 recording** on silence or on key, and **Then**, on to the next line or wait.
 

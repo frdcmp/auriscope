@@ -2390,11 +2390,7 @@ impl Shell {
                             .ghost()
                             .label(text::SAVE_TEMPLATE)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let folder = this.studio.read(cx).prefs.projects();
-                                std::fs::create_dir_all(&folder).ok();
-                                this.ask_path(&folder, text::TEMPLATE_NAME, cx, |path| {
-                                    Command::Template { path }
-                                });
+                                this.ask_template(cx);
                             })),
                     ),
             )

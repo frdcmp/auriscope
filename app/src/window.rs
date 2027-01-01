@@ -1421,6 +1421,15 @@ impl Shell {
         .detach();
     }
 
+    /// Asks where to put a script to fill in.
+    pub fn ask_template(&self, cx: &mut Context<Self>) {
+        let folder = self.studio.read(cx).prefs.projects();
+        std::fs::create_dir_all(&folder).ok();
+        self.ask_path(&folder, text::TEMPLATE_NAME, cx, |path| Command::Template {
+            path,
+        });
+    }
+
     /// Nothing here yet: what to do about it.
     fn blank(&self, hint: String, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         v_flex()

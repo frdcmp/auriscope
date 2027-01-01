@@ -113,7 +113,12 @@ pub const ON_KEY: &str = "On key";
 pub const THEN: &str = "Then";
 pub const NEXT_LINE: &str = "Next line";
 pub const WAIT: &str = "Wait";
-pub const NO_SCRIPT_LINES: &str = "No lines yet: import a script";
+pub const NO_SCRIPT: &str = "No script yet";
+pub const NO_SCRIPT_HINT: &str = "Its lines come here, to read and record one after the other";
+pub const IMPORT_SCRIPT: &str = "Import a script…";
+pub const WRITE_LINE: &str = "Write a line";
+/// What the file of a line written here is called.
+pub const LINE: &str = "Line";
 /// The references of a track, and the one of a line.
 pub const REF: &str = "REF";
 pub const PLAY_REFERENCE: &str = "Play the reference";
