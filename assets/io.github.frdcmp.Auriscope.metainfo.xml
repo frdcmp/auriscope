@@ -13,19 +13,23 @@
     <p>
       The Player opens a file and shows its waveform, a whole-file spectrogram and a
       live spectrum, with loudness and level measurements alongside. The Studio
-      records and edits on one track, led by a script in Excel or CSV when there is one.
+      records, edits and mixes on many tracks: voices, led by a script in Excel or CSV when
+      there is one, and songs, with a tempo, loops, instruments and a guitar through an amp.
     </p>
     <p>Features:</p>
     <ul>
-      <li>Recording line by line from a spreadsheet, with references to hear first, automatic cutting and checks on every take</li>
-      <li>Editing on the track: trim, fades, cut, split, move, remove pauses, undo</li>
-      <li>Effects and voice presets</li>
+      <li>Recording line by line from a spreadsheet: reference, countdown, recording, and on to the next line by itself</li>
+      <li>Tracks in groups and folders, each with its effects; markers that become files</li>
+      <li>Editing on the track: trim, fades, cut, split, move, remove pauses, undo, versions</li>
+      <li>Tempo, metronome, grid, sections, loop, and MIDI clips played by VST3 instruments</li>
+      <li>Effects and voice presets; amps, pedals and cabinets, heard live, with Neural Amp Modeler files</li>
+      <li>Performance monitor: the load of each track, dropouts and live latency</li>
       <li>Waveform with peaks, RMS and a dB scale, down to the single sample</li>
       <li>Whole-file spectrogram that refines itself as you zoom, with optional time-frequency reassignment for razor-thin harmonics</li>
       <li>Palettes: Amber, Ember, Magma, Inferno, Viridis, Plasma, Turbo and Grey</li>
       <li>Realtime spectrum analyser during playback</li>
       <li>Integrated, short-term and momentary loudness, loudness range, sample and true peak, RMS, DC offset, clipping count</li>
-      <li>Decodes WAV, AIFF, CAF, FLAC, ALAC, APE, MP3, AAC, Vorbis, Opus in Ogg, MP4 and Matroska containers</li>
+      <li>Decodes WAV, AIFF, CAF, FLAC, ALAC, APE, MP3, AAC and Vorbis, in Ogg, MP4 and Matroska containers too</li>
     </ul>
     <p>
       Auriscope never changes your recordings: edits are kept beside them.
@@ -41,6 +45,14 @@
     <screenshot type="default">
       <image>https://raw.githubusercontent.com/frdcmp/auriscope/main/assets/screenshot.png</image>
       <caption>A log sweep and two tones, with the clipped region flagged in red</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/frdcmp/auriscope/main/docs/record.png</image>
+      <caption>The Studio: effects on the left, the tracks with their markers in the middle</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/frdcmp/auriscope/main/docs/script-recorder.png</image>
+      <caption>The Script Recorder, counting down to the next line</caption>
     </screenshot>
   </screenshots>
 
@@ -62,8 +74,8 @@
   </keywords>
 
   <branding>
-    <color type="primary" scheme_preference="light">#f7c648</color>
-    <color type="primary" scheme_preference="dark">#1c2b52</color>
+    <color type="primary" scheme_preference="light">#f0d8d4</color>
+    <color type="primary" scheme_preference="dark">#432d2a</color>
   </branding>
 
   <requires>

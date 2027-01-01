@@ -447,7 +447,7 @@ is open:
 | | |
 | :--- | :--- |
 | **Audio** | where it plays (`ctl speakers NAME`) and what it records from (`ctl mic NAME`), each with a test; the default input of the tracks, the level, and the sample rate of the project |
-| **Playback and recording** | where the playhead goes on stop, whether the other tracks are heard while recording, the count-in of the metronome, the folder of the instruments (`ctl instruments_folder PATH`) |
+| **Playback and recording** | where the playhead goes on stop, whether the selected track is soloed by itself (`ctl solo_selected on`), whether the other tracks are heard while recording, the count-in of the metronome, the folder of the instruments (`ctl instruments_folder PATH`) |
 | **New projects** | their folder and sample rate (`ctl projects_folder PATH`, `ctl new_rate HZ`) |
 | **Key commands** | the keys of every command |
 | **Version** | which one it is, whether it checks for updates, the folder of your settings and presets |

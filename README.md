@@ -3,19 +3,19 @@
 
   # Auriscope
 
-  ### An audio player, analyser and recording studio for Linux and Windows
+  ### An audio player, analyser and recording studio for Linux, Windows and macOS
 
-  *Play a file, and **see** it: waveform, spectrogram and realtime spectrum.*
+  *Play a file, and **see** it. Record, edit and mix, a voice or a song.*
 
-  [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-b6377a.svg?style=flat-square)](LICENSE)
+  [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-ff6f5a.svg?style=flat-square)](LICENSE)
   [![Rust](https://img.shields.io/badge/Rust-1.101+-3a4150.svg?logo=rust&logoColor=white&style=flat-square)](https://www.rust-lang.org/)
-  [![GUI](https://img.shields.io/badge/GUI-GPUI-5b1878.svg?style=flat-square)](https://www.gpui.rs/)
-  [![Decoding](https://img.shields.io/badge/Decode-Symphonia_0.6-9c2a6f.svg?style=flat-square)](https://github.com/pdeljanov/Symphonia)
-  [![Platform](https://img.shields.io/badge/Platform-Linux_%7C_Windows-2b2b35.svg?style=flat-square)](#-install)
+  [![GUI](https://img.shields.io/badge/GUI-GPUI-432d2a.svg?style=flat-square)](https://www.gpui.rs/)
+  [![Decoding](https://img.shields.io/badge/Decode-Symphonia_0.6-c96f6a.svg?style=flat-square)](https://github.com/pdeljanov/Symphonia)
+  [![Platform](https://img.shields.io/badge/Platform-Linux_%7C_Windows_%7C_macOS-2b2b35.svg?style=flat-square)](#-install)
   ![Status](https://img.shields.io/badge/Status-Beta-3fa46a.svg?style=flat-square)
 
   **[⬇ Download the latest release](https://github.com/frdcmp/auriscope/releases/latest)**
-  &nbsp;·&nbsp; Windows `.zip` &nbsp;·&nbsp; Linux `.tar.gz`
+  &nbsp;·&nbsp; Linux `.tar.gz` &nbsp;·&nbsp; Windows `.zip` &nbsp;·&nbsp; macOS `.zip`
 </div>
 
 <div align="center">
@@ -31,7 +31,7 @@
 Two rooms in one window. It opens in the Studio, and an audio file opens in the Player; a click on the name at the top left goes from one to the other:
 
 - the **Player** opens any audio file and shows it: the waveform, a spectrogram of the whole file, a live spectrum, and its loudness, levels and problems;
-- the **Studio** records, edits and mixes: tracks with their own effects, a marker for every file, and sessions made from a script in Excel or CSV.
+- the **Studio** records, edits and mixes: tracks with their own effects, a marker for every file, sessions made from a script in Excel or CSV, and songs with a tempo, loops, instruments and a guitar through an amp.
 
 Both can be driven from outside: whatever a button does, a command does too, and answers in JSON. Underneath sits a playback engine whose audio callback never blocks, never allocates and never takes a lock. Your files are never changed: effects and edits go into new ones.
 
@@ -51,12 +51,14 @@ curl -fsSL https://raw.githubusercontent.com/frdcmp/auriscope/main/install.sh | 
 irm https://raw.githubusercontent.com/frdcmp/auriscope/main/install.ps1 | iex
 ```
 
-Both scripts check the release SHA-256 and install for the current user only, into `~/.local` or `%LOCALAPPDATA%\Programs\Auriscope`, with a launcher entry, icons and file associations. **To update, run the same command again**, or press the notice in the title bar when a new version is out. It does nothing if you already have the newest version.
+**macOS**: download the `macos.zip` of the [latest release](https://github.com/frdcmp/auriscope/releases/latest), unzip it and move `Auriscope.app` to Applications. It is not signed by an Apple developer, so macOS refuses it the first time: open it once with right-click → *Open*, or, on macOS 15 and newer, *System Settings → Privacy & Security → Open Anyway*. On Apple silicon it runs through Rosetta.
+
+The two scripts check the release SHA-256 and install for the current user only, into `~/.local` or `%LOCALAPPDATA%\Programs\Auriscope`, with a launcher entry and the icon; projects open with a double click, and on Linux audio files can too. **To update, run the same command again**, or press the notice in the title bar when a new version is out. It does nothing if you already have the newest version.
 
 <details>
 <summary><b>Manual download, installer flags and file associations</b></summary>
 
-Every release carries `auriscope-<version>-x86_64-windows.zip`, `auriscope-<version>-x86_64-linux.tar.gz` and `auriscope-<version>-x86_64-macos.zip`, each with a `.sha256` beside it. On a Mac, unzip it and move `Auriscope.app` to Applications. It is not signed by an Apple developer, so macOS refuses it the first time: open it once with right-click → *Open*, or, on macOS 15 and newer, *System Settings → Privacy & Security → Open Anyway*. On Apple silicon it runs through Rosetta. Unpack anywhere and run it. There is nothing to install. Windows will warn that the publisher is unknown, because the binary is not code-signed: choose *More info → Run anyway*. The app checks once a day for a newer release and updates itself when its notice is pressed, so a hand-installed copy is not a dead end.
+Every release carries `auriscope-<version>-x86_64-windows.zip`, `auriscope-<version>-x86_64-linux.tar.gz` and `auriscope-<version>-x86_64-macos.zip`, each with a `.sha256` beside it. Unpack anywhere and run it. There is nothing to install. Windows will warn that the publisher is unknown, because the binary is not code-signed: choose *More info → Run anyway*. The app checks once a day for a newer release and updates itself when its notice is pressed, so a hand-installed copy is not a dead end.
 
 | Flag | What it does |
 | :--- | :--- |
@@ -96,7 +98,11 @@ WAV resolves to more than one MIME type. If a file still opens elsewhere, run `g
 | 📈 | **Realtime spectrum** | A separate, cheap FFT over whatever just went to the output device, with averaging and a decaying peak-hold trace. |
 | 📊 | **Measurements** | Integrated, short-term and momentary LUFS, loudness range and true peak (EBU R128). Clipping, DC offset, noise floor, stereo correlation, levels of each channel, the format and its tags, what a Broadcast Wave says of itself, and the file's own markers, on the views too. |
 | 🎛️ | **A real player** | Sample-accurate seeking, select and loop, volume, one channel on its own. Double-click, drag and drop, `Ctrl+O`, the command line, and the files opened last. |
-| 🎙️ | **The Studio** | Many tracks, each with its own effects. A spreadsheet becomes a session, with a track for each character and a marker for each line, its reference under it. Folders to keep tracks together, and the parts of a song named over them. A metronome, and a grid of bars and beats to make loops on. MIDI clips, played by VST3 instruments in their own windows, with presets. Record, edit, mix, and export tracks and markers in any format. [More below](#-the-studio). |
+| 🎙️ | **The Studio** | Many tracks, each with its own effects, in groups and folders. Record, edit, mix, and export tracks and markers in any format. Undo, versions and backups. [More below](#-the-studio). |
+| 📜 | **Voices from a script** | A spreadsheet becomes a session: a track for each character, a marker for each line, its reference under it. The **Script Recorder** shows the lines in large letters and goes from one to the next by itself: reference, countdown, recording. |
+| 🎹 | **Songs** | A tempo, a metronome and a grid of bars and beats. The parts of the song named over the times, and a loop around any of them. MIDI clips, played by VST3 instruments in their own windows, with presets. |
+| 🎸 | **A guitar, live** | Plug it in and hear it at once through an amp and a cabinet: 28 amps and pedals and 19 cabinets come with it, and it opens Neural Amp Modeler files. The track says how late you hear yourself. |
+| ⏱️ | **Performance** | How much of its time the sound takes, by track, and when and where it broke. |
 | 🪄 | **Effects** | Equaliser, pitch, drive, compressor, delay, reverb and more, with presets such as Orc, Guardian or Cave. Heard at once, saved to a new file. [More below](#-effects). |
 | 📸 | **Pictures** | The camera saves the view as a PNG with time, frequency and decibel axes. |
 | 🤖 | **Made for programs too** | `auriscope ctl` drives the open window; `auriscope-cli` does the analysis with no window at all, for one file or thousands. [More below](#-command-line). |
@@ -135,7 +141,7 @@ flowchart TD
 
     DEC[Decoder thread<br/>Symphonia] -->|generation-tagged chunks| RING[[rtrb ring<br/>lock-free SPSC]]
     RING --> RT[Audio callback<br/>realtime, never blocks]
-    RT -->|device frames| OUT([cpal to PipeWire / WASAPI])
+    RT -->|device frames| OUT([cpal to PipeWire / WASAPI / Core Audio])
 
     RT -.->|tap, drops on full| TAP[[tap ring]]
     TAP --> LIVE[Live FFT<br/>realfft]
@@ -188,15 +194,16 @@ Three rules shape everything:
 | Concern | Crate | Why |
 | :--- | :--- | :--- |
 | **GUI** | `gpui` 0.3 with `gpui-kit` | The GPU-drawn toolkit of the Zed editor: a retained layout with real typography, and full control of every pixel where the waveforms are. One program for each platform, with no GTK, Qt or webview behind it. |
-| **Rendering** | the toolkit's | Vulkan or OpenGL on Linux through `wgpu`, Direct3D 11 on Windows. The pictures of `auriscope-cli` are drawn on the CPU. |
+| **Rendering** | the toolkit's | Vulkan or OpenGL on Linux through `wgpu`, Direct3D 11 on Windows, Metal on macOS. The pictures of `auriscope-cli` are drawn on the CPU. |
 | **Decoding** | `symphonia` 0.6 | Pure Rust. WAV, AIFF, CAF, FLAC, ALAC, APE, MP3, AAC, OGG/Vorbis and Matroska, with no FFmpeg to link, audit or ship. |
-| **Output** | `cpal` 0.18 | PipeWire and ALSA on Linux, WASAPI on Windows, one API. |
+| **Output** | `cpal` 0.18 | PipeWire and ALSA on Linux, WASAPI on Windows, Core Audio on macOS, one API. |
 | **FFT** | `realfft` 3.5 | Exploits real-valued input for roughly twice the throughput, which matters when the whole file is transformed on open. |
 | **Resampling** | `rubato` 5.0 | High-quality async sinc, for files whose rate does not match the device. |
 | **Loudness** | `ebur128` | The reference R128 implementation, run in the same pass as the pyramid. |
 | **Thread plumbing** | `rtrb` 0.4 | Lock-free SPSC rings, for both the playback ring and the analysis tap. |
 | **Colour maps** | `colorous` plus our own | Amber and Ember are ours. Magma, inferno, viridis, plasma and turbo come from `colorous`. |
 | **Encoding** | LAME, `flacenc`, `vorbis_rs` | MP3, FLAC and OGG, chosen by the file's name. |
+| **Amps** | `nam-rs` | Plays Neural Amp Modeler files as they are, with no C++ beside it. |
 | **Notes, instruments** | `midly`, `vst3-host` | `.mid` files, and VST3 plugins, each in a process of its own. |
 | **Spreadsheets** | `calamine`, `csv`, `rust_xlsxwriter` | Scripts from Excel, LibreOffice or CSV, and the template to fill in. |
 
@@ -329,13 +336,34 @@ same way the window does, so a short span is as sharp as the window length allow
 Tracks, each with its effects, volume and pan, and a marker for every file. An agent can
 work in it while you look: everything in the window is a command too.
 
+**For voices**
+
 1. **Start from a script**, if there is one: Excel or CSV, with each file's name (`.wav`,
    `.mp3`, `.flac` or `.ogg`), its text, how it is acted and a reference.
    `auriscope-cli script template LINES.xlsx` makes one to fill in, and so does the Studio.
 2. **Open it:** the tracks, the markers and the references are there. Change the lines in the
    window, bring a new script in, or export it as it is now.
-3. **Record, edit, put effects, export.**
+3. **Record** in the **Script Recorder**: press Space once, and it plays the reference, counts,
+   records until the voice ends, and goes to the next line. With no script, write the lines there.
+4. **Edit, put effects, export.**
 
+![The Script Recorder, counting down](docs/script-recorder.png)
+
+**For music**
+
+- **Tempo:** a metronome that counts in, a ruler in bars and beats, and a grid things snap to.
+- **Sections:** Verse, Chorus… named over the times; press one to go there, loop it, move it.
+- **Instruments:** VST3 plugins play MIDI clips, each in a process of its own, so that one that
+  breaks does not take your work with it. `.mid` files are imported; there is no window to draw
+  notes in yet.
+- **Live input:** the loudspeaker on a track lets you hear a guitar or a voice at once through
+  its effects, with the delay in milliseconds by its name.
+
+**For both**
+
+- **Groups and folders:** a group has one fader and one chain of effects for many tracks; a
+  folder keeps them together, to hide, mute, solo and move as one.
+- **Solo the selected track**, if you like: a setting, as in Cubase.
 - **Effects are the project's:** each track and each clip has its own, in the order you
   like, with switches and FX chain presets; you hear them as you turn them.
 - **References are under the line** they belong to, to compare with what is recorded.
@@ -368,7 +396,9 @@ What is left to do.
 | | To do |
 | :---: | :--- |
 | 🧠 | **Large files.** The streaming fallback above the PCM cache cap is not implemented, so every file is decoded fully into RAM. |
-| 🪟 | **Windows.** It is cross-compiled and tried with Wine; it needs more hours on real computers. It still wants file associations for audio files and a winget manifest. |
+| 🪟 | **Windows.** It is cross-compiled, and tried with Wine and in a virtual machine; it needs more hours on real computers, above all recording and instruments. It still wants file associations for audio files and a winget manifest. |
+| 🍎 | **macOS.** A build for Apple silicon, and a signature, so that it opens without a warning. Instruments are not tried there yet. |
+| 🎹 | **Notes.** A window to draw and move them. |
 | 📦 | **Distribution.** The AUR package is written but not published. |
 | 🔖 | **A/B markers.** Drop two marks and jump between them. |
 
@@ -376,7 +406,7 @@ What is left to do.
 
 ## 🔨 Building from source
 
-You need a stable Rust toolchain, and `rust-toolchain.toml` pins the exact version. Linux needs the headers of ALSA, xkbcommon and XCB. The Windows program is cross-compiled from Linux with MinGW: see `packaging/release`.
+You need a stable Rust toolchain, and `rust-toolchain.toml` pins the exact version. Linux needs the headers of ALSA, xkbcommon and XCB. The Windows program is cross-compiled from Linux with MinGW, and the macOS one is built on a Mac: see `packaging/release`.
 
 ```bash
 sudo pacman -S alsa-lib libxkbcommon libxkbcommon-x11 libxcb fontconfig wayland     # Arch
@@ -455,16 +485,18 @@ AURISCOPE_THREADS=1 cargo run -p auriscope --release --example bench_spec -- fil
 
 ## 📦 Packaging
 
-Everything a distribution needs is in the repo: the desktop entry and AppStream metainfo in `assets/`, the recipes under `packaging/`. They all build from a version tag. `./release.sh publish` makes it, together with the Linux and Windows archives, on your own computer. The full step-by-step is in [RELEASING.md](RELEASING.md).
+Everything a distribution needs is in the repo: the desktop entry and AppStream metainfo in `assets/`, the recipes under `packaging/`. They all build from a version tag. `./release.sh publish` makes it, together with the Linux, Windows and macOS archives, on your own computers. The full step-by-step is in [RELEASING.md](RELEASING.md).
 
 <details>
-<summary><b>Update check, Arch and Windows specifics</b></summary>
+<summary><b>Update check, Arch, Windows and macOS specifics</b></summary>
 
 **Update check.** Builds with the `update-check` feature, on by default and present in the release archives, ask `api.github.com` for the latest release at startup, at most once a day, and show a small button in the title bar. Pressed, it downloads this system's archive from the release, checks its SHA-256, puts its `auriscope` and `auriscope-cli` in place of the ones beside the running program, and then offers to restart. `auriscope --update` does the same from a terminal. Builds of a checkout only open the release's page. Nothing about the machine is sent beyond ordinary HTTPS requests. Distribution packages leave it out (`--no-default-features`), since their package manager is the update channel.
 
 **Arch.** `packaging/arch/auriscope/PKGBUILD` builds the tagged release. `packaging/arch/auriscope-git/PKGBUILD` builds `main` and needs no release and no AUR account. To publish: `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, then push to `ssh://aur@aur.archlinux.org/auriscope.git`.
 
 **Windows.** `release.sh` makes a zip. The icon is put in the program by `app/build.rs`; the shaders were compiled once with Microsoft's compiler and are in `packaging/windows-shaders`, one folder for each version of the toolkit.
+
+**macOS.** `packaging/release/mac.sh` builds `Auriscope.app` on a Mac, makes its icon from `assets/icon.png`, and zips it.
 
 </details>
 
