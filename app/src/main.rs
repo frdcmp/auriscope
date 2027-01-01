@@ -10,6 +10,7 @@ mod gear;
 mod history;
 mod incoming;
 mod keys;
+mod logo;
 mod menus;
 mod mixdown;
 mod model;

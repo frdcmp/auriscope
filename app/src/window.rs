@@ -31,6 +31,7 @@ use crate::adding::{self, Adding};
 use crate::control::{Command, Page, Part, Rgb, Whose};
 use crate::floating::{self, Floats};
 use crate::keys::{self, Does, Press};
+use crate::logo::Logo;
 use crate::model::{Player, Slide};
 use crate::prefs::Prefs;
 use crate::rack::{is_cut, knobs};
@@ -1057,8 +1058,7 @@ impl Shell {
         let suite = self.suite.clone();
         let logo = press::button("part")
             .ghost()
-            .icon(Icon::new(IconName::AudioLines).text_color(theme::accent()))
-            .label(text::APP)
+            .child(h_flex().gap_2().child(Logo(20.0)).child(text::APP))
             .font_weight(FontWeight::SEMIBOLD)
             .dropdown_caret(true);
         press::menu(logo, Side::Left, move |menu, _, _| {
@@ -1438,11 +1438,7 @@ impl Shell {
             .items_center()
             .justify_center()
             .gap_3()
-            .child(
-                Icon::new(IconName::AudioLines)
-                    .with_size(px(44.))
-                    .text_color(theme::accent()),
-            )
+            .child(Logo(84.0))
             .child(div().text_size(px(22.)).child(text::EMPTY_TITLE))
             .child(div().text_color(theme::dim()).child(hint))
             .child(
